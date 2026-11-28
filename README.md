@@ -1,6 +1,4 @@
-<p align="center"><img src="screenshots/logo.png" width="88" alt="DockGate logo"></p>
-
-<h1 align="center">DockGate</h1>
+<p align="center"><img src="screenshots/social-preview.png" width="100%" alt="DockGate - one self-hosted panel for Docker and the servers it runs on"></p>
 
 <p align="center">
   <strong>Self-hosted control panel for Docker, Compose, Docker Swarm and your servers.</strong><br>
