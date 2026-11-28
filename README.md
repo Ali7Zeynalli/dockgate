@@ -35,14 +35,16 @@
 
 ## What is DockGate?
 
-- **Docker** - containers, images, volumes, networks and builds, with logs, a terminal and file editing inside containers. Networks are fully managed: each one has a page compared with its compose files, settings changed with every container put back, and a check of whether one container can reach another.
-- **Compose** - create, edit and deploy projects locally or on a remote server, with deploy history and image updates. **Tasks** runs your Makefile, justfile, npm scripts and deploy.sh, and **deploy recipes** deploy on a GitHub / GitLab / Bitbucket push with checks and rollback. Replicas, auto-heal, Auto Scaling and updates without downtime - **without Swarm**, your compose files untouched.
-- **Docker Swarm** - set up a cluster and move Compose projects and containers to it and back, as well protected as before. Each service gets its own page; published ports are firewalled on every server at once.
-- **Servers** - provision, secure (SSH, users, firewall, fail2ban, an SSH honeypot on port 22 whose bans can reach every server) and monitor any number of hosts over SSH; a **live firewall** view shows the rules the kernel really uses and whether a connection will pass, each with an optional access password asked once per session; cron jobs with alerts, **scripts** (templates, blocks or your own shell), system settings (network with automatic rollback, DNS, kernel, disks and swap) and a file manager with a safe editor.
-- **Databases** - a database client for PostgreSQL in your containers, on any server: an Explorer tree, tabs and right-click menus; tables edited like a spreadsheet, a SQL editor with autocomplete and plans, table design (columns, indexes, keys) with a rolled-back Test, export to SQL / CSV / Excel, `.sql` and CSV import, test data, users, backups - read-only until you allow changes, no port opened.
-- **Uptime** - checks your sites (HTTP, SSL, TCP, DNS) from DockGate and from your other servers, linked to the containers behind them.
-- **Proxies & SSL** - nginx, Caddy, Traefik, HAProxy and Apache, in containers (images built from them too) or installed on the server: which domain goes to which container, putting a container on a domain, Let's Encrypt certificates that DockGate gets and renews (or you renew by hand), every certificate watched with alerts before it expires, a config editor that checks, reloads and puts the old file back if a site breaks, load balancing, logs, stats and Traefik's live routers.
-- **Alerts** - Telegram, email and webhook, plus an optional Edge agent that keeps alerting - and keeps replicas, healing and Auto Scaling running - when DockGate is offline.
+One container that manages Docker, Compose, Docker Swarm and the servers they run on, locally and over SSH.
+
+- **Docker** - containers, images, volumes, builds and networks, with logs, a terminal and file editing inside containers; each network compared with its compose files.
+- **Compose** - projects created, deployed and updated on any server, from Git or a folder; replicas, auto-heal, Auto Scaling and updates without downtime, without Swarm.
+- **Deploys** - your Makefile, npm scripts and shell scripts run as tasks; deploy recipes started by a Git push, with checks and roll back.
+- **Docker Swarm** - a cluster set up in a few clicks, Compose projects moved to it and back as well protected as before, Auto Scaling, one firewall for every server.
+- **Servers** - provisioned, secured (SSH, firewall, fail2ban, an SSH honeypot, a live view of the firewall) and monitored; cron, scripts, system settings and files.
+- **Databases** - a PostgreSQL client for the databases in your containers, with no port opened.
+- **Web** - uptime checks of your sites, and the proxies and certificates in front of them.
+- **Alerts** - Telegram, email and webhooks, also from an Edge agent while DockGate is offline.
 - **Light** - at most 256 MB RAM and 0.5 CPU; plain JavaScript, no build step, works offline.
 
 > DockGate is **single-admin**: one password, full control, no user roles.
@@ -109,7 +111,10 @@ Never add `:z` / `:Z` to the `/var/run/docker.sock` mount.
 
 ## Screenshots
 
-**Overview**
+Grouped as in the sidebar. Click a group to open it.
+
+<details open>
+<summary><strong>Overview</strong></summary>
 
 <table>
 <tr>
@@ -118,7 +123,10 @@ Never add `:z` / `:Z` to the `/var/run/docker.sock` mount.
 </tr>
 </table>
 
-**Resources**
+</details>
+
+<details>
+<summary><strong>Resources</strong></summary>
 
 <table>
 <tr>
@@ -139,7 +147,10 @@ Never add `:z` / `:Z` to the `/var/run/docker.sock` mount.
 </tr>
 </table>
 
-**Deploy**
+</details>
+
+<details>
+<summary><strong>Deploy</strong></summary>
 
 <table>
 <tr>
@@ -156,7 +167,10 @@ Never add `:z` / `:Z` to the `/var/run/docker.sock` mount.
 </tr>
 </table>
 
-**Docker Swarm**
+</details>
+
+<details>
+<summary><strong>Docker Swarm</strong></summary>
 
 <table>
 <tr>
@@ -185,7 +199,10 @@ Never add `:z` / `:Z` to the `/var/run/docker.sock` mount.
 </tr>
 </table>
 
-**Databases, Logs, Web**
+</details>
+
+<details>
+<summary><strong>Databases, Logs, Web</strong></summary>
 
 <table>
 <tr>
@@ -202,7 +219,10 @@ Never add `:z` / `:Z` to the `/var/run/docker.sock` mount.
 </tr>
 </table>
 
-**Server (the one picked in the top bar)**
+</details>
+
+<details>
+<summary><strong>Server (the one picked in the top bar)</strong></summary>
 
 <table>
 <tr>
@@ -231,7 +251,10 @@ Never add `:z` / `:Z` to the `/var/run/docker.sock` mount.
 </tr>
 </table>
 
-**Servers, Tools, System**
+</details>
+
+<details>
+<summary><strong>Servers, Tools, System</strong></summary>
 
 <table>
 <tr>
@@ -248,40 +271,131 @@ Never add `:z` / `:Z` to the `/var/run/docker.sock` mount.
 </tr>
 </table>
 
+</details>
+
+
 ---
 
 ## Features
 
-| Area | What you can do |
-|---|---|
-| **Dashboard, Monitoring** | The server at a glance with Smart Insights and host metrics; every server's CPU, memory, disk and load, live and for 48 hours. `Ctrl/Cmd+K` jumps anywhere. |
-| **Containers** | Table, cards or topology (by stack or by network); run, start, stop, recreate, commit, export. Each container has a page with logs, terminal, stats, environment, ports, volumes, network, **files (edit, upload, download)**, updates and history. |
-| **Images, Volumes, Builds, Cleanup** | Pull, push, tag, Docker Hub search; volume backup, restore, clone and file editing; builds from a Dockerfile or Git with live logs; one Prune table. |
-| **[Networks](guide/networks.md)** | Search, filters, a **Map** of every network with its containers (those on several networks marked), remove the unused ones. **Create** any driver: macvlan / ipvlan with the server's interface as parent, IPv6 subnet, MTU, bridge options, labels; the subnet is checked as you type against other Docker networks and the server's own LAN, VPN and routes. Each network has **a page**: its containers with addresses, aliases and ports, **compared with the compose files** (missing containers, connected by hand, missing aliases, services no longer in the file) with a fix next to each; connect with aliases and a fixed address; **Change settings** (Docker can not change a network in place: DockGate makes it again and puts every container back, and puts the old one back if a step fails); **Can a container reach another?** (name, address, port, from inside its network); history. |
-| **Image updates** | A daily check of every tag against its registry; safe update with a health check, automatic roll back, version names and history. |
-| **Compose** | Every stack has **its own page** - Overview, Services, Files, Deploys, Automation, Settings. Discover, create and edit projects; deploy a folder, adopt a project already on a server, or deploy from Git. On a remote server Compose runs on that server over SSH. Deploy history with changes and redeploy. A project uploaded as files can be **connected to Git in the same folder** ([Connect to Git](guide/git-connect.md)): compare, backup, undo, or the first push to an empty repository. **Set up auto-deploy** on a stack's page makes a deploy recipe with its webhook in one click. |
-| **[Scaling & health](guide/compose-scaling.md)** (Compose, without Swarm) | **Replicas** with one click - DockGate writes its own override file, your compose files stay as they are; host ports and `container_name` fixed only after you see the fix; proxies reloaded. **Auto-heal** restarts a replica that stays unhealthy. **Keep running** brings a service back when it is stopped or removed (made again from its kept config). **Auto Scaling** - Off / Suggest / Auto (24 h simulation first), measured against your own limits, adds a replica only when the server has room, values suggested from the last 48 hours. **Roll out** - updates replica by replica without downtime, also for *newer image* updates. |
-| **[Tasks](guide/tasks.md)** (SSH servers and the local server) | Finds the tasks of a project folder - `Makefile` targets, `justfile`, `Taskfile.yml`, `package.json` scripts (npm / pnpm / yarn / bun), `*.sh`, Ansible playbooks, Kamal - and runs them with a live log: dry run, variables, run as root, cancel, one run per folder, history. **Env & secrets** per folder (encrypted, masked in logs). **Deploy recipes:** Git pull -> your tasks -> docker compose up -> check a URL / a container's health; **recovery steps** (back to the commit before, your rollback) when a step fails; several servers; schedule; alerts. Started by **GitHub, GitLab, Bitbucket Cloud / Server webhooks** (signatures checked, branch filter) or **CI** with a token, and the result marked on the commit. |
-| **App templates, Registries** | 500+ apps as a container, a Compose project or a Swarm stack; private registry logins used everywhere. |
-| **Logs & events, Uptime, Tools** | Logs, Docker events, **Uptime** (HTTP / SSL / TCP / DNS checks of your sites from DockGate and other servers: uptime %, response time, incidents, certificate days left, linked containers with their logs and Restart, alerts), audit log, notifications sent; container and host terminal (`` Ctrl+` ``); SFTP file manager (also as **Quick Files** over any page, Ctrl+Shift+F) with two-pane transfers, a safe editor (colours, checks with compose / nginx / sshd / visudo / findmnt / `bash -n`, diff before save, earlier versions, sudo for root-owned files, never half written), Places and bookmarks, log tail, image preview, and permissions / owner; scheduled prune, volume backup and Git sync. |
-| **[Proxies & SSL](guide/proxies.md)** (Web) | Finds nginx, Caddy, Traefik, HAProxy and Apache in containers (and on SSH servers, on the host) and shows which domain goes to which container, with warnings (config that fails its check, a site pointing to a stopped container, a domain in two proxies). **Put a container on a domain** with a preview of the exact lines; the proxy joins the container's network when needed. **Let's Encrypt by DockGate** (nginx, Apache) - it gets the certificate through the proxy itself and renews it 30 days before expiry. **Every certificate is watched**, whoever renews it (certbot, Caddy, Traefik, Nginx Proxy Manager, acme-companion): alerts 14 / 7 / 3 / 1 days before expiry, a renewed certificate that is not loaded (with Reload), certbot Renew now and reload hook, all servers in one list. A **config editor** where every save is checked (`nginx -t`, `caddy validate`, `haproxy -c`, `configtest`), reloaded and tested on the sites - anything fails, the old file goes back; history with restore. **Load balancing** (nginx upstream, Caddy, HAProxy), access-log **stats**, **Traefik live** routers. |
-| **[Databases](guide/tools.md#databases)** | A database client for PostgreSQL in containers (postgres, postgis, timescaledb, pgvector, supabase, bitnami...), reached with `docker exec psql` - no published port. **Explorer** (container > database > schema > tables, views, functions > columns, indexes, keys), **tabs** and **right-click menus** (generated SELECT / INSERT / UPDATE / DELETE, count, export, truncate, drop), database overview with bulk actions, status bar. **Data** edited like a spreadsheet in one transaction with Test, foreign-key links, who wrote a row, CSV import, bulk changes. **SQL workbench** (autocomplete, Ctrl+Enter, transactions across runs, EXPLAIN, saved queries). **Design**: columns, indexes, foreign keys, checks, triggers, new tables, rename / duplicate - Show SQL, 🧪 Test (rolled back), Save in one transaction. **Export** to SQL (pg_dump), CSV zip or Excel; **import** `.sql` files and CSV into new tables; **test data** that fits the columns and foreign keys. Users and grants, sessions, VACUUM, backups with restore and swap. Read-only until you allow changes, every change in the audit log. |
-| **Servers** (sidebar: Servers, and Server > Status, Security, System, Software, Automation) | Hosts over SSH (password, key, key with passphrase); provisioning presets; deploy user; SSH access; users and keys; firewall (UFW / firewalld, IP lists, Docker port isolation that shows for every port, before it is turned on, whether it stays open); a **live firewall** view (the rules the kernel really holds, where each comes from, *will this connection pass?*, rules left behind with a fix, connections dropped in the last hour); fail2ban; an **SSH honeypot** on port 22 once SSH has moved (every address that connects is banned on every port, Docker's included; the user names and passwords tried are shown; its bans can be **shared with every server**); **cron jobs** (crontabs, cron.d, systemd timers, edit with diff, run now, failed / did not run alerts); **scripts** - 18 templates (updates and reboots, database / volume / folder backups, self-repair, deploy) with a few questions, a block builder (fix steps that run only if an earlier step failed), **your own shell** with blocks to insert, and scripts **already on the server** added where they are - run once or scheduled in Cron, checked with `bash -n`; **system settings** (hostname, hosts, DNS, network with automatic rollback, kernel, limits, journal, fstab, swap file and swappiness); time sync; auto updates; host logs; pinned host keys. |
+Grouped as in the sidebar. Every group links to its page in the [guide](guide/README.md).
 
----
+### Overview
 
-## Docker Swarm
+- **Dashboard** - every server's state, then the server in use: host metrics, counters, health, a port map, disk usage, the largest images, restarts, Smart Insights, recent activity and quick actions.
+- **Needs attention on all servers** - containers in trouble, newer images and failed jobs from every server, each with **Open** to go there.
+- **Monitoring** - CPU, memory, disk, network and containers of every server, live and for 48 hours.
+- `Ctrl/Cmd+K` jumps to any page, container, network or server.
 
-- **Set up** on one server or several at once: checks, firewall ports, undo on failure. Add servers later.
-- **Nodes** - pause, drain, promote, demote, labels, remove, rebalance. Each node has a **page** with its tasks, CPU and memory (live and 48 h), labels, events and history.
-- **Services** - full form, scale, update image, **Update to newest**, roll back, restart, resume a paused update. Each service has a **page** with tasks, logs, terminal and files on any node, stats, settings, updates and events.
-- **[Auto Scaling](guide/swarm-auto-scaling.md)** - Swarm does not scale by itself: DockGate adds or removes replicas when CPU or memory per replica stays high or low (min / max, thresholds, average or every replica, separate waits). It suggests each replica's limits and reservations from the last 48 hours of use, shows the free capacity and how many more replicas fit, and spreads them over the servers.
-- **Stacks** - move Compose projects (whole or in part, one at a time even when they share a network) and `docker run` containers to Swarm and back, with limits, start order, names and local-only ports kept; new stacks from a file or a template; take over stacks made elsewhere. Volumes keep their names, so data stays; a move that fails puts the project back.
-- **[Protected as before](guide/swarm-stacks-and-migrate.md#protected-as-before)** - the plan compares each service's protection in Compose and on Swarm (user, read-only, no-new-privileges, seccomp, AppArmor, capabilities, mounts, where ports are reachable); `no-new-privileges` and seccomp are kept on the Swarm service; a weaker service stays in Compose unless you choose otherwise; every task is checked after the move and the project is put back if it is weaker than planned.
-- **[Build & push](guide/swarm-stacks-and-migrate.md#build--push-services-built-from-source)** - services with `build:` are built with Compose, pushed to your registry and deployed from there, again on every Redeploy. **Secrets and configs from files** are versioned by content, so Redeploy never fails on a changed file (also for remote projects). **privileged** images of known families run with only the `cap_add` they need, when you accept it. **macvlan / ipvlan** networks are made on every server.
-- **[Firewall](guide/swarm-firewall.md)** - the published ports of every service on every server in one table: open (to whom), closed, or open to everyone; open or close a port on all servers at once, for anyone, an IP list or addresses. Servers that join later get the same rules.
-- **Secrets, configs, overlay networks** - create, rotate, remove; encrypted overlays.
-- **Cluster** - certificates and CA rotation, autolock and unlock-key rotation, heartbeat and Raft tuning, join tokens, nightly backups, restore of missing services, Recover cluster.
+[Dashboard and Monitoring](guide/dashboard-and-monitoring.md)
+
+### Resources
+
+- **Containers** - table, cards or topology (by stack or by network), filters, bulk start / stop / restart, Swarm tasks in the list. **Run container** with ports, network, restart policy, CPUs and command.
+- **A container's page** - stop, restart, pause, resources, recreate, commit, export; tabs for overview, logs, terminal, stats, processes, environment, ports, volumes, **files** (edit, upload, download), network, inspect, updates and history.
+- **Image updates** - a daily check of every tag against its registry; a safe update with a health check, automatic roll back, version names and history.
+- **Images** - pull, Docker Hub search, tags, layers and history, push to a registry, build from an image, save as `.tar`, remove the unused ones.
+- **Builds** - from a Dockerfile, a Git URL or an inline Dockerfile, with a live log.
+- **Volumes** - back up and restore (`.tar.gz`), clone, browse and edit the files inside.
+- **Networks** - search, filters and a **Map** of every network with its containers. Create any driver: macvlan / ipvlan with the server's interface as parent, IPv6, MTU, bridge options, labels; the subnet is checked as you type against Docker networks, the LAN and VPN routes.
+- **A network's page** - its containers with addresses, aliases and ports, **compared with the compose files** with a fix next to each difference; connect with aliases and a fixed address; **Change settings** (made again with every container put back, the old one restored if a step fails); **Can a container reach another?**; history.
+- **Cleanup** - stopped containers, unused images, build cache, networks and volumes in one table.
+
+[Containers](guide/containers.md) | [Images](guide/images.md) | [Builds](guide/builds.md) | [Volumes](guide/volumes.md) | [Networks](guide/networks.md) | [Cleanup](guide/prune.md)
+
+### Deploy
+
+- **Projects (Compose)** - discover, create and edit projects, locally or on a server over SSH: from Git, an uploaded folder, a project already on the server, a written compose file or a template.
+- **A project's page** - overview, services, files, deploys (history with changes, redeploy), automation and settings; edit YAML, rebuild, terminal in the folder, move to Swarm.
+- **Git** - pull, sync and deploy, force pull; **Git access** with a token or an SSH key for repositories DockGate did not clone; **Connect to Git** for a folder that was uploaded: compare, backup, undo, or the first push to an empty repository.
+- **Auto-deploy** in one click: a deploy recipe and its webhook.
+- **Scaling & health, without Swarm** - replicas with one click (your compose files stay as they are), auto-heal, keep running, Auto Scaling (Off / Suggest / Auto), roll out without downtime, proxies reloaded, drift shown.
+- **App templates** - 500+ apps as a container, a Compose project or a Swarm stack; the community list, Portainer's official list or your own URL.
+- **Tasks** - finds the `Makefile`, `justfile`, `Taskfile.yml`, `package.json` scripts, `*.sh`, Ansible playbooks and Kamal of a project folder and runs them with a live log: dry run, variables, run as root, cancel, history.
+- **Env & secrets** per folder: every `.env` file, encrypted and masked in logs.
+- **Deploy recipes** - Git pull, your tasks, `docker compose up`, a check of a URL or a container's health, and recovery steps when a step fails; several servers, a schedule, alerts. Started by **GitHub, GitLab, Bitbucket, Gitea or Forgejo** webhooks (signature and branch checked) or by CI with a token; the result is marked on the commit.
+
+[Projects](guide/compose.md) | [Scaling & health](guide/compose-scaling.md) | [Connect to Git](guide/git-connect.md) | [Tasks](guide/tasks.md) | [Templates and registries](guide/templates-and-registries.md)
+
+### Docker Swarm
+
+- **Set up** on one server or several at once: checks, firewall ports, undo on failure; add servers later.
+- **Nodes** - pause, drain, promote, demote, labels, remove, rebalance; each node has a page with its tasks, CPU and memory (live and 48 h), labels, events and history.
+- **Services** - a full form, scale, update the image, **Update to newest**, roll back, restart, resume a paused update. Each service has a page with 16 tabs: overview, tasks, logs, terminal and files on any node, stats, environment, ports, volumes, networks, secrets, placement, updates, autoscale, events, inspect.
+- **[Auto Scaling](guide/swarm-auto-scaling.md)** - adds or removes replicas when CPU or memory per replica stays high or low; suggests limits and reservations from the last 48 hours, shows the free capacity and spreads replicas over the servers.
+- **Stacks and Migrate** - move Compose projects (whole or in part) and `docker run` containers to Swarm and back, with limits, start order, names and local-only ports kept; new stacks from a file or a template; take over stacks made elsewhere. A move that fails puts the project back.
+- **[Protected as before](guide/swarm-stacks-and-migrate.md#protected-as-before)** - each service's protection is compared in Compose and on Swarm (user, read-only, no-new-privileges, seccomp, AppArmor, capabilities, mounts, ports); a weaker service stays in Compose unless you choose otherwise.
+- **[Build & push](guide/swarm-stacks-and-migrate.md#build--push-services-built-from-source)** - services with `build:` are built, pushed to your registry and deployed from there; secrets and configs from files are versioned by content; privileged images run with only the capabilities they need; macvlan / ipvlan networks are made on every server.
+- **[Firewall](guide/swarm-firewall.md)** - the published ports of every service on every server in one table; open or close a port on all servers at once.
+- **Secrets, configs, overlay networks** - create, rotate, remove.
+- **Cluster** - certificates and CA rotation, autolock and unlock-key rotation, heartbeat and Raft tuning, join tokens, nightly backups and restore, Recover cluster.
+
+[Setup and nodes](guide/swarm-setup-and-nodes.md) | [Services](guide/swarm-services.md) | [Stacks and migrate](guide/swarm-stacks-and-migrate.md) | [Secrets and networks](guide/swarm-secrets-and-networks.md) | [Cluster](guide/swarm-cluster.md)
+
+### Databases
+
+- A client for PostgreSQL in containers (postgres, postgis, timescaledb, pgvector, supabase, bitnami...) on any server, through `docker exec psql`: no port is opened.
+- **Explorer** (container, database, schema, tables, views, functions, columns, indexes, keys), tabs, right-click menus and a status bar.
+- **Data** edited like a spreadsheet in one transaction, foreign-key links, who wrote a row, CSV import, bulk changes.
+- **SQL workbench** - autocomplete, transactions across runs, EXPLAIN, saved queries.
+- **Design** - columns, indexes, foreign keys, checks, triggers, new tables; Show SQL, a Test that is rolled back, save in one transaction.
+- **Export** to SQL, CSV or Excel; **import** `.sql` and CSV; test data that fits the columns; users and grants, sessions, VACUUM, backups with restore.
+- Read-only until you allow changes; every change is in the audit log.
+
+[Databases](guide/tools.md#databases)
+
+### Logs & events
+
+- **Logs** - one container live, every container at once, a Swarm service, the server's own logs, and **Log Doctor** that points out errors. One viewer everywhere: levels, search, time range, live, download.
+- **Events** - Docker events with filters, download as CSV.
+
+[Logs, events, uptime](guide/observe.md)
+
+### Web
+
+- **Uptime** - HTTP, SSL, TCP and DNS checks from DockGate and from your other servers (down only when every place fails): uptime, response time, incidents, certificate days left. A check can be linked to a container, a project or a Swarm service, with its logs and Restart; paused during deploys; checks suggested from your proxies.
+- **Proxies & SSL** - finds nginx, Caddy, Traefik, HAProxy and Apache in containers and on the host, and shows which domain goes to which container, with warnings. **Put a container on a domain** with a preview of the exact lines.
+- **Certificates** - every certificate watched whoever renews it (certbot, Caddy, Traefik, Nginx Proxy Manager, acme-companion), alerts before expiry, **Why?, fix** for one that expired. **Let's Encrypt by DockGate**, also **wildcards through Cloudflare DNS**. All servers in one list.
+- **Config editor** - every save is checked (`nginx -t`, `caddy validate`, `haproxy -c`, `configtest`), reloaded and tested on the sites; the old file goes back if anything fails; history.
+- **Load balancing**, access-log **stats** and **Traefik live** routers.
+
+[Uptime](guide/observe.md#uptime) | [Proxies & SSL](guide/proxies.md)
+
+### Servers
+
+- **Servers** - hosts over SSH (password, key, key with passphrase), each with an optional **access password** asked once per session.
+- **SSH keys** - key pairs for **Git deploys**: generate (ed25519 or RSA) or import, copy the public key to GitHub or GitLab as a deploy key. The private key is encrypted and never shown.
+- **Edge agent** - a small agent on each server with no network port: alerts while DockGate is offline, and the replicas, auto-heal and Auto Scaling rules, only when signed by your DockGate.
+
+[Servers, SSH keys, Edge agent](guide/servers.md) | [Agent security](guide/agent-security.md)
+
+### Server (the one picked in the top bar)
+
+- **Status** - overview with security recommendations, monitoring, alert limits for this server, host logs, system info. **Connection**: test, add the user to the `docker` group, re-trust the host key after a rebuild, access password, alerts on or off.
+- **Security > Access & SSH, Users & keys** - root and password login, SSH port, timeouts, users and their keys; every change is tested with a new login and undone if it fails.
+- **Security > Firewall** - UFW (or firewalld), inbound and outbound rules, IP lists, **Docker port isolation** that shows for every port, before it is turned on, whether it stays open.
+- **Security > Live firewall** - the rules the kernel really holds and where each comes from, **will this connection pass?**, rules left behind with a fix, connections dropped in the last hour.
+- **Security > Fail2ban, Honeypot** - bans, unban, settings; an **SSH honeypot** on port 22 once SSH has moved: every address that connects is banned on every port, the user names and passwords tried are shown, bans can be shared with every server.
+- **System** - hostname and hosts, network with automatic rollback, time sync, disks (fstab, swap file, swappiness), kernel and limits, config files edited with checks (`sshd -t`, `visudo`, `findmnt`).
+- **Software** - **Setup** with 12 components (system update, base tools, time sync, UFW, SSH hardening, fail2ban, security updates, swap file, Docker and Compose, Docker log limits, deploy user, Docker group) and presets; services; Docker engine settings; auto updates.
+- **Automation** - cron jobs (crontabs, cron.d, edit with diff, run now, failed / did not run alerts), systemd timers, **scripts** (18 templates, a block builder or your own shell, run once or scheduled), and **schedules** (prune, volume backup, database backup, Git sync, and everything scheduled on a server in one list).
+
+[Server console](guide/server-console.md)
+
+### Tools
+
+- **Terminal** - in a container or on the server; `` Ctrl+` `` opens a quick terminal from any page.
+- **Files** - an SFTP file manager with two-pane transfers, preview, log tail, extract archives, permissions, Places and bookmarks, and a safe editor (checks, diff before save, earlier versions, sudo for root-owned files). `Ctrl+Shift+F` opens Quick Files over any page.
+
+[Terminal and Files](guide/tools.md)
+
+### System
+
+- **Settings** - theme, timezone, default shell, start with Docker; admin password and sign out everywhere; notification channels, muted servers and the 36 rules; registry logins (test the login, browse repositories and tags); software update.
+- **Activity** - the audit log (what, on which server, from where) and the notifications sent.
+- **Help** - this guide, inside DockGate.
+
+[Settings](guide/settings.md) | [Activity](guide/observe.md#audit-log)
 
 ---
 
