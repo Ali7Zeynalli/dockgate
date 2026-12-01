@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.12] - 2026-12-01
+
+### Added
+- **Users & keys: SSH login per user.** The table's new *SSH login* column shows *Keys only*, *Keys and password* or *Blocked* for each user, marked *(rule)* when it is set for that user (and *no password set* when a password would be allowed but the user has none). **Edit** has an *SSH login* choice - Server default, Keys only, Keys and password, Blocked - applied as a guarded SSH change with a new login and the 120 s rollback (needs OpenSSH 8.2+). Root's row has **Edit** for root's SSH login (the same setting as Access & SSH > Root login).
+
+---
+
 ## [2.93.11] - 2026-12-01
 
 ### Added

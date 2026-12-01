@@ -309,6 +309,13 @@ function sudoSourceText(s) {
   return /cloud-init/.test(file) ? 'cloud-init' : file;
 }
 const sudoSourcesLine = (u) => (u.sudoSources || []).map(sudoSourceText).join(', ');
+const SSH_LOGIN_TEXT = { blocked: 'Blocked', keys: 'Keys only', password: 'Keys and password' };
+/** SSH login cell text (server: parse.usersState sshLogin / sshRule); "(rule)" = set for this user. */
+function sshLoginText(u) { return `${SSH_LOGIN_TEXT[u.sshLogin] || 'Keys only'}${u.sshRule ? ' (rule)' : ''}`; }
+const sshLoginCell = (u) => {
+  const pill = UI.pill(u.sshLogin === 'password' ? 'warn' : u.sshLogin === 'blocked' ? 'info' : 'ok', sshLoginText(u));
+  return u.sshLogin === 'password' && !u.hasPassword ? `${pill}<div class="ui-sub">no password set</div>` : pill;
+};
 
 async function renderUsersPanel(serverId, container) {
   container.innerHTML = `<div class="card"><div class="skeleton" style="width:100%;height:160px"></div></div>`;
@@ -319,14 +326,14 @@ async function renderUsersPanel(serverId, container) {
   const keyRows = d.users.flatMap(u => u.keys.map((k, i) => ({ u, k, i })));
   container.innerHTML = `
     ${UI.header('Users', `Who can log in to this server: people's accounts and root (system accounts that cannot log in are hidden). DockGate connects as <b>${escapeHtml(d.connectionUser)}</b>.`, UI.primary('Add user', 'data-add'))}
-    ${UI.table([{ label: 'User' }, { label: 'Role' }, { label: 'Docker' }, { label: 'SSH keys' }, { label: 'Password login' }, { label: 'Last login' }, { label: '', align: 'right' }], d.users.map(u => ({ cls: u.locked ? 'ui-row-muted' : '', cells: [
+    ${UI.table([{ label: 'User' }, { label: 'Role' }, { label: 'Docker' }, { label: 'SSH keys' }, { label: 'SSH login' }, { label: 'Last login' }, { label: '', align: 'right' }], d.users.map(u => ({ cls: u.locked ? 'ui-row-muted' : '', cells: [
       `<b>${escapeHtml(u.name)}</b>${u.isConnection ? ' ' + UI.pill('info', 'DockGate') : ''}${u.locked ? ' ' + UI.pill('bad', 'locked') : ''}<div class="ui-sub td-mono">uid ${u.uid}, ${escapeHtml(u.home)}</div>`,
       `${escapeHtml(sudoRoleText(u))}${u.uid !== 0 && u.sudo && sudoSourcesLine(u) ? `<div class="ui-sub">${escapeHtml(sudoSourcesLine(u))}</div>` : ''}`,
       u.docker ? 'Yes' : '<span class="ui-sub">No</span>',
       u.keys.length ? `${u.keys.length}` : UI.pill('warn', 'none'),
-      u.uid === 0 ? '<span class="ui-sub">see Access &amp; SSH</span>' : (d.passwordAuth && u.passwordLogin ? UI.pill('warn', 'allowed') : '<span class="ui-sub">off</span>'),
+      sshLoginCell(u),
       `<span class="ui-sub">${escapeHtml(u.lastLogin || '-')}</span>`,
-      `${UI.btn('Keys', `data-keys="${escapeHtml(u.name)}"`)}${u.uid === 0 ? '' : `${UI.btn('Edit', `data-edit="${escapeHtml(u.name)}"`)}${UI.btn(u.locked ? 'Unlock' : 'Lock', `data-lock="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`)}${UI.btn('Delete', `data-del="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`, 'btn-danger')}`}`,
+      `${UI.btn('Keys', `data-keys="${escapeHtml(u.name)}"`)}${u.uid === 0 ? UI.btn('Edit', 'data-rootssh') : `${UI.btn('Edit', `data-edit="${escapeHtml(u.name)}"`)}${UI.btn(u.locked ? 'Unlock' : 'Lock', `data-lock="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`)}${UI.btn('Delete', `data-del="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`, 'btn-danger')}`}`,
     ] })), { minWidth: 820 })}
     ${UI.header('SSH keys', 'Public keys in each user\'s authorized_keys. Keys DockGate generated can be downloaded.', UI.primary('Add SSH key', 'data-addkey'))}
     ${UI.table([{ label: 'Name' }, { label: 'User' }, { label: 'Type' }, { label: 'Fingerprint' }, { label: '', align: 'right' }], keyRows.map(({ u, k, i }) => ({ cells: [
@@ -363,7 +370,22 @@ async function renderUsersPanel(serverId, container) {
   const byName = (n) => d.users.find(u => u.name === n);
   container.querySelector('[data-add]').addEventListener('click', () => openAddUser(serverId, reload));
   container.querySelectorAll('[data-keys]').forEach(b => b.addEventListener('click', () => openUserKeys(serverId, byName(b.dataset.keys), d, reload)));
-  container.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => openUserPerms(serverId, byName(b.dataset.edit), reload)));
+  container.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => openUserPerms(serverId, byName(b.dataset.edit), reload, d.perUserSsh)));
+  // root: SSH login is the server's PermitRootLogin (same setting as Access & SSH > Root login)
+  container.querySelector('[data-rootssh]')?.addEventListener('click', () => {
+    const ROOT_MODES = { no: 'Blocked', 'prohibit-password': 'Keys only', yes: 'Keys and password' };
+    let v = d.rootLogin;
+    UI.dialog({
+      title: 'SSH login, root', danger: true,
+      body: `<div class="ui-field"><span class="ui-label">Root can log in</span><div class="ui-seg">${Object.entries(ROOT_MODES).map(([k, l]) => `<button type="button" data-v="${k}" aria-pressed="${v === k}">${l}</button>`).join('')}</div><span class="ui-help">Blocking root does not remove it - sudo still works. Restricting it needs a deploy user with an SSH key first.</span></div>${UI.explain('<span class="td-mono">PermitRootLogin</span> changes and sshd is reloaded.', 'DockGate tests a fresh login before saving; if that fails, the server restores the old setting after 120 s.')}`,
+      onOpen: (ov) => ov.querySelectorAll('[data-v]').forEach(btn => btn.onclick = () => { v = btn.dataset.v; ov.querySelectorAll('[data-v]').forEach(x => x.setAttribute('aria-pressed', x === btn)); }),
+      onSave: async () => {
+        if (v === d.rootLogin) return;
+        const { jobId } = await API.post(`/servers/${serverId}/access`, { setting: 'rootLogin', value: v, confirm: true });
+        setTimeout(async () => { if (await runLifelineJob(serverId, jobId, 'Root SSH login', { successText: `Root SSH login is now "${ROOT_MODES[v]}".` })) showToast('Root SSH login: saved'); reload(); }, 0);
+      },
+    });
+  });
   container.querySelectorAll('[data-lock]').forEach(b => b.addEventListener('click', () => {
     const u = byName(b.dataset.lock);
     secConfirm({
@@ -458,7 +480,7 @@ function openAddUser(serverId, reload) {
   };
 }
 
-function openUserPerms(serverId, u, reload) {
+function openUserPerms(serverId, u, reload, perUserSsh) {
   // Sudo from /etc/sudoers itself is not changed by DockGate (the server refuses it) - say so, lock the switch.
   const fromSudoers = u.sudo && (u.sudoSources || []).some(s => s.kind === 'sudoers');
   const sudoDesc = u.sudo && sudoSourcesLine(u)
@@ -467,16 +489,28 @@ function openUserPerms(serverId, u, reload) {
   const m = showModal(`Permissions, ${escapeHtml(u.name)}`, `
     <div class="settings-row" style="padding:8px 0"><div><div class="settings-row-label">Sudo</div><div class="settings-row-desc">${sudoDesc}</div></div><div class="toggle ${u.sudo ? 'active' : ''}" id="up-sudo" role="switch" tabindex="0" aria-checked="${!!u.sudo}"${fromSudoers ? ' aria-disabled="true" title="Remove it in /etc/sudoers with visudo" style="opacity:.5;cursor:not-allowed"' : ''}></div></div>
     <div class="settings-row" style="padding:8px 0"><div><div class="settings-row-label">Docker</div><div class="settings-row-desc">docker group membership</div></div><div class="toggle ${u.docker ? 'active' : ''}" id="up-docker" role="switch" tabindex="0"></div></div>
+    <div class="ui-field" style="margin-top:8px"><span class="ui-label">SSH login</span><div class="ui-seg">${[['', 'Server default'], ['keys', 'Keys only'], ['password', 'Keys and password'], ['blocked', 'Blocked']].map(([k, l]) => `<button type="button" data-ssh="${k}" aria-pressed="${(u.sshRule || '') === k}"${perUserSsh ? '' : ' disabled'}>${l}</button>`).join('')}</div>
+      <span class="ui-help">${perUserSsh ? `Now: ${escapeHtml(sshLoginText(u))}. A change is tested with a new login and rolled back after 120 s if it fails.` : 'Needs OpenSSH 8.2 or newer on this server.'}</span></div>
     <div data-err style="margin-top:10px"></div>`, []);
   const ov = m.overlay;
   ov.querySelectorAll('.toggle').forEach(t => t.addEventListener('click', () => { if (t.getAttribute('aria-disabled') !== 'true') t.classList.toggle('active'); }));
+  let sshMode = u.sshRule || '';
+  ov.querySelectorAll('[data-ssh]').forEach(b => b.onclick = () => { sshMode = b.dataset.ssh; ov.querySelectorAll('[data-ssh]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
   const footer = ov.querySelector('.modal-footer');
   const c = document.createElement('button'); c.className = 'btn btn-secondary'; c.textContent = 'Cancel'; c.onclick = () => m.close();
   const ok = document.createElement('button'); ok.className = 'btn btn-primary'; ok.textContent = 'Save';
   footer.append(c, ok);
   ok.onclick = async () => {
-    try { await API.put(`/servers/${serverId}/users/${encodeURIComponent(u.name)}`, { sudo: ov.querySelector('#up-sudo').classList.contains('active'), docker: ov.querySelector('#up-docker').classList.contains('active') }); m.close(); showToast('Permissions saved'); reload(); }
-    catch (e) { ov.querySelector('[data-err]').innerHTML = `<div class="insight-card danger">${escapeHtml(e.message)}</div>`; }
+    try {
+      await API.put(`/servers/${serverId}/users/${encodeURIComponent(u.name)}`, { sudo: ov.querySelector('#up-sudo').classList.contains('active'), docker: ov.querySelector('#up-docker').classList.contains('active') });
+      // SSH login is an sshd change: its own guarded job (sshd -t, sshd -T, new login, 120 s rollback).
+      if (sshMode !== (u.sshRule || '')) {
+        const { jobId } = await API.post(`/servers/${serverId}/users/${encodeURIComponent(u.name)}/ssh`, { mode: sshMode || null, confirm: true });
+        m.close();
+        if (await runLifelineJob(serverId, jobId, `SSH login for ${u.name}`)) showToast('Permissions and SSH login saved');
+      } else { m.close(); showToast('Permissions saved'); }
+      reload();
+    } catch (e) { ov.querySelector('[data-err]').innerHTML = `<div class="insight-card danger">${escapeHtml(e.message)}</div>`; }
   };
 }
 
