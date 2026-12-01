@@ -61,6 +61,8 @@ const READ_USERS = [
   // per-user SSH rules live in DockGate's drop-in; they need OpenSSH 8.2+
   `echo @@dropin; {{S}}cat ${DROPIN} 2>/dev/null`,
   'echo @@sshver; ssh -V 2>&1 | head -1',
+  // login shells a user may get (Users > Account > Shell)
+  'echo @@shells; cat /etc/shells 2>/dev/null; command -v nologin',
   // Every group: a "%devops ALL=..." sudoers line grants sudo to devops' members.
   'echo @@groups; getent group',
   "echo @@sudoersd; {{S}}ls /etc/sudoers.d/ 2>/dev/null",
@@ -333,6 +335,9 @@ function accountPlan(u, { maxDays, expires } = {}) {
   return { steps };
 }
 
+/** Login shell (one of parse.usersState shells - checked by the route). chsh where usermod is missing. */
+const shellPlan = (u, shell) => ({ steps: [{ label: `Shell of ${u}: ${shell}`, cmd: `{{S}}usermod -s ${shell} ${u} 2>/dev/null || {{S}}chsh -s ${shell} ${u}` }] });
+
 /** Remove only the password ("*": no password can match); SSH keys keep working. passwd -l on busybox. */
 const removePasswordPlan = (u) => ({ steps: [{ label: `Remove the password of ${u}`, cmd: `{{S}}usermod -p '*' ${u} 2>/dev/null || {{S}}passwd -l ${u}` }] });
 
@@ -494,7 +499,7 @@ const REBOOT = `{{S}}sh -c ${shq('nohup sh -c "sleep 2; systemctl reboot 2>/dev/
 module.exports = {
   readFilesScript, fail2banWritePlan,
   DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_DROPIN, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
-  accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan, accountPlan,
+  accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan, accountPlan, shellPlan,
   isolationPlan, exposeCmd, deleteRulesCmd, addRuleCmd, REBOOT, b64, shq,
 };
 

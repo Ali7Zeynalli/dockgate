@@ -417,7 +417,9 @@ function usersState(sec, today = Math.floor(Date.now() / 86400000)) {
   }
   // Rules whose account is gone: a new account with that name would inherit them - listed so they can be cleared.
   const orphanSshRules = Object.keys(sshRules).filter(n => !users.some(u => u.name === n)).sort();
-  return { users, passwordAuth, rootLogin, perUserSsh, orphanSshRules };
+  // Login shells offered: /etc/shells (absolute, plain paths) and nologin, each once, in file order.
+  const shells = [...new Set(String(sec.shells || '').split('\n').map(s => s.trim()).filter(s => /^\/[A-Za-z0-9/._-]+$/.test(s)))];
+  return { users, passwordAuth, rootLogin, perUserSsh, orphanSshRules, shells };
 }
 
 // ---------------------------------------------------------------- firewall

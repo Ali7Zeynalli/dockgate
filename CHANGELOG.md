@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.19] - 2026-12-01
+
+### Added
+- **API: login shell** - `PUT /api/servers/:id/users/:name/shell` with `{ shell }`, one of the shells the server lists in `/etc/shells` or `nologin` (`GET .../users` returns them as `shells`). `nologin` is refused for the user DockGate connects as and for the last admin.
+
+---
+
 ## [2.93.18] - 2026-12-01
 
 ### Added

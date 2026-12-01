@@ -256,7 +256,7 @@ async function runOrThrow(row, plan, title) {
 router.get('/:id/users', send(async (req) => {
   const row = loadServer(req);
   const st = await usersOf(row);
-  return { connectionUser: row.username, passwordAuth: st.passwordAuth, rootLogin: st.rootLogin, perUserSsh: st.perUserSsh, orphanSshRules: st.orphanSshRules, users: st.users };
+  return { connectionUser: row.username, passwordAuth: st.passwordAuth, rootLogin: st.rootLogin, perUserSsh: st.perUserSsh, orphanSshRules: st.orphanSshRules, shells: st.shells, users: st.users };
 }));
 
 router.post('/:id/users', send(async (req) => {
@@ -353,6 +353,26 @@ router.put('/:id/users/:name/account', send(async (req) => {
   if (!plan.steps.length) return { success: true, unchanged: true };
   await runOrThrow(row, plan, `Account of ${name}`);
   audit(req, row, 'user-account', { name, ...opts });
+  return { success: true };
+}));
+
+// Login shell: one of the server's /etc/shells (or nologin). nologin is refused for DockGate's own user
+// (its commands need a shell) and for the last admin.
+router.put('/:id/users/:name/shell', send(async (req) => {
+  const row = loadServer(req);
+  const name = req.params.name;
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
+  const shell = String((req.body || {}).shell || '');
+  const st = await usersOf(row);
+  const u = findUser(st, name);
+  if (u.uid === 0) throw P.httpError(400, 'root is changed in Access & SSH (root login)');
+  if (!st.shells.includes(shell)) throw P.httpError(400, `${shell || 'That'} is not a login shell on this server (/etc/shells)`);
+  if (/(nologin|false)$/.test(shell)) {
+    if (u.isConnection) throw P.httpError(400, 'DockGate connects as this user - it needs a shell.');
+    if (isLastAdmin(st, u)) throw P.httpError(400, 'This is the last admin - without a shell nobody could administer the server.');
+  }
+  await runOrThrow(row, plans.shellPlan(name, shell), `Shell of ${name}`);
+  audit(req, row, 'user-shell', { name, shell });
   return { success: true };
 }));
 

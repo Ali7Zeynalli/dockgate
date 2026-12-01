@@ -492,3 +492,24 @@ test('account: password age and access-until for bob; guards and validation', as
   }
   assert.strictEqual(ran.length, before);
 });
+
+test('shell: set for bob from the server list; unknown shell and nologin for DockGate or the last admin refused', async () => {
+  fixture = { ...SSH_FIXTURE({ admins: 'alice' }), shells: '/bin/sh\n/bin/bash\n/usr/sbin/nologin' };
+  const ok = await request(app).put('/api/servers/srv/users/bob/shell').send({ shell: '/bin/sh' });
+  assert.strictEqual(ok.status, 200, JSON.stringify(ok.body));
+  assert.match(cmds(ran.at(-1)), /usermod -s \/bin\/sh bob/);
+  const before = ran.length;
+  for (const [name, shell, re] of [['bob', '/bin/zsh', /not a login shell on this server/], ['deploy', '/usr/sbin/nologin', /DockGate connects as this user/],
+    ['alice', '/usr/sbin/nologin', /last admin/], ['root', '/bin/sh', /root/]]) {
+    const r = await request(app).put(`/api/servers/srv/users/${name}/shell`).send({ shell });
+    assert.strictEqual(r.status, 400, `${name} ${shell} -> ${r.status}`);
+    assert.match(r.body.error, re);
+  }
+  assert.strictEqual(ran.length, before);
+});
+
+test('users list: carries the login shells the server offers', async () => {
+  fixture = { ...SSH_FIXTURE(), shells: '/bin/sh\n/bin/bash\n/usr/sbin/nologin' };
+  const r = await request(app).get('/api/servers/srv/users');
+  assert.deepEqual(r.body.shells, ['/bin/sh', '/bin/bash', '/usr/sbin/nologin']);
+});

@@ -691,3 +691,10 @@ test('account: plan for password age and access until a date', () => {
   assert.equal(P.assertExpiryDate('2026-12-02', today), '2026-12-02');
   for (const bad of ['2026-12-01', '2026-11-30', '2100-01-02', '31.12.2026', '2026-13-01', '2026-02-30']) assert.throws(() => P.assertExpiryDate(bad, today), e => e.statusCode === 400, bad);
 });
+
+test('shell: the choices come from /etc/shells plus nologin; the plan sets one', () => {
+  const out = ['@@passwd', 'bob:x:1000:1000::/home/bob:/bin/bash', '@@shells', '# /etc/shells: valid login shells', '/bin/sh', '/bin/bash', '/usr/bin/bash', '/bin/sh', 'bad shell', '/usr/sbin/nologin'].join('\n');
+  assert.deepEqual(P.usersState(P.sections(out), 20000).shells, ['/bin/sh', '/bin/bash', '/usr/bin/bash', '/usr/sbin/nologin']);
+  assert.match(plans.READ_USERS, /echo @@shells; cat \/etc\/shells 2>\/dev\/null; command -v nologin/);
+  assert.match(plans.shellPlan('bob', '/usr/sbin/nologin').steps[0].cmd, /usermod -s \/usr\/sbin\/nologin bob 2>\/dev\/null \|\| \{\{S\}\}chsh -s \/usr\/sbin\/nologin bob/);
+});
