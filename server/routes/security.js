@@ -325,11 +325,16 @@ router.put('/:id/users/:name/password', send(async (req) => {
   const row = loadServer(req);
   const name = req.params.name;
   if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
-  const { password, mustChange = false } = req.body || {};
+  const { password } = req.body || {};
+  const mustChange = (req.body || {}).mustChange === true;
   P.assertPassword(password);
-  findUser(await usersOf(row), name);
-  await runOrThrow(row, plans.setPasswordPlan(name, password, { mustChange: !!mustChange }), `Password for ${name}`);
-  audit(req, row, 'user-password-set', { name, mustChange: !!mustChange });
+  const u = findUser(await usersOf(row), name);
+  // DockGate's own login: a changed password would make its stored one wrong; an expired one (chage -d 0)
+  // makes sshd refuse every command, even with a key - DockGate could not undo it.
+  if (u.isConnection && !row.key_path) throw P.httpError(400, 'DockGate logs in as this user with a password - create a deploy user (SSH key) first.');
+  if (u.isConnection && mustChange) throw P.httpError(400, 'DockGate connects as this user - its password cannot be made to expire.');
+  await runOrThrow(row, plans.setPasswordPlan(name, password, { mustChange }), `Password for ${name}`);
+  audit(req, row, 'user-password-set', { name, mustChange });
   return { success: true };
 }));
 
@@ -340,14 +345,26 @@ router.put('/:id/users/:name/account', send(async (req) => {
   if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
   const body = req.body || {};
   const opts = {};
-  if ('maxDays' in body) opts.maxDays = body.maxDays === null ? null : Number(body.maxDays);
-  if ('expires' in body) opts.expires = body.expires === null ? null : P.assertExpiryDate(body.expires);
+  if ('maxDays' in body) {
+    if (body.maxDays !== null && typeof body.maxDays !== 'number') throw P.httpError(400, 'Password max age: 1-3650 days, or none');
+    opts.maxDays = body.maxDays;
+  }
+  // The dialog asks for the LAST day with access; shadow stores the first day without it.
+  if ('expires' in body) opts.expires = body.expires === null ? null : new Date(Date.parse(`${P.assertExpiryDate(body.expires)}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
   const st = await usersOf(row);
   const u = findUser(st, name);
   if (u.uid === 0) throw P.httpError(400, 'root is changed in Access & SSH (root login)');
+  if ('expires' in opts && u.locked) throw P.httpError(400, `${name} is locked - Unlock it first (Unlock also removes the end date).`);
   if (opts.expires) {
     if (u.isConnection) throw P.httpError(400, 'DockGate connects as this user - it cannot get an end date.');
     if (isLastAdmin(st, u)) throw P.httpError(400, 'This is the last admin - an end date would leave nobody who can administer the server.');
+  }
+  // An expired password blocks key logins too (sshd asks for a new one first): never on DockGate's own user,
+  // the last admin, or a user without a password (it could never set a new one).
+  if (opts.maxDays) {
+    if (u.isConnection) throw P.httpError(400, 'DockGate connects as this user - its password cannot be made to expire.');
+    if (!u.hasPassword) throw P.httpError(400, `${name} has no password - a max age would lock it out once it runs out (keys too).`);
+    if (isLastAdmin(st, u)) throw P.httpError(400, 'This is the last admin - a password max age could lock it out.');
   }
   const plan = plans.accountPlan(name, opts); // validates maxDays
   if (!plan.steps.length) return { success: true, unchanged: true };
@@ -367,6 +384,8 @@ router.put('/:id/users/:name/shell', send(async (req) => {
   const u = findUser(st, name);
   if (u.uid === 0) throw P.httpError(400, 'root is changed in Access & SSH (root login)');
   if (!st.shells.includes(shell)) throw P.httpError(400, `${shell || 'That'} is not a login shell on this server (/etc/shells)`);
+  // DockGate's commands use redirection and pipes: rbash, git-shell and the like break them for good.
+  if (u.isConnection && !/\/(sh|bash|dash|zsh|ksh|ash)$/.test(shell)) throw P.httpError(400, 'DockGate connects as this user - it needs a normal shell (sh, bash, dash, zsh).');
   if (/(nologin|false)$/.test(shell)) {
     if (u.isConnection) throw P.httpError(400, 'DockGate connects as this user - it needs a shell.');
     if (isLastAdmin(st, u)) throw P.httpError(400, 'This is the last admin - without a shell nobody could administer the server.');
@@ -394,8 +413,17 @@ router.post('/:id/users/:name/rename', send(async (req) => {
   const fixed = (u.sudoSources || []).find(s => s.kind === 'file' || s.kind === 'sudoers');
   if (fixed) throw P.httpError(400, `Sudo for ${name} comes from ${fixed.path} - it would not follow the new name. Turn sudo off first.`);
   const plan = plans.renamePlan(name, newName, { moveHome: u.home === `/home/${name}`, dockgateSudoers: (u.sudoSources || []).some(s => s.kind === 'dockgate') });
-  await runOrThrow(row, plan, `Rename ${name}`);
-  stmts.renameGeneratedKeys.run(newName, row.id, name);
+  const job = await runner.runAndWait(cfgOf(row), plan, { title: `Rename ${name}` });
+  const renamed = job.status === 'done' || ((job.steps || [])[1] || {}).state === 'done'; // step 1 = usermod -l
+  if (renamed) stmts.renameGeneratedKeys.run(newName, row.id, name);
+  if (job.status !== 'done') {
+    const err = String(job.error || 'Failed').trim().split('\n').slice(-3).join(' ');
+    if (!renamed) throw P.httpError(400, err);
+    // Past the rename: say so and which step is left, so nobody thinks nothing happened.
+    const failed = (job.steps || []).find(s => s.state === 'failed') || {};
+    audit(req, row, 'user-rename-partial', { from: name, to: newName, failed: failed.label });
+    throw P.httpError(400, `${name} was renamed to ${newName}, but "${failed.label || 'a later step'}" failed: ${err}. Finish that step by hand.`);
+  }
   audit(req, row, 'user-rename', { from: name, to: newName });
   return { success: true };
 }));
@@ -408,6 +436,7 @@ router.delete('/:id/users/:name/password', send(async (req) => {
   const u = findUser(await usersOf(row), name);
   if (u.uid === 0) throw P.httpError(400, 'root is changed in Access & SSH (root login)');
   if (u.isConnection && !row.key_path) throw P.httpError(400, 'DockGate logs in as this user with a password - create a deploy user (SSH key) first.');
+  if (u.sudoMode === 'password') throw P.httpError(400, `sudo for ${name} asks for this password - removing it would break sudo.`);
   if (!u.keys.some(k => !k.forced)) throw P.httpError(400, `${name} has no SSH key - removing the password leaves no way to log in. Lock the account instead.`);
   await runOrThrow(row, plans.removePasswordPlan(name), `Remove the password of ${name}`);
   audit(req, row, 'user-password-remove', { name });

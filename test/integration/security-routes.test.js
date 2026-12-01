@@ -459,7 +459,7 @@ test('password: removing only the password keeps key login; guarded', async () =
   fixture = SSH_FIXTURE();
   const ok = await request(app).delete('/api/servers/srv/users/bob/password');
   assert.strictEqual(ok.status, 200, JSON.stringify(ok.body));
-  assert.match(cmds(ran.at(-1)), /usermod -p '\*' bob 2>\/dev\/null \|\| \{\{S\}\}passwd -l bob/);
+  assert.deepEqual([ran.at(-1).steps[0].cmd, ran.at(-1).steps[0].stdin], ['{{S}}chpasswd -e', 'bob:*\n'], 'the hash becomes *');
   const before = ran.length;
   const root = await request(app).delete('/api/servers/srv/users/root/password');
   assert.strictEqual(root.status, 400);
@@ -473,11 +473,12 @@ test('password: removing only the password keeps key login; guarded', async () =
 });
 
 test('account: password age and access-until for bob; guards and validation', async () => {
-  fixture = SSH_FIXTURE();
+  fixture = { ...SSH_FIXTURE(), shadow: 'root:!:\ndeploy:!:\nbob:$:\nalice:!:\ngit:!:' }; // bob has a password
   const day = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
+  const next = new Date(Date.parse(day) + 864e5).toISOString().slice(0, 10); // usermod -e = first day without access
   const ok = await request(app).put('/api/servers/srv/users/bob/account').send({ maxDays: 90, expires: day });
   assert.strictEqual(ok.status, 200, JSON.stringify(ok.body));
-  assert.match(cmds(ran.at(-1)), new RegExp(`chage -M 90 bob[\\s\\S]*usermod -e ${day} bob`));
+  assert.match(cmds(ran.at(-1)), new RegExp(`chage -M 90 bob[\\s\\S]*usermod -e ${next} bob`));
   const clear = await request(app).put('/api/servers/srv/users/bob/account').send({ maxDays: null, expires: null });
   assert.strictEqual(clear.status, 200);
   assert.match(cmds(ran.at(-1)), /chage -M -1 bob[\s\S]*usermod -e '' bob/);
@@ -539,4 +540,76 @@ test('rename: bob becomes bobby, DockGate keys follow; guards', async () => {
   r = await request(app).post('/api/servers/srv/users/bob/rename').send({ newName: 'bobby' });
   assert.match(r.body.error, /would not follow the new name/);
   assert.strictEqual(ran.length, before);
+});
+
+// ---- phase 3 final review fixes
+const PW_FIXTURE = (extra = {}) => ({ ...SSH_FIXTURE(), shadow: 'root:$:\ndeploy:$:\nbob:$:\nalice:$:\ngit:!:', shells: '/bin/sh\n/bin/bash\n/bin/rbash\n/usr/sbin/nologin', ...extra });
+const status = async (method, path, body) => { const r = await request(app)[method](`/api/servers/srv/users/${path}`).send(body); return r; };
+
+test('review3: DockGate cannot expire or change the password it logs in with', async () => {
+  fixture = PW_FIXTURE();
+  const before = ran.length;
+  let r = await status('put', 'deploy/password', { password: 'Another-pass-1', mustChange: true });
+  assert.strictEqual(r.status, 400); assert.match(r.body.error, /DockGate logs in as this user with a password/);
+  stmts.setServerConnection.run('deploy', 'srv--deploy--test.pem', 'srv'); // now DockGate uses a key
+  r = await status('put', 'deploy/password', { password: 'Another-pass-1', mustChange: true });
+  assert.strictEqual(r.status, 400); assert.match(r.body.error, /DockGate connects as this user - its password cannot be made to expire/);
+  r = await status('put', 'deploy/account', { maxDays: 90 });
+  assert.strictEqual(r.status, 400); assert.match(r.body.error, /its password cannot be made to expire/);
+  r = await status('put', 'deploy/password', { password: 'Another-pass-1', mustChange: false });
+  assert.strictEqual(r.status, 200, 'a plain password change is fine when DockGate uses a key');
+  stmts.setServerConnection.run('deploy', null, 'srv');
+  assert.strictEqual(ran.length, before + 1);
+});
+
+test('review3: max age needs a password and is refused for the last admin', async () => {
+  fixture = PW_FIXTURE({ shadow: 'root:$:\ndeploy:$:\nbob:!:\nalice:$:\ngit:!:', groups: 'sudo:x:27:alice' });
+  let r = await status('put', 'bob/account', { maxDays: 90 });
+  assert.strictEqual(r.status, 400); assert.match(r.body.error, /bob has no password/);
+  r = await status('put', 'alice/account', { maxDays: 90 });
+  assert.strictEqual(r.status, 400); assert.match(r.body.error, /last admin/);
+  r = await status('put', 'alice/account', { maxDays: true });
+  assert.strictEqual(r.status, 400, 'only a number');
+});
+
+test('review3: an access date is refused on a locked account; the date sent is the first day without access', async () => {
+  fixture = PW_FIXTURE({ shadow: 'root:$:\ndeploy:$:\nbob:$:1\nalice:$:\ngit:!:' });
+  const r = await status('put', 'bob/account', { expires: null });
+  assert.strictEqual(r.status, 400); assert.match(r.body.error, /locked - Unlock it first/);
+  fixture = PW_FIXTURE();
+  const ok = await status('put', 'bob/account', { expires: '2099-01-31' });
+  assert.strictEqual(ok.status, 200);
+  assert.match(cmds(ran.at(-1)), /usermod -e 2099-02-01 bob/);
+});
+
+test('review3: removing the password of a user whose sudo asks for it is refused', async () => {
+  fixture = PW_FIXTURE({ sudol: '## bob\nUser bob may run the following commands on h:\n    (ALL : ALL) ALL', sudosrc: '/etc/sudoers:31:%sudo ALL=(ALL:ALL) ALL', groups: 'sudo:x:27:deploy,bob' });
+  const r = await status('delete', 'bob/password');
+  assert.strictEqual(r.status, 400); assert.match(r.body.error, /sudo for bob asks for this password/);
+});
+
+test('review3: DockGate\'s own user only gets a plain POSIX shell', async () => {
+  fixture = PW_FIXTURE();
+  const r = await status('put', 'deploy/shell', { shell: '/bin/rbash' });
+  assert.strictEqual(r.status, 400); assert.match(r.body.error, /needs a normal shell/);
+  assert.strictEqual((await status('put', 'deploy/shell', { shell: '/bin/bash' })).status, 200);
+});
+
+test('review3: a string "false" does not ask for a password change', async () => {
+  fixture = PW_FIXTURE();
+  await status('put', 'bob/password', { password: 'Another-pass-1', mustChange: 'false' });
+  assert.strictEqual(ran.at(-1).steps.length, 1);
+});
+
+test('review3: a rename that fails after usermod -l still moves DockGate keys and says what happened', async () => {
+  fixture = PW_FIXTURE();
+  stmts.insertGeneratedKey.run('srv', 'alice', 'SHA256:partial', 'srv--alice--1.pem');
+  const orig = runner.runAndWait;
+  runner.runAndWait = async (cfg, plan) => { ran.push(plan); return { status: 'error', error: 'usermod: directory /home/alicia exists', steps: plan.steps.map((s, i) => ({ label: s.label, state: i < 2 ? 'done' : i === 2 ? 'failed' : 'pending' })) }; };
+  try {
+    const r = await status('post', 'alice/rename', { newName: 'alicia' });
+    assert.strictEqual(r.status, 400);
+    assert.match(r.body.error, /alice was renamed to alicia, but "Move the home to \/home\/alicia" failed: usermod: directory \/home\/alicia exists/);
+    assert.deepEqual(stmts.getGeneratedKeys.all('srv').filter(k => k.fingerprint === 'SHA256:partial').map(k => k.username), ['alicia']);
+  } finally { runner.runAndWait = orig; }
 });

@@ -657,10 +657,11 @@ test('review2: hand-written deny patterns and other Match blocks are kept, never
 test('password: the set plan feeds user:password to chpasswd on stdin, never in a command or label', () => {
   const pw = `pa:ss w'rd"$\\x`;
   const plan = plans.setPasswordPlan('bob', pw, { mustChange: true });
-  assert.equal(plan.steps[0].cmd, '{{S}}chpasswd');
-  assert.equal(plan.steps[0].stdin, `bob:${pw}\n`);
+  const set = plan.steps.find(s => s.stdin);
+  assert.equal(set.cmd, '{{S}}chpasswd');
+  assert.equal(set.stdin, `bob:${pw}\n`);
   for (const s of plan.steps) { assert.ok(!String(s.cmd).includes(pw)); assert.ok(!s.label.includes(pw)); }
-  assert.match(plan.steps[1].cmd, /chage -d 0 bob/);
+  assert.match(plan.steps.at(-1).cmd, /chage -d 0 bob/);
   assert.equal(plans.setPasswordPlan('bob', pw, {}).steps.length, 1);
 });
 
@@ -683,7 +684,7 @@ test('account: plan for password age and access until a date', () => {
   const c = (o) => plans.accountPlan('bob', o).steps.map(s => s.cmd).join('\n');
   assert.match(c({ maxDays: 90 }), /chage -M 90 bob/);
   assert.match(c({ maxDays: null }), /chage -M -1 bob/);
-  assert.match(c({ maxDays: 90 }), /command -v chage >\/dev\/null 2>&1 \|\| \{ echo "chage is not installed"; exit 1; \}/);
+  assert.match(c({ maxDays: 90 }), /\{\{S\}\}sh -c 'command -v chage' >\/dev\/null 2>&1 \|\| \{ echo "chage is not installed"; exit 1; \}/);
   assert.match(c({ expires: '2027-01-31' }), /usermod -e 2027-01-31 bob/);
   assert.match(c({ expires: null }), /usermod -e '' bob/);
   assert.equal(plans.accountPlan('bob', {}).steps.length, 0);
@@ -695,7 +696,7 @@ test('account: plan for password age and access until a date', () => {
 test('shell: the choices come from /etc/shells plus nologin; the plan sets one', () => {
   const out = ['@@passwd', 'bob:x:1000:1000::/home/bob:/bin/bash', '@@shells', '# /etc/shells: valid login shells', '/bin/sh', '/bin/bash', '/usr/bin/bash', '/bin/sh', 'bad shell', '/usr/sbin/nologin'].join('\n');
   assert.deepEqual(P.usersState(P.sections(out), 20000).shells, ['/bin/sh', '/bin/bash', '/usr/bin/bash', '/usr/sbin/nologin']);
-  assert.match(plans.READ_USERS, /echo @@shells; cat \/etc\/shells 2>\/dev\/null; command -v nologin/);
+  assert.match(plans.READ_USERS, /echo @@shells; cat \/etc\/shells 2>\/dev\/null; for p in \/usr\/sbin\/nologin/);
   assert.match(plans.shellPlan('bob', '/usr/sbin/nologin').steps[0].cmd, /usermod -s \/usr\/sbin\/nologin bob 2>\/dev\/null \|\| \{\{S\}\}chsh -s \/usr\/sbin\/nologin bob/);
 });
 
@@ -706,7 +707,34 @@ test('rename: plan checks the user is not logged in, renames, moves a /home home
   assert.match(all, /usermod -l bobby bob/);
   assert.match(all, /usermod -d \/home\/bobby -m bobby/);
   assert.match(all, /if getent group bob >\/dev\/null 2>&1 && \[ "\$\(id -gn bobby\)" = bob \]; then \{\{S\}\}groupmod -n bobby bob; fi/);
-  assert.match(all, /rm -f \/etc\/sudoers\.d\/90-dockgate-bob[\s\S]*90-dockgate-bobby/);
+  assert.match(all, /90-dockgate-bobby[\s\S]*rm -f \/etc\/sudoers\.d\/90-dockgate-bob$/m, 'new sudo file first, old one removed last');
   const plain = c({ moveHome: false, dockgateSudoers: false });
-  assert.doesNotMatch(plain, /usermod -d|90-dockgate/);
+  assert.doesNotMatch(plain, /usermod -d|rm -f \/etc\/sudoers/, 'no home move, no sudo move (the up-front check still looks for a leftover 90-dockgate-bobby)');
+});
+
+// ---------------------------------------------------------------- phase 3 final review fixes
+test('review3: rename refuses up front when the new name, home, group or sudo file exists; sudo moves new-first', () => {
+  const cmd = plans.renamePlan('bob', 'bobby', { moveHome: true, dockgateSudoers: true }).steps.map(s => s.cmd).join('\n');
+  const first = plans.renamePlan('bob', 'bobby', { moveHome: true }).steps[0].cmd;
+  assert.match(first, /id -u bobby >\/dev\/null 2>&1 && \{ echo "a user bobby already exists"; exit 1; \}/);
+  assert.match(first, /\{\{S\}\}test -e \/home\/bobby && \{ echo "\/home\/bobby already exists"; exit 1; \}/);
+  assert.match(first, /getent group bobby >\/dev\/null 2>&1 && \{ echo "a group bobby already exists"; exit 1; \}/);
+  assert.match(first, /\{\{S\}\}test -e \/etc\/sudoers\.d\/90-dockgate-bobby && \{ echo "\/etc\/sudoers\.d\/90-dockgate-bobby already exists"; exit 1; \}/);
+  assert.ok(cmd.indexOf('90-dockgate-bobby') < cmd.lastIndexOf('rm -f /etc/sudoers.d/90-dockgate-bob'), 'the new sudo file is written and checked before the old one goes');
+});
+
+test('review3: tools are found through sudo (non-root PATH lacks /usr/sbin) and nologin by path', () => {
+  assert.match(plans.accountPlan('bob', { expires: '2099-01-01' }).steps[0].cmd, /\{\{S\}\}sh -c 'command -v usermod' >\/dev\/null 2>&1 \|\| \{ echo "usermod is not installed"; exit 1; \}/);
+  assert.match(plans.renamePlan('bob', 'bobby').steps[0].cmd, /\{\{S\}\}sh -c 'command -v usermod'/);
+  assert.match(plans.READ_USERS, /echo @@shells; cat \/etc\/shells 2>\/dev\/null; for p in \/usr\/sbin\/nologin \/sbin\/nologin; do \[ -x "\$p" \] && \{ echo "\$p"; break; \}; done/);
+});
+
+test('review3: busybox-safe password plans - chage checked before anything, removal writes "*" via chpasswd -e', () => {
+  const must = plans.setPasswordPlan('bob', 'Long-enough-1', { mustChange: true }).steps;
+  assert.match(must[0].cmd, /\{\{S\}\}sh -c 'command -v chage' >\/dev\/null 2>&1 \|\| \{ echo "chage is not installed/);
+  assert.equal(must[1].cmd, '{{S}}chpasswd');
+  assert.doesNotMatch(must.map(s => s.cmd).join('\n'), /passwd -e/);
+  const rm = plans.removePasswordPlan('bob').steps[0];
+  assert.equal(rm.cmd, '{{S}}chpasswd -e');
+  assert.equal(rm.stdin, 'bob:*\n');
 });

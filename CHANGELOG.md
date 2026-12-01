@@ -2,6 +2,18 @@
 
 ---
 
+## [2.93.22] - 2026-12-01
+
+### Fixed
+- **DockGate could lock itself out from Account...**: "ask for a new password at the next login" or a password max age on the user DockGate connects as made sshd refuse every command, and changing the password DockGate logs in with made its stored one wrong. These are refused now.
+- **A rename that could not finish left a half-renamed user** and kept the old name's DockGate sudo rule. A taken user, home, group or DockGate sudo file for the new name is now refused before anything changes, the sudo rule is moved new-file-first, and if a later step still fails the message says the rename happened and which step is left (DockGate's keys follow the new name).
+- **With a non-root connection (the deploy user) "usermod is not installed" was reported on Debian** and nologin was not offered: tools and nologin are now found through sudo / by path.
+- **Busybox:** "ask for a new password" checks for `chage` before the password changes, and removing a password writes `*` (a later Unlock can no longer bring the old one back).
+- **"Access until" unlocked a locked account** and cut access one day early. It is refused on a locked account (Unlock first), and the date you pick is now the last day with access.
+- **Password max age** is refused for a user without a password and for the last admin (an expired password blocks key logins too); removing the password of a user whose sudo asks for it is refused; DockGate's own user only gets sh, bash, dash, zsh, ksh or ash as shell; the shell list always shows the current shell, so Save never changes it by accident.
+
+---
+
 ## [2.93.21] - 2026-12-01
 
 ### Added
@@ -40,7 +52,7 @@
 ## [2.93.16] - 2026-12-01
 
 ### Added
-- **API: set or reset a user's password** - `PUT /api/servers/:id/users/:name/password` with `{ password, mustChange }` (8-256 characters, one line; `mustChange` asks for a new one at the next login). The password goes to `chpasswd` on its standard input only: it is in no command, log, audit entry, job output or response. A locked account stays locked.
+- **API: set or reset a user's password** - `PUT /api/servers/:id/users/:name/password` with `{ password, mustChange }` (8-256 characters, one line; `mustChange` asks for a new one at the next login). The password goes to `chpasswd` on its standard input only: it is in no command, log, audit entry, job output or response. On servers with account expiry (shadow-utils) a locked account stays locked; on busybox, where Lock only locks the password, a new password unlocks it.
 
 ---
 

@@ -342,11 +342,15 @@ const dayToIso = (day) => new Date(day * DAY_MS).toISOString().slice(0, 10);
  */
 function accountNotes(u, today = Math.floor(Date.now() / DAY_MS)) {
   const notes = [];
-  if (u.expiresDay) notes.push(`access until ${dayToIso(u.expiresDay)} (${u.expiresDay - today} days)`);
+  // expiresDay is shadow's first day WITHOUT access; the last day with access is the day before.
+  if (u.expiresDay) {
+    const last = u.expiresDay - 1;
+    notes.push(last >= today ? `access until ${dayToIso(last)} (${last - today} days)` : `access ended ${dayToIso(last)}`);
+  }
   if (u.passwordChangedDay === 0) notes.push('password must be changed at the next login');
   else if (u.passwordMaxDays && u.passwordChangedDay) {
-    const left = u.passwordChangedDay + u.passwordMaxDays - today;
-    notes.push(left > 0 ? `password expires in ${left} days` : 'password expired');
+    const left = u.passwordChangedDay + u.passwordMaxDays - today; // still valid on its last day
+    notes.push(left > 0 ? `password expires in ${left} days` : left === 0 ? 'password expires today' : 'password expired');
   }
   return notes;
 }
@@ -537,15 +541,21 @@ function openUserAccount(serverId, u, d, reload) {
   const html = [
     section('Password', `<div class="ui-field"><label for="ua-pw1">New password</label><input class="input" id="ua-pw1" type="password" autocomplete="new-password" data-lpignore="true" style="width:100%"></div>
       <div class="ui-field"><label for="ua-pw2">Repeat it</label><input class="input" id="ua-pw2" type="password" autocomplete="new-password" data-lpignore="true" style="width:100%"></div>
-      <label class="flex items-center gap-1 text-sm"><input type="checkbox" id="ua-must"> Ask for a new password at the next login</label>
+      ${u.isConnection ? '<span class="ui-help">DockGate connects as this user, so its password cannot be made to expire.</span>' : '<label class="flex items-center gap-1 text-sm"><input type="checkbox" id="ua-must"> Ask for a new password at the next login</label>'}
       <span class="ui-help">8-256 characters. Sent to the server on standard input only - it is not logged anywhere.</span>`,
       `${UI.btn('Set password', 'data-act="pw"', 'btn-primary')}${canRemovePw ? UI.btn('Remove password (keys only)', 'data-act="rmpw"', 'btn-danger') : ''}`),
     ...(isRoot ? [] : [
-      section('Password max age', `<div class="ui-field"><label for="ua-max">Days (empty = no limit)</label><input class="input" id="ua-max" type="number" min="1" max="3650" value="${u.passwordMaxDays || ''}" style="width:120px"></div>`, UI.btn('Save', 'data-act="max"')),
-      section('Access until', `<div class="ui-field"><label for="ua-exp">Last day the account can log in</label><input class="input" id="ua-exp" type="date" value="${u.expiresDay ? dayToIso(u.expiresDay) : ''}" style="width:180px"></div><span class="ui-help">Unlock in the table also removes this date.${u.isConnection ? ' DockGate connects as this user, so it cannot get an end date.' : ''}</span>`,
-        `${UI.btn('Save', 'data-act="exp"')}${u.expiresDay ? UI.btn('No end date', 'data-act="noexp"') : ''}`),
-      section('Shell', `<div class="ui-field"><label for="ua-shell">Login shell</label><select class="select" id="ua-shell">${(d.shells || []).map(s => `<option ${s === u.shell ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}</select><span class="ui-help">nologin = no shell (no SSH session).</span></div>`, UI.btn('Save', 'data-act="shell"')),
-      section('Rename', `<div class="ui-field"><label for="ua-new">New name</label><input class="input" id="ua-new" spellcheck="false" style="width:200px;font-family:var(--font-mono)"><span class="ui-help">The user must be logged out. Its home (/home/${name}), own group, DockGate sudo rule and keys move with it.</span></div>`, UI.btn('Rename', 'data-act="rename"', 'btn-danger')),
+      // an expired password blocks key logins too - only offered where the user can set a new one
+      u.hasPassword && !u.isConnection
+        ? section('Password max age', `<div class="ui-field"><label for="ua-max">Days (empty = no limit)</label><input class="input" id="ua-max" type="number" min="1" max="3650" value="${u.passwordMaxDays || ''}" style="width:120px"></div>`, UI.btn('Save', 'data-act="max"'))
+        : section('Password max age', `<span class="ui-help">${u.isConnection ? 'DockGate connects as this user - its password cannot be made to expire.' : 'Set a password first - without one an expiry would lock the user out.'}</span>`, ''),
+      u.locked
+        ? section('Access until', '<span class="ui-help">The account is locked - Unlock it in the table first.</span>', '')
+        : section('Access until', `<div class="ui-field"><label for="ua-exp">Last day the account can log in</label><input class="input" id="ua-exp" type="date" value="${u.expiresDay ? dayToIso(u.expiresDay - 1) : ''}" style="width:180px"></div><span class="ui-help">Unlock in the table also removes this date.${u.isConnection ? ' DockGate connects as this user, so it cannot get an end date.' : ''}</span>`,
+          `${UI.btn('Save', 'data-act="exp"')}${u.expiresDay ? UI.btn('No end date', 'data-act="noexp"') : ''}`),
+      // the current shell is always the selected option, so Save never changes it by accident
+      section('Shell', `<div class="ui-field"><label for="ua-shell">Login shell</label><select class="select" id="ua-shell">${[...new Set([u.shell, ...(d.shells || [])].filter(Boolean))].map(s => `<option ${s === u.shell ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}</select><span class="ui-help">nologin = no shell (no SSH session).</span></div>`, UI.btn('Save', 'data-act="shell"')),
+      section('Rename', `<div class="ui-field"><label for="ua-new">New name</label><input class="input" id="ua-new" spellcheck="false" style="width:200px;font-family:var(--font-mono)"><span class="ui-help">The user must be logged out. ${u.home === `/home/${u.name}` ? `Its home (/home/${name}), own group` : `Its own group (the home ${escapeHtml(u.home)} stays)`}, DockGate sudo rule and keys move with it.</span></div>`, UI.btn('Rename', 'data-act="rename"', 'btn-danger')),
     ]),
   ].join('');
   const m = showModal(`Account, ${name}`, html, []);
@@ -558,7 +568,7 @@ function openUserAccount(serverId, u, d, reload) {
       const pw = a.value, same = pw === b.value;
       a.value = ''; b.value = '';
       if (!same) throw new Error('The two passwords are not the same');
-      await API.put(`${base}/password`, { password: pw, mustChange: ov.querySelector('#ua-must').checked });
+      await API.put(`${base}/password`, { password: pw, mustChange: !!ov.querySelector('#ua-must')?.checked }); // no checkbox for DockGate's own user
       return 'Password set';
     },
     rmpw: async () => { await API.del(`${base}/password`); return 'Password removed - SSH keys still work'; },

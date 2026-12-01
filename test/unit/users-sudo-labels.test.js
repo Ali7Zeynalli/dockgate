@@ -42,7 +42,9 @@ test('users: SSH login text says what applies and marks a user rule', () => {
 test('users: account notes - access until a date and when the password expires', () => {
   const ctx = load(); const accountNotes = (...a) => [...ctx.accountNotes(...a)]; // array from the vm realm
   const today = 20788; // 2026-12-01
-  assert.deepEqual(accountNotes({ expiresDay: 20818, passwordMaxDays: 90, passwordChangedDay: 20703 }, today), ['access until 2026-12-31 (30 days)', 'password expires in 5 days']);
+  // expiresDay = first day WITHOUT access (shadow); the last day with access is the day before
+  assert.deepEqual(accountNotes({ expiresDay: 20819, passwordMaxDays: 90, passwordChangedDay: 20703 }, today), ['access until 2026-12-31 (30 days)', 'password expires in 5 days']);
+  assert.deepEqual(accountNotes({ passwordMaxDays: 90, passwordChangedDay: 20698 }, today), ['password expires today'], 'still valid on its last day');
   assert.deepEqual(accountNotes({ passwordMaxDays: 30, passwordChangedDay: 20700 }, today), ['password expired']);
   assert.deepEqual(accountNotes({ passwordMaxDays: 90, passwordChangedDay: 0 }, today), ['password must be changed at the next login'], 'chage -d 0');
   assert.deepEqual(accountNotes({}, today), []);

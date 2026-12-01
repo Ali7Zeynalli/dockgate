@@ -62,7 +62,8 @@ const READ_USERS = [
   `echo @@dropin; {{S}}cat ${DROPIN} 2>/dev/null`,
   'echo @@sshver; ssh -V 2>&1 | head -1',
   // login shells a user may get (Users > Account > Shell)
-  'echo @@shells; cat /etc/shells 2>/dev/null; command -v nologin',
+  // nologin by path: a non-root PATH lacks /usr/sbin, and Debian's /etc/shells does not list it
+  'echo @@shells; cat /etc/shells 2>/dev/null; for p in /usr/sbin/nologin /sbin/nologin; do [ -x "$p" ] && { echo "$p"; break; }; done',
   // Every group: a "%devops ALL=..." sudoers line grants sudo to devops' members.
   'echo @@groups; getent group',
   "echo @@sudoersd; {{S}}ls /etc/sudoers.d/ 2>/dev/null",
@@ -306,31 +307,39 @@ const deleteUserPlan = (u, removeHome) => ({
 const addKeysPlan = (u, keys) => ({ steps: [{ label: `Install key for ${u}`, cmd: addKeysCmd(u, keys) }] });
 const writeKeysPlan = (u, content) => ({ steps: [{ label: `Update ${u}'s authorized_keys`, cmd: writeKeysCmd(u, content) }] });
 
+// A tool check through the privilege prefix: a non-root user's PATH often lacks /usr/sbin (usermod, chage),
+// sudo's secure_path has it.
+const need = (tool) => `{{S}}sh -c 'command -v ${tool}' >/dev/null 2>&1 || { echo "${tool} is not installed"; exit 1; }`;
+
 /**
  * Set a password: "user:password" goes to chpasswd on stdin (see ssh-exec run), never into a command or a
- * label. mustChange: the user picks a new one at the next login (chage, or passwd -e on busybox).
- * The account's expiry (Lock) is untouched, so a locked account stays locked.
+ * label. mustChange: the user picks a new one at the next login (chage -d 0) - chage is checked BEFORE the
+ * password changes, so a server without it (busybox) is not left half-done.
+ * The account's expiry (Lock on shadow-utils) is untouched; on busybox Lock is a password lock, which a new
+ * password replaces.
  */
 function setPasswordPlan(u, password, { mustChange = false } = {}) {
-  const steps = [{ label: `Set the password of ${u}`, cmd: '{{S}}chpasswd', stdin: `${u}:${P.assertPassword(password)}\n` }];
-  if (mustChange) steps.push({ label: 'Ask for a new password at the next login', cmd: `{{S}}chage -d 0 ${u} 2>/dev/null || {{S}}passwd -e ${u}` });
+  const steps = [];
+  if (mustChange) steps.push({ label: 'Check that chage is installed', cmd: `{{S}}sh -c 'command -v chage' >/dev/null 2>&1 || { echo "chage is not installed - set the password without asking for a new one"; exit 1; }` });
+  steps.push({ label: `Set the password of ${u}`, cmd: '{{S}}chpasswd', stdin: `${u}:${P.assertPassword(password)}\n` });
+  if (mustChange) steps.push({ label: 'Ask for a new password at the next login', cmd: `{{S}}chage -d 0 ${u}` });
   return { steps };
 }
 
 /**
  * Password age and access until a date. maxDays: 1-3650, null = no limit, undefined = unchanged.
- * expires: YYYY-MM-DD (checked by the route), null = none, undefined = unchanged. A missing tool fails clearly.
+ * expires: YYYY-MM-DD, the first day WITHOUT access (shadow's meaning; the route adds the day), null = none,
+ * undefined = unchanged. A missing tool fails clearly.
  */
 function accountPlan(u, { maxDays, expires } = {}) {
   const steps = [];
-  const need = (tool) => `command -v ${tool} >/dev/null 2>&1 || { echo "${tool} is not installed"; exit 1; }`;
   if (maxDays !== undefined) {
     if (maxDays !== null && !(Number.isInteger(maxDays) && maxDays >= 1 && maxDays <= 3650)) throw P.httpError(400, 'Password max age: 1-3650 days, or none');
     steps.push({ label: maxDays === null ? `No password max age for ${u}` : `Password of ${u} expires every ${maxDays} days`, cmd: `${need('chage')}; {{S}}chage -M ${maxDays === null ? -1 : maxDays} ${u}` });
   }
   if (expires !== undefined) {
     if (expires !== null && !/^\d{4}-\d{2}-\d{2}$/.test(String(expires))) throw P.httpError(400, 'Access until: a date as YYYY-MM-DD');
-    steps.push({ label: expires === null ? `${u} has access with no end date` : `${u} has access until ${expires}`, cmd: `${need('usermod')}; {{S}}usermod -e ${expires === null ? "''" : expires} ${u}` });
+    steps.push({ label: expires === null ? `${u} has access with no end date` : `${u} has no access from ${expires}`, cmd: `${need('usermod')}; {{S}}usermod -e ${expires === null ? "''" : expires} ${u}` });
   }
   return { steps };
 }
@@ -341,21 +350,36 @@ function accountPlan(u, { maxDays, expires } = {}) {
  * old name. dockgateSudoers: DockGate's sudoers file moves to the new name (checked with visudo and sudo -l).
  */
 function renamePlan(old, neu, { moveHome = false, dockgateSudoers = false } = {}) {
+  // Everything that would make a later step fail is checked first, before anything changes.
+  const exists = (test, what) => `${test} && { echo "${what} already exists"; exit 1; }`;
+  const checks = [
+    `if {{S}}pgrep -u ${old} >/dev/null 2>&1 || ps -eo user= 2>/dev/null | grep -Fqx ${old}; then echo "${old} is logged in or runs processes - log it out first"; exit 1; fi`,
+    need('usermod'),
+    exists(`id -u ${neu} >/dev/null 2>&1`, `a user ${neu}`),
+    ...(moveHome ? [exists(`{{S}}test -e /home/${neu}`, `/home/${neu}`)] : []),
+    exists(`getent group ${neu} >/dev/null 2>&1`, `a group ${neu}`),
+    exists(`{{S}}test -e ${sudoersFile(neu)}`, sudoersFile(neu)),
+    'true',
+  ];
   const steps = [
-    { label: `Check that ${old} is not logged in`, cmd: `if {{S}}pgrep -u ${old} >/dev/null 2>&1 || ps -eo user= 2>/dev/null | grep -Fqx ${old}; then echo "${old} is logged in or runs processes - log it out first"; exit 1; fi; command -v usermod >/dev/null 2>&1 || { echo "usermod is not installed"; exit 1; }` },
+    { label: `Check that ${old} can be renamed`, cmd: checks.join('; ') },
     { label: `Rename ${old} to ${neu}`, cmd: `{{S}}usermod -l ${neu} ${old}` },
   ];
   if (moveHome) steps.push({ label: `Move the home to /home/${neu}`, cmd: `{{S}}usermod -d /home/${neu} -m ${neu}` });
   steps.push({ label: 'Rename the own group', cmd: `if getent group ${old} >/dev/null 2>&1 && [ "$(id -gn ${neu})" = ${old} ]; then {{S}}groupmod -n ${neu} ${old}; fi` });
-  if (dockgateSudoers) steps.push({ label: 'Move DockGate\'s sudo rule to the new name', cmd: `{{S}}rm -f ${sudoersFile(old)} && ${sudoersCmd(neu)}` });
+  // new file written and checked (visudo, sudo -l) before the old one goes - a failure keeps the old grant
+  if (dockgateSudoers) steps.push({ label: 'Move DockGate\'s sudo rule to the new name', cmd: `${sudoersCmd(neu)} && {{S}}rm -f ${sudoersFile(old)}` });
   return { steps };
 }
 
 /** Login shell (one of parse.usersState shells - checked by the route). chsh where usermod is missing. */
 const shellPlan = (u, shell) => ({ steps: [{ label: `Shell of ${u}: ${shell}`, cmd: `{{S}}usermod -s ${shell} ${u} 2>/dev/null || {{S}}chsh -s ${shell} ${u}` }] });
 
-/** Remove only the password ("*": no password can match); SSH keys keep working. passwd -l on busybox. */
-const removePasswordPlan = (u) => ({ steps: [{ label: `Remove the password of ${u}`, cmd: `{{S}}usermod -p '*' ${u} 2>/dev/null || {{S}}passwd -l ${u}` }] });
+/**
+ * Remove only the password: the hash becomes "*" (no password can match, and unlike passwd -l, Unlock cannot
+ * bring the old one back). chpasswd -e works on shadow-utils and busybox. SSH keys keep working.
+ */
+const removePasswordPlan = (u) => ({ steps: [{ label: `Remove the password of ${u}`, cmd: '{{S}}chpasswd -e', stdin: `${u}:*\n` }] });
 
 // ---------------------------------------------------------------- firewall
 // The DOCKER-USER rule set (the well-known ufw-docker approach): traffic between private networks
