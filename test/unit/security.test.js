@@ -538,3 +538,35 @@ test('security: the read script lists login-shell accounts below 1000 and reads 
   assert.match(plans.READ_USERS, /echo @@logindefs; grep -E '\^UID_MIN' \/etc\/login\.defs/);
   assert.match(plans.READ_USERS, /\$3>0 && \$3<60000 && \$7 !~ \/\(nologin\|false\|sync\|shutdown\|halt\)\$\//);
 });
+
+// ---------------------------------------------------------------- final review fixes
+test('review: granting sudo to a dotted name writes a file sudo reads, and checks it took effect', () => {
+  const cmd = plans.setPermsPlan({ username: 'ali.z', sudo: true }).steps.map(s => s.cmd).join('\n');
+  assert.match(cmd, /\/etc\/sudoers\.d\/90-dockgate-ali_z /, 'sudo skips sudoers.d names with a dot');
+  assert.doesNotMatch(cmd, /90-dockgate-ali\.z/);
+  assert.match(cmd, /env LC_ALL=C sudo -l -U ali\.z .*grep -q 'may run'/, 'granted for real');
+  // and the read side recognises that file as DockGate's
+  const out = ['@@passwd', 'ali.z:x:1000:1000::/home/ali.z:/bin/bash', '@@groups', '', '@@sudosrc', '/etc/sudoers.d/90-dockgate-ali_z:2:ali.z ALL=(ALL) NOPASSWD:ALL'].join('\n');
+  assert.deepEqual(P.usersState(P.sections(out), 20000).users[0].sudoSources, [{ kind: 'dockgate' }]);
+});
+
+test('review: sudo output is read in the C locale (a translated "not allowed" would break the checks)', () => {
+  assert.match(plans.READ_USERS, /\{\{S\}\}env LC_ALL=C sudo -l -U "\$u"/);
+  const cmd = plans.setPermsPlan({ username: 'u1', sudo: false, sources: [] }).steps[0].cmd;
+  assert.match(cmd, /\{\{S\}\}env LC_ALL=C sudo -l -U u1 2>\/dev\/null \| grep -q 'is not allowed'/);
+});
+
+test('review: sudoers.d files sudo ignores (with a dot or ending in ~) are not sources', () => {
+  const out = ['@@passwd', 'ubuntu:x:1000:1000::/home/ubuntu:/bin/bash', '@@groups', '', '@@sudosrc',
+    '/etc/sudoers.d/90-cloud-init-users:2:ubuntu ALL=(ALL) NOPASSWD:ALL', '/etc/sudoers.d/90-cloud-init-users~:2:ubuntu ALL=(ALL) NOPASSWD:ALL',
+    '/etc/sudoers.d/90-x.dpkg-old:1:ubuntu ALL=(ALL) ALL', '/etc/sudoers.d/90-cloud-init-users.dockgate-bak:2:ubuntu ALL=(ALL) NOPASSWD:ALL'].join('\n');
+  assert.deepEqual(P.usersState(P.sections(out), 20000).users[0].sudoSources, [{ kind: 'file', path: '/etc/sudoers.d/90-cloud-init-users' }]);
+});
+
+test('review: a key with a forced command is marked, and does not make a system account a person', () => {
+  const forced = `command="gitlab-shell key-1",no-port-forwarding ${pub}`;
+  const out = ['@@passwd', 'git:x:998:998::/var/opt/gitlab:/bin/sh', '@@groups', '', '@@shadow', 'git:!:', '@@keys git', forced].join('\n');
+  assert.deepEqual(P.usersState(P.sections(out), 20000).users.map(u => u.name), [], 'below UID_MIN only with a key a person logs in with');
+  assert.equal(P.parseAuthorizedKeys(forced)[0].forced, true);
+  assert.equal(P.parseAuthorizedKeys(pub)[0].forced, false);
+});

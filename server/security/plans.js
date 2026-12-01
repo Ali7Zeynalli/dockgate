@@ -15,7 +15,11 @@ const writeFile = (path, content, mode) =>
 
 const DROPIN = '/etc/ssh/sshd_config.d/10-dockgate-access.conf';
 const STATE_DIR = '/var/lib/dockgate';
-const sudoersFile = (u) => `/etc/sudoers.d/90-dockgate-${u}`;
+// sudo skips sudoers.d files whose name has a "." (and ones ending in "~"), so "ali.zeynalli" gets
+// 90-dockgate-ali_zeynalli. Must match parse.dockgateSudoersName.
+const sudoersFile = (u) => `/etc/sudoers.d/${P.dockgateSudoersName(u)}`;
+// sudo's own messages, untranslated ("is not allowed", "may run") - checks and the parser match them.
+const SUDO_LIST = (u) => `{{S}}env LC_ALL=C sudo -l -U ${u}`;
 
 // ---------------------------------------------------------------- read scripts (one round trip each)
 const SSHD_T = "{{S}}sshd -T 2>/dev/null | grep -iE '^(port|permitrootlogin|passwordauthentication|kbdinteractiveauthentication|maxauthtries|clientaliveinterval|clientalivecountmax|x11forwarding|logingracetime|channeltimeout) '";
@@ -59,7 +63,7 @@ const READ_USERS = [
   "echo @@sudoersd; {{S}}ls /etc/sudoers.d/ 2>/dev/null",
   // What sudo itself grants each user (covers cloud-init's file, /etc/sudoers lines, aliases), and the
   // non-comment sudoers lines so the table can say where it comes from. Empty when sudo is not installed.
-  `echo @@sudol; ${HUMAN_USERS} | cut -d: -f1 | while read -r u; do echo "## $u"; {{S}}sudo -l -U "$u" 2>/dev/null; done`,
+  `echo @@sudol; ${HUMAN_USERS} | cut -d: -f1 | while read -r u; do echo "## $u"; ${SUDO_LIST('"$u"')} 2>/dev/null; done`,
   "echo @@sudosrc; {{S}}grep -HnE '^[[:space:]]*[^#[:space:]]' /etc/sudoers /etc/sudoers.d/* 2>/dev/null",
   "echo @@shadow; {{S}}getent shadow | awk -F: '{print $1\":\"substr($2,1,1)\":\"$8}'",
   'echo @@lastlog; lastlog 2>/dev/null | tail -n +2',
@@ -97,11 +101,12 @@ const createUserCmd = (u) => [
 ].join('');
 
 const sudoersCmd = (u) =>
-  `${ENSURE_SUDO} && ${writeFile(sudoersFile(u), `# Managed by DockGate\n${u} ALL=(ALL) NOPASSWD:ALL\n`, '0440')} && { {{S}}visudo -cf ${sudoersFile(u)} >/dev/null || { {{S}}rm -f ${sudoersFile(u)}; echo "sudoers validation failed"; exit 1; }; }`;
+  `${ENSURE_SUDO} && ${writeFile(sudoersFile(u), `# Managed by DockGate\n${u} ALL=(ALL) NOPASSWD:ALL\n`, '0440')} && { {{S}}visudo -cf ${sudoersFile(u)} >/dev/null || { {{S}}rm -f ${sudoersFile(u)}; echo "sudoers validation failed"; exit 1; }; }` +
+  ` && { ${SUDO_LIST(u)} 2>/dev/null | grep -q 'may run' || { echo "sudo did not take effect for ${u}"; exit 1; }; }`;
 
 // Sudoers paths and group names come from the server (parse.usersState sudoSources) - they reach a shell
 // command only when they are plain names.
-const SUDOERS_D_FILE_RE = /^\/etc\/sudoers\.d\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/;
+const SUDOERS_D_FILE_RE = /^\/etc\/sudoers\.d\/[A-Za-z0-9_-]{1,128}$/; // the names sudo reads
 const GROUP_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$/;
 const leaveGroupCmd = (u, g) =>
   `if id -nG ${u} | grep -qw ${g}; then {{S}}gpasswd -d ${u} ${g} >/dev/null 2>&1 || {{S}}delgroup ${u} ${g} >/dev/null 2>&1; fi`;
@@ -131,7 +136,7 @@ function revokeSudoCmd(u, sources = []) {
       if (s.path !== sudoersFile(u)) parts.push(disableSudoersLinesCmd(u, s.path));
     }
   }
-  parts.push(`if command -v sudo >/dev/null 2>&1; then {{S}}sudo -l -U ${u} 2>/dev/null | grep -q 'is not allowed' || { echo "sudo is still granted to ${u}"; exit 1; }; fi`);
+  parts.push(`if command -v sudo >/dev/null 2>&1; then ${SUDO_LIST(u)} 2>/dev/null | grep -q 'is not allowed' || { echo "sudo is still granted to ${u}"; exit 1; }; fi`);
   return parts.join('; ');
 }
 

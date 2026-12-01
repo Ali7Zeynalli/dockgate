@@ -2,6 +2,17 @@
 
 ---
 
+## [2.93.7] - 2026-12-01
+
+### Fixed
+- **Giving sudo to a user with a dot in the name (`ali.zeynalli`) said "saved" but did nothing**: sudo skips files with a dot in `/etc/sudoers.d`. DockGate's file is now `90-dockgate-ali_zeynalli`, and granting sudo checks with `sudo -l` that it took effect.
+- **On a server whose language is not English, turning sudo off always reported "sudo is still granted"** and the users page lost the sudo level. sudo is now asked in the C locale.
+- **The "last sudo user" protection counted users with limited sudo** (for example Docker only), so the last real admin could be locked, deleted or lose sudo. It now counts full sudo only, and a limited-sudo user can be locked while one admin remains.
+- **Editor and package backups in `/etc/sudoers.d`** (`*~`, `*.dpkg-old`) were shown as sudo sources and a `~` file blocked turning sudo off. Files sudo ignores are now ignored here too.
+- **Keys with a forced command** (git hosting such as GitLab's `git` account) counted as a way to log in: removing the last real login key was allowed while password login was off, and such accounts below UID 1000 were listed as people. They no longer count.
+
+---
+
 ## [2.93.6] - 2026-12-01
 
 ### Changed

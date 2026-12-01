@@ -463,7 +463,7 @@ function openUserPerms(serverId, u, reload) {
   const fromSudoers = u.sudo && (u.sudoSources || []).some(s => s.kind === 'sudoers');
   const sudoDesc = u.sudo && sudoSourcesLine(u)
     ? `${escapeHtml(sudoRoleText(u))}, from ${escapeHtml(sudoSourcesLine(u))}.${fromSudoers ? ' Remove it in /etc/sudoers with visudo.' : ' Turning it off removes it from each of these.'}`
-    : `Passwordless, via /etc/sudoers.d/90-dockgate-${escapeHtml(u.name)}`;
+    : `Passwordless, via /etc/sudoers.d/90-dockgate-${escapeHtml(u.name.replace(/\./g, '_'))}`; // sudo skips names with a dot (parse.dockgateSudoersName)
   const m = showModal(`Permissions, ${escapeHtml(u.name)}`, `
     <div class="settings-row" style="padding:8px 0"><div><div class="settings-row-label">Sudo</div><div class="settings-row-desc">${sudoDesc}</div></div><div class="toggle ${u.sudo ? 'active' : ''}" id="up-sudo" role="switch" tabindex="0" aria-checked="${!!u.sudo}"${fromSudoers ? ' aria-disabled="true" title="Remove it in /etc/sudoers with visudo" style="opacity:.5;cursor:not-allowed"' : ''}></div></div>
     <div class="settings-row" style="padding:8px 0"><div><div class="settings-row-label">Docker</div><div class="settings-row-desc">docker group membership</div></div><div class="toggle ${u.docker ? 'active' : ''}" id="up-docker" role="switch" tabindex="0"></div></div>

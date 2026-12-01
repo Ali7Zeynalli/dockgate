@@ -20,6 +20,9 @@ const EXISTING_USERNAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$/;
 /** A name of an account that already exists, safe to put in a shell command unquoted. */
 function validExistingUsername(name) { return typeof name === 'string' && EXISTING_USERNAME_RE.test(name); }
 
+/** DockGate's sudoers.d file name for a user. sudo skips names with a "." there, so dots become "_". */
+function dockgateSudoersName(name) { return `90-dockgate-${String(name).replace(/\./g, '_')}`; }
+
 /** Validate a NEW username (not root / system / group names). Throws 400. */
 function assertNewUsername(name) {
   if (!validUsername(name)) throw httpError(400, 'Username: lowercase letters, digits, _ and - (max 32), starting with a letter or _');
@@ -187,7 +190,9 @@ function parseAuthorizedKeys(text) {
     const t = line.trim();
     if (!t || t.startsWith('#')) continue;
     const k = parsePublicKey(t);
-    if (k) keys.push({ type: k.type, fingerprint: k.fingerprint, comment: k.comment, options: k.options, raw: t });
+    // forced: a command="..." option - the key runs one program (git hosting, backups), not a login shell.
+    const forced = !!k && k.options && /(^|,)\s*command\s*=/i.test(t.slice(0, t.indexOf(k.b64)));
+    if (k) keys.push({ type: k.type, fingerprint: k.fingerprint, comment: k.comment, options: k.options, forced, raw: t });
   }
   return keys;
 }
@@ -243,6 +248,9 @@ function parseSudoSources(text) {
   for (const line of String(text || '').split('\n')) {
     const m = /^([^:]+):(\d+):\s*(\S+)/.exec(line);
     if (!m) continue;
+    // sudo's #includedir skips sudoers.d files with a "." in the name or ending in "~" (editor and package
+    // backups, DockGate's own .dockgate-bak) - they grant nothing.
+    if (m[1].startsWith('/etc/sudoers.d/') && /[.]|~$/.test(m[1].slice('/etc/sudoers.d/'.length))) continue;
     const who = m[3];
     if (/^(Defaults|@include|#include|User_Alias|Runas_Alias|Host_Alias|Cmnd_Alias)/.test(who)) continue;
     out.push({ path: m[1], line: Number(m[2]), who: who.replace(/^%/, ''), isGroup: who.startsWith('%') });
@@ -281,7 +289,7 @@ function usersState(sec, today = Math.floor(Date.now() / 86400000)) {
   const LOGIN_SHELL = (sh) => !!sh && !/(nologin|false|sync|shutdown|halt)$/.test(sh);
   const sudoList = parseSudoList(sec.sudol);
   const sudoLines = parseSudoSources(sec.sudosrc);
-  const dockgateFile = (n) => `/etc/sudoers.d/90-dockgate-${n}`;
+  const dockgateFile = (n) => `/etc/sudoers.d/${dockgateSudoersName(n)}`;
   // Where a user's sudo comes from, in sudoers order, one entry per group / file.
   const sourcesOf = (name) => {
     const res = [], seen = new Set();
@@ -298,7 +306,7 @@ function usersState(sec, today = Math.floor(Date.now() / 86400000)) {
   // Without sudo -l / sudoers lines: the admin groups and DockGate's own file, as before.
   const fallbackSources = (name) => [
     ...['sudo', 'wheel', 'admin'].filter(g => inGroup(g, name)).map(g => ({ kind: 'group', group: g })),
-    ...(sudoersFiles.has('90-dockgate-' + name) ? [{ kind: 'dockgate' }] : []),
+    ...(sudoersFiles.has(dockgateSudoersName(name)) ? [{ kind: 'dockgate' }] : []),
   ];
   const users = [];
   for (const line of String(sec.passwd || '').split('\n')) {
@@ -314,7 +322,7 @@ function usersState(sec, today = Math.floor(Date.now() / 86400000)) {
     const keys = parseAuthorizedKeys(sec['keys ' + name]).map(({ raw, ...k }) => k);
     // Below UID_MIN (system range): a person only when the account can log in - a login shell and a
     // password or a key (accounts made by hand or on older systems, e.g. uid 500).
-    if (uid !== 0 && uid < uidMin && (!LOGIN_SHELL(shell) || !(hasPassword || keys.length))) continue;
+    if (uid !== 0 && uid < uidMin && (!LOGIN_SHELL(shell) || !(hasPassword || keys.some(k => !k.forced)))) continue;
     // Service accounts (nologin/false shell, no keys) are not people - keep them out of the list.
     if (uid !== 0 && /(nologin|\/false)$/.test(shell || '') && !keys.length) continue;
     const listed = sudoList.get(name);
@@ -328,7 +336,7 @@ function usersState(sec, today = Math.floor(Date.now() / 86400000)) {
       keys, hasPassword, locked,
       passwordLogin: hasPassword && !locked && passwordAuth && (uid !== 0 || rootLogin === 'yes'),
       lastLogin: lastlog[name] || null,
-      dockgateSudoers: sudoersFiles.has('90-dockgate-' + name),
+      dockgateSudoers: sudoersFiles.has(dockgateSudoersName(name)),
     });
   }
   return { users, passwordAuth, rootLogin };
@@ -537,7 +545,7 @@ function parseChronyConf(text) {
 }
 
 module.exports = {
-  httpError, validUsername, validExistingUsername, assertNewUsername, parseSudoList, parseSudoSources, parsePublicKey, assertPublicKey, keyFingerprint,
+  httpError, validUsername, validExistingUsername, dockgateSudoersName, assertNewUsername, parseSudoList, parseSudoSources, parsePublicKey, assertPublicKey, keyFingerprint,
   validPort, assertPort, assertProto, assertSource,
   sections, parseSshdT, parseAccessConf, buildAccessConf, accessState, ROOT_LOGIN_VALUES,
   parseAuthorizedKeys, removeAuthorizedKey, usersState,

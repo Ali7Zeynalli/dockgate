@@ -14,6 +14,7 @@ const request = require('supertest');
 const runner = require('../../server/security/runner');
 const { stmts } = require('../../server/db');
 const IPL = require('../../server/security/iplists');
+const P = require('../../server/security/parse');
 
 // ---- fake server
 let fixture = {};
@@ -272,4 +273,44 @@ test('users: sudo from /etc/sudoers itself is refused with a clear message', asy
   assert.strictEqual(r.status, 400);
   assert.match(r.body.error, /Sudo for ops comes from \/etc\/sudoers - remove it there with visudo\./);
   assert.strictEqual(ran.length, before, 'nothing runs on the server');
+});
+
+test('users: limited sudo does not count as an admin for the last-sudo-user guard', async () => {
+  fixture = {
+    passwd: ['root:x:0:0:root:/root:/bin/bash', 'deploy:x:1000:1000::/home/deploy:/bin/bash', 'admin:x:1001:1001::/home/admin:/bin/bash', 'ci:x:1002:1002::/home/ci:/bin/bash'].join('\n'),
+    groups: '', shadow: 'root:$:\ndeploy:!:\nadmin:!:\nci:!:', sshd: 'passwordauthentication no',
+    sudol: ['## deploy', 'User deploy is not allowed to run sudo on h.', '## admin', 'User admin may run the following commands on h:', '    (ALL) NOPASSWD: ALL',
+      '## ci', 'User ci may run the following commands on h:', '    (root) NOPASSWD: /usr/bin/docker'].join('\n'),
+    sudosrc: '/etc/sudoers.d/50-admin:1:admin ALL=(ALL) NOPASSWD:ALL\n/etc/sudoers.d/60-ci:1:ci ALL=(root) NOPASSWD: /usr/bin/docker',
+  };
+  const r = await request(app).put('/api/servers/srv/users/admin').send({ locked: true });
+  assert.strictEqual(r.status, 400, JSON.stringify(r.body));
+  assert.match(r.body.error, /last active sudo user/);
+});
+
+test('users: keys with a forced command (git hosting) do not count as a way in for the last-key guard', async () => {
+  const { utils } = require('ssh2');
+  const mine = utils.generateKeyPairSync('ed25519', { comment: 'me' }).public;
+  const gitKey = 'command="gitlab-shell key-1",no-port-forwarding ' + utils.generateKeyPairSync('ed25519').public;
+  fixture = {
+    passwd: ['root:x:0:0:root:/root:/bin/bash', 'deploy:x:1000:1000::/home/deploy:/bin/bash', 'git:x:1001:1001::/var/opt/gitlab:/bin/sh'].join('\n'),
+    groups: 'sudo:x:27:deploy', shadow: 'root:!:\ndeploy:!:\ngit:!:', sshd: 'passwordauthentication no',
+    keys: ['', '@@keys deploy', mine, '@@keys git', gitKey].join('\n'),
+  };
+  const fp = P.parsePublicKey(mine).fingerprint;
+  const r = await request(app).delete(`/api/servers/srv/users/deploy/keys?fingerprint=${encodeURIComponent(fp)}`);
+  assert.strictEqual(r.status, 400, JSON.stringify(r.body));
+  assert.match(r.body.error, /last key/);
+});
+
+test('users: a limited-sudo user can be locked while one full admin remains', async () => {
+  fixture = {
+    passwd: ['root:x:0:0:root:/root:/bin/bash', 'deploy:x:1000:1000::/home/deploy:/bin/bash', 'admin:x:1001:1001::/home/admin:/bin/bash', 'ci:x:1002:1002::/home/ci:/bin/bash'].join('\n'),
+    groups: '', shadow: 'root:$:\ndeploy:!:\nadmin:!:\nci:!:', sshd: 'passwordauthentication no',
+    sudol: ['## deploy', 'User deploy is not allowed to run sudo on h.', '## admin', 'User admin may run the following commands on h:', '    (ALL) NOPASSWD: ALL',
+      '## ci', 'User ci may run the following commands on h:', '    (root) NOPASSWD: /usr/bin/docker'].join('\n'),
+    sudosrc: '/etc/sudoers.d/50-admin:1:admin ALL=(ALL) NOPASSWD:ALL\n/etc/sudoers.d/60-ci:1:ci ALL=(root) NOPASSWD: /usr/bin/docker',
+  };
+  const r = await request(app).put('/api/servers/srv/users/ci').send({ locked: true });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
 });
