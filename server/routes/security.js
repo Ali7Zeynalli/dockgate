@@ -283,7 +283,8 @@ router.put('/:id/users/:name', send(async (req) => {
   }
   if (docker === false && u.isConnection) throw P.httpError(400, 'DockGate needs Docker access on the user it connects as.');
   const steps = [];
-  if (typeof sudo === 'boolean' && sudo !== u.sudo) steps.push(...plans.setPermsPlan({ username: name, sudo }).steps);
+  // Revoke reaches every source the read found (cloud-init's file, a %group); /etc/sudoers is refused (400).
+  if (typeof sudo === 'boolean' && sudo !== u.sudo) steps.push(...plans.setPermsPlan({ username: name, sudo, sources: u.sudoSources }).steps);
   if (typeof docker === 'boolean' && docker !== u.docker) steps.push(...plans.setPermsPlan({ username: name, docker }).steps);
   if (typeof locked === 'boolean' && locked !== u.locked) steps.push(...plans.lockPlan(name, locked).steps);
   if (!steps.length) return { success: true, unchanged: true };

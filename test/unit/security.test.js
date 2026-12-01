@@ -500,3 +500,21 @@ test('isolation: kept ports live in the block itself; off and rollback take Dock
   assert.match(plans.ourLiveRules(''), /dockgate-keep/);
   assert.doesNotMatch(plans.ourLiveRules(''), /f2b/, 'fail2ban rules stay');
 });
+
+test('security: revoking sudo comments out only this user\'s line in a sudoers.d file', () => {
+  const plan = plans.setPermsPlan({ username: 'ubuntu', sudo: false, sources: [{ kind: 'file', path: '/etc/sudoers.d/90-cloud-init-users' }] });
+  const cmd = plan.steps.map(s => s.cmd).join('\n');
+  assert.match(cmd, /cp -p \/etc\/sudoers\.d\/90-cloud-init-users \/etc\/sudoers\.d\/90-cloud-init-users\.dockgate-bak/, 'backup first');
+  assert.match(cmd, /sed -i -E 's\/\^\(\[\[:space:\]\]\*ubuntu\[\[:space:\]\]\)\/# disabled by DockGate: \\1\/' \/etc\/sudoers\.d\/90-cloud-init-users/, 'only lines that start with the user');
+  assert.match(cmd, /visudo -c/);
+  assert.match(cmd, /mv \/etc\/sudoers\.d\/90-cloud-init-users\.dockgate-bak \/etc\/sudoers\.d\/90-cloud-init-users/, 'restored when visudo fails');
+  assert.match(cmd, /sudo -l -U ubuntu/, 'checked afterwards');
+  const dotted = plans.setPermsPlan({ username: 'ali.z', sudo: false, sources: [{ kind: 'file', path: '/etc/sudoers.d/50-ali' }] }).steps.map(s => s.cmd).join('\n');
+  assert.match(dotted, /ali\\\.z\[\[:space:\]\]/, 'a dot in the name is matched literally');
+  // A group source removes the user from that group (any group, not only sudo/wheel/admin).
+  const grp = plans.setPermsPlan({ username: 'dev', sudo: false, sources: [{ kind: 'group', group: 'devops' }] }).steps.map(s => s.cmd).join('\n');
+  assert.match(grp, /gpasswd -d dev devops/);
+  // A path read from the server goes into a shell command only when it is a plain sudoers.d file name.
+  assert.throws(() => plans.setPermsPlan({ username: 'u', sudo: false, sources: [{ kind: 'file', path: '/etc/sudoers.d/x;rm -rf /' }] }), e => e.statusCode === 400);
+  assert.throws(() => plans.setPermsPlan({ username: 'u', sudo: false, sources: [{ kind: 'group', group: 'a b' }] }), e => e.statusCode === 400);
+});

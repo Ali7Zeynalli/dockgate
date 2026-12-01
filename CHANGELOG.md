@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.4] - 2026-12-01
+
+### Fixed
+- **Turning sudo off for a user did not remove sudo that came from somewhere else than DockGate.** Sudo given by cloud-init (`/etc/sudoers.d/90-cloud-init-users`) or another sudoers.d file stayed. Now only that user's lines in such a file are commented out (`# disabled by DockGate:`), with a backup that is put back if `visudo -c` rejects the result; a user is also taken out of any group whose `%group` line gives sudo. Afterwards DockGate checks with `sudo -l` that the user has no sudo left. Sudo from `/etc/sudoers` itself is not changed: DockGate says to remove it there with visudo.
+
+---
+
 ## [2.93.3] - 2026-12-01
 
 ### Fixed

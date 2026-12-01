@@ -245,3 +245,31 @@ test('users: an existing user with an uppercase name can be locked', async () =>
   assert.strictEqual(r.status, 200, JSON.stringify(r.body));
   assert.match(cmds(ran.at(-1)), /usermod -L Ali/);
 });
+
+const SUDO_FIXTURE = (extraUser, srcLine) => ({
+  passwd: ['root:x:0:0:root:/root:/bin/bash', 'deploy:x:1000:1000::/home/deploy:/bin/bash', `${extraUser}:x:1001:1001::/home/${extraUser}:/bin/bash`].join('\n'),
+  groups: 'sudo:x:27:deploy',
+  shadow: `root:$:\ndeploy:!:\n${extraUser}:!:`,
+  sudol: ['## deploy', 'User deploy may run the following commands on h:', '    (ALL) NOPASSWD: ALL',
+    `## ${extraUser}`, `User ${extraUser} may run the following commands on h:`, '    (ALL) NOPASSWD: ALL'].join('\n'),
+  sudosrc: ['/etc/sudoers:31:%sudo\tALL=(ALL:ALL) ALL', srcLine].join('\n'),
+  sshd: 'passwordauthentication no',
+});
+
+test('users: sudo given by cloud-init can be revoked', async () => {
+  fixture = SUDO_FIXTURE('ubuntu', '/etc/sudoers.d/90-cloud-init-users:2:ubuntu ALL=(ALL) NOPASSWD:ALL');
+  const r = await request(app).put('/api/servers/srv/users/ubuntu').send({ sudo: false });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  const cmd = cmds(ran.at(-1));
+  assert.match(cmd, /90-cloud-init-users\.dockgate-bak/);
+  assert.match(cmd, /sudo -l -U ubuntu/);
+});
+
+test('users: sudo from /etc/sudoers itself is refused with a clear message', async () => {
+  fixture = SUDO_FIXTURE('ops', '/etc/sudoers:25:ops ALL=(ALL) ALL');
+  const before = ran.length;
+  const r = await request(app).put('/api/servers/srv/users/ops').send({ sudo: false });
+  assert.strictEqual(r.status, 400);
+  assert.match(r.body.error, /Sudo for ops comes from \/etc\/sudoers - remove it there with visudo\./);
+  assert.strictEqual(ran.length, before, 'nothing runs on the server');
+});
