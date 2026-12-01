@@ -283,10 +283,10 @@ function parseSudoList(text) {
   let name = null, rules = null, sawVerdict = false;
   const finish = () => {
     if (!name || !sawVerdict) return;
-    if (!rules || !rules.length) { res.set(name, { allowed: false, mode: null }); return; }
+    if (!rules || !rules.length) { res.set(name, { allowed: false, mode: null, commands: [] }); return; }
     const full = rules.filter(r => r.commands.includes('ALL'));
     const mode = full.length ? (full.some(r => r.nopasswd) ? 'nopasswd' : 'password') : 'limited';
-    res.set(name, { allowed: true, mode });
+    res.set(name, { allowed: true, mode, commands: rules.flatMap(r => r.commands) });
   };
   for (const line of String(text || '').split('\n')) {
     const head = /^## (\S+)\s*$/.exec(line);
@@ -320,6 +320,20 @@ function parseSudoSources(text) {
     out.push({ path: m[1], line: Number(m[2]), who: who.replace(/^%/, ''), isGroup: who.startsWith('%') });
   }
   return out;
+}
+
+// DockGate's "services" level (plans SUDO_LEVELS): only systemctl start / stop / restart.
+const SERVICES_CMD_RE = /^\/(usr\/)?bin\/systemctl (start|stop|restart) \*$/;
+/**
+ * The sudo level as Users & keys offers it: none | nopasswd | password | services | other (limited in another
+ * way, or unknown because sudo -l gave nothing). listed: parseSudoList entry.
+ */
+function sudoLevelOf(uid, listed, sources) {
+  if (uid === 0) return 'nopasswd';
+  if (!listed) return sources.length ? 'other' : 'none';
+  if (!listed.allowed) return 'none';
+  if (listed.mode !== 'limited') return listed.mode;
+  return listed.commands.length && listed.commands.every(c => SERVICES_CMD_RE.test(c)) ? 'services' : 'other';
 }
 
 /**
@@ -401,8 +415,10 @@ function usersState(sec, today = Math.floor(Date.now() / 86400000)) {
       name, uid, home, shell,
       sudo: uid === 0 || (listed ? listed.allowed : sudoSources.length > 0),
       sudoMode: listed ? listed.mode : null,
+      sudoLevel: sudoLevelOf(uid, listed, sudoSources),
       sudoSources,
       docker: uid === 0 || inGroup('docker', name),
+      logs: inGroup('adm', name) || inGroup('systemd-journal', name), // read logs without sudo
       keys, hasPassword, locked,
       passwordLogin: hasPassword && !locked && passwordAuth && (uid !== 0 || rootLogin === 'yes'),
       lastLogin: lastlog[name] || null,

@@ -766,3 +766,17 @@ test('logs access: adm and systemd-journal, only the groups that exist', () => {
   assert.match(on, /for g in adm systemd-journal; do if getent group "\$g" >\/dev\/null 2>&1; then \{\{S\}\}usermod -aG "\$g" bob 2>\/dev\/null \|\| \{\{S\}\}addgroup bob "\$g"; fi; done/);
   assert.match(off, /gpasswd -d bob "\$g"/);
 });
+
+test('sudo level: read from sudo -l - nopasswd, password, services, other, none; logs from groups', () => {
+  const svc = '    (root) NOPASSWD: /usr/bin/systemctl start *, /usr/bin/systemctl stop *, /usr/bin/systemctl restart *, /bin/systemctl start *, /bin/systemctl stop *, /bin/systemctl restart *';
+  const out = ['@@passwd', ...['a', 'b', 'c', 'd', 'e'].map((n, i) => `${n}:x:${1000 + i}:${1000 + i}::/home/${n}:/bin/bash`),
+    '@@groups', 'adm:x:4:a', 'systemd-journal:x:101:c', '@@sudol',
+    '## a', 'User a may run the following commands on h:', '    (ALL) NOPASSWD: ALL',
+    '## b', 'User b may run the following commands on h:', '    (ALL) ALL',
+    '## c', 'User c may run the following commands on h:', svc,
+    '## d', 'User d may run the following commands on h:', '    (root) NOPASSWD: /usr/bin/docker',
+    '## e', 'User e is not allowed to run sudo on h.'].join('\n');
+  const by = Object.fromEntries(P.usersState(P.sections(out), 20000).users.map(u => [u.name, u]));
+  assert.deepEqual(['a', 'b', 'c', 'd', 'e'].map(n => by[n].sudoLevel), ['nopasswd', 'password', 'services', 'other', 'none']);
+  assert.deepEqual(['a', 'b', 'c', 'd', 'e'].map(n => by[n].logs), [true, false, true, false, false]);
+});

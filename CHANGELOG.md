@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.24] - 2026-12-01
+
+### Added
+- API: each user in `GET .../users` carries `sudoLevel` (`none`, `nopasswd`, `password`, `services`, or `other` for sudo set up some other way) and `logs` (member of `adm` or `systemd-journal`).
+
+---
+
 ## [2.93.23] - 2026-12-01
 
 ### Added
