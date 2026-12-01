@@ -334,6 +334,26 @@ const sshLoginCell = (u) => {
   const pill = UI.pill(u.sshLogin === 'password' ? 'warn' : u.sshLogin === 'blocked' ? 'info' : 'ok', sshLoginText(u));
   return u.sshLogin === 'password' && !u.hasPassword ? `${pill}<div class="ui-sub">no password set</div>` : pill;
 };
+const DAY_MS = 86400000;
+const dayToIso = (day) => new Date(day * DAY_MS).toISOString().slice(0, 10);
+/**
+ * Short notes for the User cell (server: parse.usersState expiresDay / passwordMaxDays / passwordChangedDay,
+ * days since epoch). today: days since epoch.
+ */
+function accountNotes(u, today = Math.floor(Date.now() / DAY_MS)) {
+  const notes = [];
+  // expiresDay is shadow's first day WITHOUT access; the last day with access is the day before.
+  if (u.expiresDay) {
+    const last = u.expiresDay - 1;
+    notes.push(last >= today ? `access until ${dayToIso(last)} (${last - today} days)` : `access ended ${dayToIso(last)}`);
+  }
+  if (u.passwordChangedDay === 0) notes.push('password must be changed at the next login');
+  else if (u.passwordMaxDays && u.passwordChangedDay) {
+    const left = u.passwordChangedDay + u.passwordMaxDays - today; // still valid on its last day
+    notes.push(left > 0 ? `password expires in ${left} days` : left === 0 ? 'password expires today' : 'password expired');
+  }
+  return notes;
+}
 
 async function renderUsersPanel(serverId, container) {
   container.innerHTML = `<div class="card"><div class="skeleton" style="width:100%;height:160px"></div></div>`;
@@ -345,13 +365,13 @@ async function renderUsersPanel(serverId, container) {
   container.innerHTML = `
     ${UI.header('Users', `Who can log in to this server: people's accounts and root (system accounts that cannot log in are hidden). DockGate connects as <b>${escapeHtml(d.connectionUser)}</b>.`, UI.primary('Add user', 'data-add'))}
     ${UI.table([{ label: 'User' }, { label: 'Role' }, { label: 'Docker' }, { label: 'SSH keys' }, { label: 'SSH login' }, { label: 'Last login' }, { label: '', align: 'right' }], d.users.map(u => ({ cls: u.locked ? 'ui-row-muted' : '', cells: [
-      `<b>${escapeHtml(u.name)}</b>${u.isConnection ? ' ' + UI.pill('info', 'DockGate') : ''}${u.locked ? ' ' + UI.pill('bad', 'locked') : ''}<div class="ui-sub td-mono">uid ${u.uid}, ${escapeHtml(u.home)}</div>`,
+      `<b>${escapeHtml(u.name)}</b>${u.isConnection ? ' ' + UI.pill('info', 'DockGate') : ''}${u.locked ? ' ' + UI.pill('bad', 'locked') : ''}<div class="ui-sub td-mono">uid ${u.uid}, ${escapeHtml(u.home)}</div>${accountNotes(u).map(n => `<div class="ui-sub">${escapeHtml(n)}</div>`).join('')}`,
       `${escapeHtml(sudoRoleText(u))}${u.uid !== 0 && u.sudo && sudoSourcesLine(u) ? `<div class="ui-sub">${escapeHtml(sudoSourcesLine(u))}</div>` : ''}`,
       u.docker ? 'Yes' : '<span class="ui-sub">No</span>',
       u.keys.length ? `${u.keys.length}` : UI.pill('warn', 'none'),
       sshLoginCell(u),
       `<span class="ui-sub">${escapeHtml(u.lastLogin || '-')}</span>`,
-      `${UI.btn('Keys', `data-keys="${escapeHtml(u.name)}"`)}${u.uid === 0 ? UI.btn('Edit', 'data-rootssh') : `${UI.btn('Edit', `data-edit="${escapeHtml(u.name)}"`)}${UI.btn(u.locked ? 'Unlock' : 'Lock', `data-lock="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`)}${UI.btn('Delete', `data-del="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`, 'btn-danger')}`}`,
+      `${UI.btn('Keys', `data-keys="${escapeHtml(u.name)}"`)}${UI.btn('Account...', `data-account="${escapeHtml(u.name)}"`)}${u.uid === 0 ? UI.btn('Edit', 'data-rootssh') : `${UI.btn('Edit', `data-edit="${escapeHtml(u.name)}"`)}${UI.btn(u.locked ? 'Unlock' : 'Lock', `data-lock="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`)}${UI.btn('Delete', `data-del="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`, 'btn-danger')}`}`,
     ] })), { minWidth: 820 })}
     ${(d.orphanSshRules || []).length ? `<div class="insight-card warning" style="margin-top:8px"><div>SSH rules left from deleted accounts - a new account with the same name would get them: ${d.orphanSshRules.map(n => `<span class="td-mono">${escapeHtml(n)}</span> ${UI.btn('Clear', `data-clearssh="${escapeHtml(n)}"`)}`).join(' ')}</div></div>` : ''}
     ${UI.header('SSH keys', 'Public keys in each user\'s authorized_keys. Keys DockGate generated can be downloaded.', UI.primary('Add SSH key', 'data-addkey'))}
@@ -390,6 +410,7 @@ async function renderUsersPanel(serverId, container) {
   container.querySelector('[data-add]').addEventListener('click', () => openAddUser(serverId, reload));
   container.querySelectorAll('[data-keys]').forEach(b => b.addEventListener('click', () => openUserKeys(serverId, byName(b.dataset.keys), d, reload)));
   container.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => openUserPerms(serverId, byName(b.dataset.edit), reload, d.perUserSsh)));
+  container.querySelectorAll('[data-account]').forEach(b => b.addEventListener('click', () => openUserAccount(serverId, byName(b.dataset.account), d, reload)));
   container.querySelectorAll('[data-clearssh]').forEach(b => b.addEventListener('click', async () => {
     const n = b.dataset.clearssh;
     try {
@@ -505,6 +526,64 @@ function openAddUser(serverId, reload) {
     try { await API.post(`/servers/${serverId}/users`, body); m.close(); showToast(`User ${body.name} created`); reload(); }
     catch (e) { ok.disabled = false; ov.querySelector('[data-err]').innerHTML = `<div class="insight-card danger">${escapeHtml(e.message)}</div>`; }
   };
+}
+
+/**
+ * Account... dialog: password (set / remove), password max age, access until a date, shell, rename.
+ * Each section saves on its own; root gets the password section only. The password fields are cleared
+ * after each attempt and never leave this dialog except in the PUT body.
+ */
+function openUserAccount(serverId, u, d, reload) {
+  const isRoot = u.uid === 0;
+  const name = escapeHtml(u.name);
+  const canRemovePw = !isRoot && u.hasPassword && u.keys.some(k => !k.forced);
+  const section = (title, body, btns) => `<div style="border-top:1px solid var(--border);padding:12px 0"><div class="settings-row-label" style="margin-bottom:6px">${title}</div>${body}<div class="flex gap-1" style="margin-top:8px;flex-wrap:wrap">${btns}</div><div data-msg style="margin-top:6px"></div></div>`;
+  const html = [
+    section('Password', `<div class="ui-field"><label for="ua-pw1">New password</label><input class="input" id="ua-pw1" type="password" autocomplete="new-password" data-lpignore="true" style="width:100%"></div>
+      <div class="ui-field"><label for="ua-pw2">Repeat it</label><input class="input" id="ua-pw2" type="password" autocomplete="new-password" data-lpignore="true" style="width:100%"></div>
+      ${u.isConnection ? '<span class="ui-help">DockGate connects as this user, so its password cannot be made to expire.</span>' : '<label class="flex items-center gap-1 text-sm"><input type="checkbox" id="ua-must"> Ask for a new password at the next login</label>'}
+      <span class="ui-help">8-256 characters. Sent to the server on standard input only - it is not logged anywhere.</span>`,
+      `${UI.btn('Set password', 'data-act="pw"', 'btn-primary')}${canRemovePw ? UI.btn('Remove password (keys only)', 'data-act="rmpw"', 'btn-danger') : ''}`),
+    ...(isRoot ? [] : [
+      // an expired password blocks key logins too - only offered where the user can set a new one
+      u.hasPassword && !u.isConnection
+        ? section('Password max age', `<div class="ui-field"><label for="ua-max">Days (empty = no limit)</label><input class="input" id="ua-max" type="number" min="1" max="3650" value="${u.passwordMaxDays || ''}" style="width:120px"></div>`, UI.btn('Save', 'data-act="max"'))
+        : section('Password max age', `<span class="ui-help">${u.isConnection ? 'DockGate connects as this user - its password cannot be made to expire.' : 'Set a password first - without one an expiry would lock the user out.'}</span>`, ''),
+      u.locked
+        ? section('Access until', '<span class="ui-help">The account is locked - Unlock it in the table first.</span>', '')
+        : section('Access until', `<div class="ui-field"><label for="ua-exp">Last day the account can log in</label><input class="input" id="ua-exp" type="date" value="${u.expiresDay ? dayToIso(u.expiresDay - 1) : ''}" style="width:180px"></div><span class="ui-help">Unlock in the table also removes this date.${u.isConnection ? ' DockGate connects as this user, so it cannot get an end date.' : ''}</span>`,
+          `${UI.btn('Save', 'data-act="exp"')}${u.expiresDay ? UI.btn('No end date', 'data-act="noexp"') : ''}`),
+      // the current shell is always the selected option, so Save never changes it by accident
+      section('Shell', `<div class="ui-field"><label for="ua-shell">Login shell</label><select class="select" id="ua-shell">${[...new Set([u.shell, ...(d.shells || [])].filter(Boolean))].map(s => `<option ${s === u.shell ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}</select><span class="ui-help">nologin = no shell (no SSH session).</span></div>`, UI.btn('Save', 'data-act="shell"')),
+      section('Rename', `<div class="ui-field"><label for="ua-new">New name</label><input class="input" id="ua-new" spellcheck="false" style="width:200px;font-family:var(--font-mono)"><span class="ui-help">The user must be logged out. ${u.home === `/home/${u.name}` ? `Its home (/home/${name}), own group` : `Its own group (the home ${escapeHtml(u.home)} stays)`}, DockGate sudo rule and keys move with it.</span></div>`, UI.btn('Rename', 'data-act="rename"', 'btn-danger')),
+    ]),
+  ].join('');
+  const m = showModal(`Account, ${name}`, html, []);
+  const ov = m.overlay;
+  const base = `/servers/${serverId}/users/${encodeURIComponent(u.name)}`;
+  const msg = (btn, text, ok) => { btn.closest('div[style]').parentElement.querySelector('[data-msg]').innerHTML = `<div class="insight-card ${ok ? 'success' : 'danger'}">${escapeHtml(text)}</div>`; };
+  const ACTS = {
+    pw: async () => {
+      const a = ov.querySelector('#ua-pw1'), b = ov.querySelector('#ua-pw2');
+      const pw = a.value, same = pw === b.value;
+      a.value = ''; b.value = '';
+      if (!same) throw new Error('The two passwords are not the same');
+      await API.put(`${base}/password`, { password: pw, mustChange: !!ov.querySelector('#ua-must')?.checked }); // no checkbox for DockGate's own user
+      return 'Password set';
+    },
+    rmpw: async () => { await API.del(`${base}/password`); return 'Password removed - SSH keys still work'; },
+    max: async () => { const v = ov.querySelector('#ua-max').value.trim(); await API.put(`${base}/account`, { maxDays: v ? Number(v) : null }); return 'Password max age saved'; },
+    exp: async () => { const v = ov.querySelector('#ua-exp').value; if (!v) throw new Error('Pick a date, or use No end date'); await API.put(`${base}/account`, { expires: v }); return `Access until ${v}`; },
+    noexp: async () => { await API.put(`${base}/account`, { expires: null }); return 'No end date'; },
+    shell: async () => { await API.put(`${base}/shell`, { shell: ov.querySelector('#ua-shell').value }); return 'Shell saved'; },
+    rename: async () => { const v = ov.querySelector('#ua-new').value.trim(); await API.post(`${base}/rename`, { newName: v }); m.close(); showToast(`${u.name} renamed to ${v}`); reload(); return null; },
+  };
+  ov.querySelectorAll('[data-act]').forEach(btn => btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    try { const text = await ACTS[btn.dataset.act](); if (text) { msg(btn, text, true); showToast(text); reload(); } }
+    catch (e) { msg(btn, e.message, false); }
+    finally { btn.disabled = false; }
+  }));
 }
 
 function openUserPerms(serverId, u, reload, perUserSsh) {

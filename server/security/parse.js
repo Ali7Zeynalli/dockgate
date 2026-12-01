@@ -20,6 +20,24 @@ const EXISTING_USERNAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$/;
 /** A name of an account that already exists, safe to put in a shell command unquoted. */
 function validExistingUsername(name) { return typeof name === 'string' && EXISTING_USERNAME_RE.test(name); }
 
+/** A password to set: 8-256 characters, no newline or NUL (chpasswd reads one "user:password" line). Throws 400 - never echoes it. */
+function assertPassword(pw) {
+  if (typeof pw !== 'string' || pw.length < 8 || pw.length > 256 || /[\n\r\0]/.test(pw)) throw httpError(400, 'Password: 8-256 characters, on one line');
+  return pw;
+}
+
+/**
+ * "Access until" date: YYYY-MM-DD, a real date after today (UTC) and not after 2100-01-01. Throws 400.
+ * today: injectable for tests.
+ */
+function assertExpiryDate(s, today = new Date()) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
+  const d = m && new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (!d || d.toISOString().slice(0, 10) !== s) throw httpError(400, 'Access until: a date as YYYY-MM-DD');
+  if (s <= today.toISOString().slice(0, 10) || s > '2100-01-01') throw httpError(400, 'Access until: a date after today (and before 2100)');
+  return s;
+}
+
 /** DockGate's sudoers.d file name for a user. sudo skips names with a "." there, so dots become "_". */
 function dockgateSudoersName(name) { return `90-dockgate-${String(name).replace(/\./g, '_')}`; }
 
@@ -318,8 +336,9 @@ function usersState(sec, today = Math.floor(Date.now() / 86400000)) {
   const shadow = {};
   for (const line of String(sec.shadow || '').split('\n')) {
     const p = line.split(':');
-    if (p.length >= 3) shadow[p[0]] = { first: p[1], expire: p[2] };
+    if (p.length >= 3) shadow[p[0]] = { first: p[1], expire: p[2], lastchg: p[3], max: p[4] };
   }
+  const dayNum = (v) => (/^\d+$/.test(String(v || '')) ? Number(v) : null);
   const sudoersFiles = new Set(String(sec.sudoersd || '').split('\n').map(s => s.trim()).filter(Boolean));
   const t = parseSshdT(sec.sshd);
   const passwordAuth = (t.passwordauthentication || 'yes') === 'yes';
@@ -388,13 +407,19 @@ function usersState(sec, today = Math.floor(Date.now() / 86400000)) {
       passwordLogin: hasPassword && !locked && passwordAuth && (uid !== 0 || rootLogin === 'yes'),
       lastLogin: lastlog[name] || null,
       dockgateSudoers: sudoersFiles.has(dockgateSudoersName(name)),
+      // days since epoch; max 99999 = no limit; expire 1 = DockGate's Lock, not an "access until" date
+      passwordMaxDays: dayNum(sh.max) !== null && dayNum(sh.max) < 99999 ? dayNum(sh.max) : null,
+      passwordChangedDay: dayNum(sh.lastchg),
+      expiresDay: dayNum(sh.expire) !== null && dayNum(sh.expire) > 1 ? dayNum(sh.expire) : null,
       sshRule: uid === 0 ? null : (sshRules[name] || null),
       sshLogin: uid === 0 ? (ROOT_SSH[rootLogin] || 'keys') : (sshRules[name] || (passwordAuth ? 'password' : 'keys')),
     });
   }
   // Rules whose account is gone: a new account with that name would inherit them - listed so they can be cleared.
   const orphanSshRules = Object.keys(sshRules).filter(n => !users.some(u => u.name === n)).sort();
-  return { users, passwordAuth, rootLogin, perUserSsh, orphanSshRules };
+  // Login shells offered: /etc/shells (absolute, plain paths) and nologin, each once, in file order.
+  const shells = [...new Set(String(sec.shells || '').split('\n').map(s => s.trim()).filter(s => /^\/[A-Za-z0-9/._-]+$/.test(s)))];
+  return { users, passwordAuth, rootLogin, perUserSsh, orphanSshRules, shells };
 }
 
 // ---------------------------------------------------------------- firewall
@@ -600,7 +625,7 @@ function parseChronyConf(text) {
 }
 
 module.exports = {
-  httpError, validUsername, validExistingUsername, dockgateSudoersName, assertNewUsername, parseSudoList, parseSudoSources, parsePublicKey, assertPublicKey, keyFingerprint,
+  httpError, validUsername, validExistingUsername, dockgateSudoersName, assertNewUsername, assertPassword, assertExpiryDate, parseSudoList, parseSudoSources, parsePublicKey, assertPublicKey, keyFingerprint,
   validPort, assertPort, assertProto, assertSource,
   sections, parseSshdT, parseAccessConf, buildAccessConf, accessState, ROOT_LOGIN_VALUES,
   parseAuthorizedKeys, removeAuthorizedKey, usersState,

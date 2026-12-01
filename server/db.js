@@ -475,6 +475,7 @@ const stmts = {
   setServerPort: db.prepare('UPDATE servers SET port = ? WHERE id = ?'),
   insertGeneratedKey: db.prepare('INSERT INTO generated_keys (server_id, username, fingerprint, key_path) VALUES (?, ?, ?, ?)'),
   getGeneratedKeys: db.prepare('SELECT * FROM generated_keys WHERE server_id = ?'),
+  renameGeneratedKeys: db.prepare('UPDATE generated_keys SET username = ? WHERE server_id = ? AND username = ?'), // Users > Rename
   getGeneratedKey: db.prepare('SELECT * FROM generated_keys WHERE server_id = ? AND username = ? AND fingerprint = ?'),
   deleteGeneratedKey: db.prepare('DELETE FROM generated_keys WHERE id = ?'),
   deleteGeneratedKeysForServer: db.prepare('DELETE FROM generated_keys WHERE server_id = ?'),

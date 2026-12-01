@@ -2,6 +2,67 @@
 
 ---
 
+## [2.93.22] - 2026-12-01
+
+### Fixed
+- **DockGate could lock itself out from Account...**: "ask for a new password at the next login" or a password max age on the user DockGate connects as made sshd refuse every command, and changing the password DockGate logs in with made its stored one wrong. These are refused now.
+- **A rename that could not finish left a half-renamed user** and kept the old name's DockGate sudo rule. A taken user, home, group or DockGate sudo file for the new name is now refused before anything changes, the sudo rule is moved new-file-first, and if a later step still fails the message says the rename happened and which step is left (DockGate's keys follow the new name).
+- **With a non-root connection (the deploy user) "usermod is not installed" was reported on Debian** and nologin was not offered: tools and nologin are now found through sudo / by path.
+- **Busybox:** "ask for a new password" checks for `chage` before the password changes, and removing a password writes `*` (a later Unlock can no longer bring the old one back).
+- **"Access until" unlocked a locked account** and cut access one day early. It is refused on a locked account (Unlock first), and the date you pick is now the last day with access.
+- **Password max age** is refused for a user without a password and for the last admin (an expired password blocks key logins too); removing the password of a user whose sudo asks for it is refused; DockGate's own user only gets sh, bash, dash, zsh, ksh or ash as shell; the shell list always shows the current shell, so Save never changes it by accident.
+
+---
+
+## [2.93.21] - 2026-12-01
+
+### Added
+- **Users & keys: Account... for each user** - set or reset the password (typed twice, optionally "change at the next login"), remove only the password when the user has an SSH key, password max age, access until a date, login shell and rename, each saved on its own. Root gets the password part only. The User column shows "access until ..." and when the password expires or must be changed.
+
+---
+
+## [2.93.20] - 2026-12-01
+
+### Added
+- **API: rename a user** - `POST /api/servers/:id/users/:name/rename` with `{ newName }`. The home moves when it is `/home/<name>`, the own group follows, DockGate's sudo rule and the SSH keys DockGate made move to the new name. Refused while the user is logged in or runs processes, for root and the user DockGate connects as, for a taken name or one with a leftover SSH rule, and when the user has an SSH rule or sudo from a file that names it (turn those off first).
+
+---
+
+## [2.93.19] - 2026-12-01
+
+### Added
+- **API: login shell** - `PUT /api/servers/:id/users/:name/shell` with `{ shell }`, one of the shells the server lists in `/etc/shells` or `nologin` (`GET .../users` returns them as `shells`). `nologin` is refused for the user DockGate connects as and for the last admin.
+
+---
+
+## [2.93.18] - 2026-12-01
+
+### Added
+- **API: password max age and access until a date** - `PUT /api/servers/:id/users/:name/account` with `{ maxDays, expires }` (`maxDays` 1-3650 or null for no limit; `expires` YYYY-MM-DD after today, or null for no end). Each user in `GET .../users` now carries `passwordMaxDays`, `passwordChangedDay` and `expiresDay`. An end date is refused for root, for the user DockGate connects as and for the last admin. A server without `chage` / `usermod` gets a clear error.
+
+---
+
+## [2.93.17] - 2026-12-01
+
+### Added
+- **API: remove only a user's password** - `DELETE /api/servers/:id/users/:name/password`. SSH keys keep working. Refused for root, for the user DockGate logs in as with a password, and for a user without an SSH key (that would leave no way to log in - lock the account instead).
+
+---
+
+## [2.93.16] - 2026-12-01
+
+### Added
+- **API: set or reset a user's password** - `PUT /api/servers/:id/users/:name/password` with `{ password, mustChange }` (8-256 characters, one line; `mustChange` asks for a new one at the next login). The password goes to `chpasswd` on its standard input only: it is in no command, log, audit entry, job output or response. On servers with account expiry (shadow-utils) a locked account stays locked; on busybox, where Lock only locks the password, a new password unlocks it.
+
+---
+
+## [2.93.15] - 2026-12-01
+
+### Changed
+- Security changes on a server can now pass input to a command on its standard input instead of the command line (groundwork for setting passwords, which must never appear in a command or a log).
+
+---
+
 ## [2.93.14] - 2026-12-01
 
 ### Fixed

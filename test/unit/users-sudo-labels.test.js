@@ -8,7 +8,7 @@ function load() {
   const ctx = { console, escapeHtml: (s) => String(s) };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../public/js/server-security.js'), 'utf8') +
-    '\n;this.sudoRoleText = sudoRoleText; this.sudoSourceText = sudoSourceText; this.sshLoginText = sshLoginText;', ctx);
+    '\n;this.sudoRoleText = sudoRoleText; this.sudoSourceText = sudoSourceText; this.sshLoginText = sshLoginText; this.accountNotes = accountNotes;', ctx);
   return ctx;
 }
 
@@ -37,4 +37,15 @@ test('users: SSH login text says what applies and marks a user rule', () => {
   assert.equal(sshLoginText({ sshLogin: 'keys', sshRule: null }), 'Keys only');
   assert.equal(sshLoginText({ sshLogin: 'password', sshRule: 'password' }), 'Keys and password (rule)');
   assert.equal(sshLoginText({ sshLogin: 'password', sshRule: null }), 'Keys and password');
+});
+
+test('users: account notes - access until a date and when the password expires', () => {
+  const ctx = load(); const accountNotes = (...a) => [...ctx.accountNotes(...a)]; // array from the vm realm
+  const today = 20788; // 2026-12-01
+  // expiresDay = first day WITHOUT access (shadow); the last day with access is the day before
+  assert.deepEqual(accountNotes({ expiresDay: 20819, passwordMaxDays: 90, passwordChangedDay: 20703 }, today), ['access until 2026-12-31 (30 days)', 'password expires in 5 days']);
+  assert.deepEqual(accountNotes({ passwordMaxDays: 90, passwordChangedDay: 20698 }, today), ['password expires today'], 'still valid on its last day');
+  assert.deepEqual(accountNotes({ passwordMaxDays: 30, passwordChangedDay: 20700 }, today), ['password expired']);
+  assert.deepEqual(accountNotes({ passwordMaxDays: 90, passwordChangedDay: 0 }, today), ['password must be changed at the next login'], 'chage -d 0');
+  assert.deepEqual(accountNotes({}, today), []);
 });
