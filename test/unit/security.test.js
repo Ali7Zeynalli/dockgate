@@ -592,3 +592,20 @@ test('security: drop-in per-user rules - DenyUsers then Match blocks, round trip
   assert.throws(() => P.buildAccessConf({ userRules: { 'a b': 'keys' } }), e => e.statusCode === 400);
   assert.equal(P.buildAccessConf({ passwordAuth: true }).includes('Match'), false, 'no rules, no Match');
 });
+
+test('security: access plan verifies each user\'s effective sshd settings before applying', () => {
+  const plan = plans.accessPlan({ id: 'x1', content: 'PasswordAuthentication no\n', test: { username: 'deploy' },
+    verify: [{ user: 'bob', password: false, denied: false }, { user: 'carol', password: null, denied: true }] });
+  const labels = plan.steps.map(s => s.label);
+  const i = labels.findIndex(l => /Check the effective SSH rules/.test(l));
+  assert.ok(i > labels.findIndex(l => /sshd -t/.test(l)) && i < labels.findIndex(l => /Arm automatic rollback/.test(l)), 'after sshd -t, before the rollback is armed');
+  const cmd = plan.steps[i].cmd;
+  assert.match(cmd, /sshd -T -C user=bob,host=dockgate,addr=127\.0\.0\.1/);
+  assert.match(cmd, /grep -qx 'passwordauthentication no'/);
+  assert.match(cmd, /sshd -T -C user=carol,host=dockgate,addr=127\.0\.0\.1/);
+  assert.match(cmd, /denyusers.*carol/);
+  assert.match(cmd, /SSH rule check failed for/);
+  assert.match(cmd, /10-dockgate-access\.conf\.dockgate-prev/, 'restores the previous file on a mismatch');
+  assert.throws(() => plans.accessPlan({ id: 'x2', content: '', test: { username: 'd' }, verify: [{ user: 'a b', password: true, denied: false }] }), e => e.statusCode === 400);
+  assert.equal(plans.accessPlan({ id: 'x3', content: '', test: { username: 'd' } }).steps.some(s => /effective SSH rules/.test(s.label)), false, 'no verify, no step');
+});

@@ -186,9 +186,11 @@ const commitRollback = (id) => `{{S}}systemctl stop dockgate-rollback-${id}.time
 // ---------------------------------------------------------------- plans
 /**
  * Change sshd settings (root login / password login / port / hardening) with the full lifeline.
- * opts: { id, content, test, portChange?: { from, to } }
+ * opts: { id, content, test, portChange?: { from, to }, verify?: [{ user, password: bool|null, denied: bool }] }
+ * verify: before anything is applied, sshd -T -C must show each user's expected password setting
+ * (when boolean) and DenyUsers membership; a mismatch puts the previous file back.
  */
-function accessPlan({ id, content, test, portChange }) {
+function accessPlan({ id, content, test, portChange, verify }) {
   const prev = `${DROPIN}.dockgate-prev`, lprev = `${LEGACY}.dockgate-prev`;
   const restoreRoot = `if [ -f ${prev} ]; then mv -f ${prev} ${DROPIN}; else rm -f ${DROPIN}; fi\n[ -f ${lprev} ] && mv -f ${lprev} ${LEGACY}\n${SSHD_RELOAD_ROOT}`;
   const steps = [];
@@ -216,6 +218,18 @@ function accessPlan({ id, content, test, portChange }) {
       `{{S}}sshd -t || { if {{S}}test -f ${prev}; then {{S}}mv -f ${prev} ${DROPIN}; else {{S}}rm -f ${DROPIN}; fi; [ -f ${lprev} ] && {{S}}mv -f ${lprev} ${LEGACY}; echo "sshd rejected the config - nothing was applied"; exit 1; }`,
     ].join(' && '),
   });
+  if (verify && verify.length) {
+    const putBack = `if {{S}}test -f ${prev}; then {{S}}mv -f ${prev} ${DROPIN}; else {{S}}rm -f ${DROPIN}; fi; [ -f ${lprev} ] && {{S}}mv -f ${lprev} ${LEGACY}`;
+    const checks = verify.map(({ user, password, denied }) => {
+      if (!P.validExistingUsername(user)) throw P.httpError(400, 'Invalid username in SSH rules');
+      const conds = [];
+      if (typeof password === 'boolean') conds.push(`echo "$T" | grep -qx 'passwordauthentication ${password ? 'yes' : 'no'}'`);
+      const inDeny = `echo "$T" | grep -i '^denyusers ' | tr ' ' '\\n' | grep -qx ${user}`;
+      conds.push(denied ? inDeny : `! { ${inDeny}; }`);
+      return `T=$({{S}}sshd -T -C user=${user},host=dockgate,addr=127.0.0.1 2>/dev/null); { ${conds.join(' && ')}; } || { ${putBack}; echo "SSH rule check failed for ${user} - nothing was applied"; exit 1; }`;
+    });
+    steps.push({ label: 'Check the effective SSH rules (sshd -T)', cmd: checks.join('; ') });
+  }
   steps.push({ label: 'Arm automatic rollback (120 s)', cmd: armRollback(id, restoreRoot) });
   steps.push({ label: 'Apply (reload sshd)', cmd: sshdReload(), rollbackOnFail: true });
   steps.push({ label: `Open a NEW SSH connection as ${test.username}${test.port ? ' on port ' + test.port : ''} to test`, test, rollbackOnFail: true });

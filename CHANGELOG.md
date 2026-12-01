@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.9] - 2026-12-01
+
+### Added
+- **SSH changes check each affected user before they apply.** After `sshd -t`, DockGate asks sshd for the effective settings of the changed user and of its own user (`sshd -T -C user=...`): the password setting and whether the user is denied must be what was asked, or the previous file is put back and nothing is applied.
+
+---
+
 ## [2.93.8] - 2026-12-01
 
 ### Added
