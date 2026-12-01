@@ -471,3 +471,24 @@ test('password: removing only the password keeps key login; guarded', async () =
   assert.match(own.body.error, /DockGate logs in as this user with a password/);
   assert.strictEqual(ran.length, before, 'refused ones run nothing');
 });
+
+test('account: password age and access-until for bob; guards and validation', async () => {
+  fixture = SSH_FIXTURE();
+  const day = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
+  const ok = await request(app).put('/api/servers/srv/users/bob/account').send({ maxDays: 90, expires: day });
+  assert.strictEqual(ok.status, 200, JSON.stringify(ok.body));
+  assert.match(cmds(ran.at(-1)), new RegExp(`chage -M 90 bob[\\s\\S]*usermod -e ${day} bob`));
+  const clear = await request(app).put('/api/servers/srv/users/bob/account').send({ maxDays: null, expires: null });
+  assert.strictEqual(clear.status, 200);
+  assert.match(cmds(ran.at(-1)), /chage -M -1 bob[\s\S]*usermod -e '' bob/);
+  const before = ran.length;
+  for (const [name, body, re] of [
+    ['bob', { expires: '2020-01-01' }, /date after today/], ['bob', { maxDays: 0 }, /1-3650 days/], ['root', { maxDays: 90 }, /root/],
+    ['deploy', { expires: day }, /DockGate connects as this user/],
+  ]) {
+    const r = await request(app).put(`/api/servers/srv/users/${name}/account`).send(body);
+    assert.strictEqual(r.status, 400, `${name} ${JSON.stringify(body)} -> ${r.status}`);
+    assert.match(r.body.error, re);
+  }
+  assert.strictEqual(ran.length, before);
+});

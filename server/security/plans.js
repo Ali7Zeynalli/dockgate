@@ -68,7 +68,8 @@ const READ_USERS = [
   // non-comment sudoers lines so the table can say where it comes from. Empty when sudo is not installed.
   `echo @@sudol; ${HUMAN_USERS} | cut -d: -f1 | while read -r u; do echo "## $u"; ${SUDO_LIST('"$u"')} 2>/dev/null; done`,
   "echo @@sudosrc; {{S}}grep -HnE '^[[:space:]]*[^#[:space:]]' /etc/sudoers /etc/sudoers.d/* 2>/dev/null",
-  "echo @@shadow; {{S}}getent shadow | awk -F: '{print $1\":\"substr($2,1,1)\":\"$8}'",
+  // name : first char of the hash (never the hash) : account expiry : last password change : max days
+  "echo @@shadow; {{S}}getent shadow | awk -F: '{print $1\":\"substr($2,1,1)\":\"$8\":\"$3\":\"$5}'",
   'echo @@lastlog; lastlog 2>/dev/null | tail -n +2',
   `echo @@sshd; ${SSHD_T}`,
   `${HUMAN_USERS} | awk -F: '{print $1":"$6}' | while IFS=: read -r u h; do echo "@@keys $u"; {{S}}cat "$h/.ssh/authorized_keys" 2>/dev/null; done`,
@@ -314,6 +315,24 @@ function setPasswordPlan(u, password, { mustChange = false } = {}) {
   return { steps };
 }
 
+/**
+ * Password age and access until a date. maxDays: 1-3650, null = no limit, undefined = unchanged.
+ * expires: YYYY-MM-DD (checked by the route), null = none, undefined = unchanged. A missing tool fails clearly.
+ */
+function accountPlan(u, { maxDays, expires } = {}) {
+  const steps = [];
+  const need = (tool) => `command -v ${tool} >/dev/null 2>&1 || { echo "${tool} is not installed"; exit 1; }`;
+  if (maxDays !== undefined) {
+    if (maxDays !== null && !(Number.isInteger(maxDays) && maxDays >= 1 && maxDays <= 3650)) throw P.httpError(400, 'Password max age: 1-3650 days, or none');
+    steps.push({ label: maxDays === null ? `No password max age for ${u}` : `Password of ${u} expires every ${maxDays} days`, cmd: `${need('chage')}; {{S}}chage -M ${maxDays === null ? -1 : maxDays} ${u}` });
+  }
+  if (expires !== undefined) {
+    if (expires !== null && !/^\d{4}-\d{2}-\d{2}$/.test(String(expires))) throw P.httpError(400, 'Access until: a date as YYYY-MM-DD');
+    steps.push({ label: expires === null ? `${u} has access with no end date` : `${u} has access until ${expires}`, cmd: `${need('usermod')}; {{S}}usermod -e ${expires === null ? "''" : expires} ${u}` });
+  }
+  return { steps };
+}
+
 /** Remove only the password ("*": no password can match); SSH keys keep working. passwd -l on busybox. */
 const removePasswordPlan = (u) => ({ steps: [{ label: `Remove the password of ${u}`, cmd: `{{S}}usermod -p '*' ${u} 2>/dev/null || {{S}}passwd -l ${u}` }] });
 
@@ -475,7 +494,7 @@ const REBOOT = `{{S}}sh -c ${shq('nohup sh -c "sleep 2; systemctl reboot 2>/dev/
 module.exports = {
   readFilesScript, fail2banWritePlan,
   DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_DROPIN, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
-  accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan,
+  accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan, accountPlan,
   isolationPlan, exposeCmd, deleteRulesCmd, addRuleCmd, REBOOT, b64, shq,
 };
 

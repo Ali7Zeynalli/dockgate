@@ -668,3 +668,26 @@ test('password: only 8-256 characters without a newline or NUL', () => {
   P.assertPassword('longenough');
   for (const bad of ['short', 'abcd\nefgh', 'abcd\0efgh', 'x'.repeat(257), 12345678, undefined]) assert.throws(() => P.assertPassword(bad), e => e.statusCode === 400, String(bad));
 });
+
+test('account: shadow gives password age and a temporary expiry; the Lock value 1 is not a date', () => {
+  const out = ['@@passwd', 'bob:x:1000:1000::/home/bob:/bin/bash', 'old:x:1001:1001::/home/old:/bin/bash', 'eve:x:1002:1002::/home/eve:/bin/bash',
+    '@@shadow', 'bob:$:20100:20000:90', 'old:$:1', 'eve:$::20000:99999'].join('\n');
+  const by = Object.fromEntries(P.usersState(P.sections(out), 20050).users.map(u => [u.name, u]));
+  assert.deepEqual([by.bob.passwordMaxDays, by.bob.passwordChangedDay, by.bob.expiresDay, by.bob.locked], [90, 20000, 20100, false]);
+  assert.deepEqual([by.old.expiresDay, by.old.locked], [null, true]);
+  assert.deepEqual([by.eve.passwordMaxDays, by.eve.expiresDay], [null, null], '99999 = no limit');
+  assert.match(plans.READ_USERS, /print \$1":"substr\(\$2,1,1\)":"\$8":"\$3":"\$5/);
+});
+
+test('account: plan for password age and access until a date', () => {
+  const c = (o) => plans.accountPlan('bob', o).steps.map(s => s.cmd).join('\n');
+  assert.match(c({ maxDays: 90 }), /chage -M 90 bob/);
+  assert.match(c({ maxDays: null }), /chage -M -1 bob/);
+  assert.match(c({ maxDays: 90 }), /command -v chage >\/dev\/null 2>&1 \|\| \{ echo "chage is not installed"; exit 1; \}/);
+  assert.match(c({ expires: '2027-01-31' }), /usermod -e 2027-01-31 bob/);
+  assert.match(c({ expires: null }), /usermod -e '' bob/);
+  assert.equal(plans.accountPlan('bob', {}).steps.length, 0);
+  const today = new Date('2026-12-01T12:00:00Z');
+  assert.equal(P.assertExpiryDate('2026-12-02', today), '2026-12-02');
+  for (const bad of ['2026-12-01', '2026-11-30', '2100-01-02', '31.12.2026', '2026-13-01', '2026-02-30']) assert.throws(() => P.assertExpiryDate(bad, today), e => e.statusCode === 400, bad);
+});

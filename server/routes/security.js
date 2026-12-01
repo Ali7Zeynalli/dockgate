@@ -333,6 +333,29 @@ router.put('/:id/users/:name/password', send(async (req) => {
   return { success: true };
 }));
 
+// Password max age and access until a date. Only the keys present in the body change.
+router.put('/:id/users/:name/account', send(async (req) => {
+  const row = loadServer(req);
+  const name = req.params.name;
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
+  const body = req.body || {};
+  const opts = {};
+  if ('maxDays' in body) opts.maxDays = body.maxDays === null ? null : Number(body.maxDays);
+  if ('expires' in body) opts.expires = body.expires === null ? null : P.assertExpiryDate(body.expires);
+  const st = await usersOf(row);
+  const u = findUser(st, name);
+  if (u.uid === 0) throw P.httpError(400, 'root is changed in Access & SSH (root login)');
+  if (opts.expires) {
+    if (u.isConnection) throw P.httpError(400, 'DockGate connects as this user - it cannot get an end date.');
+    if (isLastAdmin(st, u)) throw P.httpError(400, 'This is the last admin - an end date would leave nobody who can administer the server.');
+  }
+  const plan = plans.accountPlan(name, opts); // validates maxDays
+  if (!plan.steps.length) return { success: true, unchanged: true };
+  await runOrThrow(row, plan, `Account of ${name}`);
+  audit(req, row, 'user-account', { name, ...opts });
+  return { success: true };
+}));
+
 // Remove only the password: key login stays. Refused when it would leave the user (or DockGate) no way in.
 router.delete('/:id/users/:name/password', send(async (req) => {
   const row = loadServer(req);

@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.18] - 2026-12-01
+
+### Added
+- **API: password max age and access until a date** - `PUT /api/servers/:id/users/:name/account` with `{ maxDays, expires }` (`maxDays` 1-3650 or null for no limit; `expires` YYYY-MM-DD after today, or null for no end). Each user in `GET .../users` now carries `passwordMaxDays`, `passwordChangedDay` and `expiresDay`. An end date is refused for root, for the user DockGate connects as and for the last admin. A server without `chage` / `usermod` gets a clear error.
+
+---
+
 ## [2.93.17] - 2026-12-01
 
 ### Added

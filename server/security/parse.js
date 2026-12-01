@@ -26,6 +26,18 @@ function assertPassword(pw) {
   return pw;
 }
 
+/**
+ * "Access until" date: YYYY-MM-DD, a real date after today (UTC) and not after 2100-01-01. Throws 400.
+ * today: injectable for tests.
+ */
+function assertExpiryDate(s, today = new Date()) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
+  const d = m && new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (!d || d.toISOString().slice(0, 10) !== s) throw httpError(400, 'Access until: a date as YYYY-MM-DD');
+  if (s <= today.toISOString().slice(0, 10) || s > '2100-01-01') throw httpError(400, 'Access until: a date after today (and before 2100)');
+  return s;
+}
+
 /** DockGate's sudoers.d file name for a user. sudo skips names with a "." there, so dots become "_". */
 function dockgateSudoersName(name) { return `90-dockgate-${String(name).replace(/\./g, '_')}`; }
 
@@ -324,8 +336,9 @@ function usersState(sec, today = Math.floor(Date.now() / 86400000)) {
   const shadow = {};
   for (const line of String(sec.shadow || '').split('\n')) {
     const p = line.split(':');
-    if (p.length >= 3) shadow[p[0]] = { first: p[1], expire: p[2] };
+    if (p.length >= 3) shadow[p[0]] = { first: p[1], expire: p[2], lastchg: p[3], max: p[4] };
   }
+  const dayNum = (v) => (/^\d+$/.test(String(v || '')) ? Number(v) : null);
   const sudoersFiles = new Set(String(sec.sudoersd || '').split('\n').map(s => s.trim()).filter(Boolean));
   const t = parseSshdT(sec.sshd);
   const passwordAuth = (t.passwordauthentication || 'yes') === 'yes';
@@ -394,6 +407,10 @@ function usersState(sec, today = Math.floor(Date.now() / 86400000)) {
       passwordLogin: hasPassword && !locked && passwordAuth && (uid !== 0 || rootLogin === 'yes'),
       lastLogin: lastlog[name] || null,
       dockgateSudoers: sudoersFiles.has(dockgateSudoersName(name)),
+      // days since epoch; max 99999 = no limit; expire 1 = DockGate's Lock, not an "access until" date
+      passwordMaxDays: dayNum(sh.max) !== null && dayNum(sh.max) < 99999 ? dayNum(sh.max) : null,
+      passwordChangedDay: dayNum(sh.lastchg),
+      expiresDay: dayNum(sh.expire) !== null && dayNum(sh.expire) > 1 ? dayNum(sh.expire) : null,
       sshRule: uid === 0 ? null : (sshRules[name] || null),
       sshLogin: uid === 0 ? (ROOT_SSH[rootLogin] || 'keys') : (sshRules[name] || (passwordAuth ? 'password' : 'keys')),
     });
@@ -606,7 +623,7 @@ function parseChronyConf(text) {
 }
 
 module.exports = {
-  httpError, validUsername, validExistingUsername, dockgateSudoersName, assertNewUsername, assertPassword, parseSudoList, parseSudoSources, parsePublicKey, assertPublicKey, keyFingerprint,
+  httpError, validUsername, validExistingUsername, dockgateSudoersName, assertNewUsername, assertPassword, assertExpiryDate, parseSudoList, parseSudoSources, parsePublicKey, assertPublicKey, keyFingerprint,
   validPort, assertPort, assertProto, assertSource,
   sections, parseSshdT, parseAccessConf, buildAccessConf, accessState, ROOT_LOGIN_VALUES,
   parseAuthorizedKeys, removeAuthorizedKey, usersState,
