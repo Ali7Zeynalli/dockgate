@@ -454,3 +454,20 @@ test('password: set for bob - 200, and the password is in no command, label or r
   assert.strictEqual(bad.status, 400);
   assert.ok(!JSON.stringify(bad.body).includes('short'), 'the error does not repeat the password');
 });
+
+test('password: removing only the password keeps key login; guarded', async () => {
+  fixture = SSH_FIXTURE();
+  const ok = await request(app).delete('/api/servers/srv/users/bob/password');
+  assert.strictEqual(ok.status, 200, JSON.stringify(ok.body));
+  assert.match(cmds(ran.at(-1)), /usermod -p '\*' bob 2>\/dev\/null \|\| \{\{S\}\}passwd -l bob/);
+  const before = ran.length;
+  const root = await request(app).delete('/api/servers/srv/users/root/password');
+  assert.strictEqual(root.status, 400);
+  const nokey = await request(app).delete('/api/servers/srv/users/git/password');
+  assert.strictEqual(nokey.status, 400);
+  assert.match(nokey.body.error, /git has no SSH key - removing the password leaves no way to log in\. Lock the account instead\./);
+  const own = await request(app).delete('/api/servers/srv/users/deploy/password');
+  assert.strictEqual(own.status, 400);
+  assert.match(own.body.error, /DockGate logs in as this user with a password/);
+  assert.strictEqual(ran.length, before, 'refused ones run nothing');
+});

@@ -333,6 +333,20 @@ router.put('/:id/users/:name/password', send(async (req) => {
   return { success: true };
 }));
 
+// Remove only the password: key login stays. Refused when it would leave the user (or DockGate) no way in.
+router.delete('/:id/users/:name/password', send(async (req) => {
+  const row = loadServer(req);
+  const name = req.params.name;
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
+  const u = findUser(await usersOf(row), name);
+  if (u.uid === 0) throw P.httpError(400, 'root is changed in Access & SSH (root login)');
+  if (u.isConnection && !row.key_path) throw P.httpError(400, 'DockGate logs in as this user with a password - create a deploy user (SSH key) first.');
+  if (!u.keys.some(k => !k.forced)) throw P.httpError(400, `${name} has no SSH key - removing the password leaves no way to log in. Lock the account instead.`);
+  await runOrThrow(row, plans.removePasswordPlan(name), `Remove the password of ${name}`);
+  audit(req, row, 'user-password-remove', { name });
+  return { success: true };
+}));
+
 // SSH login per user: null = server default, 'keys' = keys only, 'password' = keys and password, 'blocked'.
 // Written into DockGate's sshd drop-in (DenyUsers / Match User), checked with sshd -T for this user and
 // DockGate's own, then applied with the 120 s rollback and a new login as DockGate's user.

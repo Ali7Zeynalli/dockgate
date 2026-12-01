@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.17] - 2026-12-01
+
+### Added
+- **API: remove only a user's password** - `DELETE /api/servers/:id/users/:name/password`. SSH keys keep working. Refused for root, for the user DockGate logs in as with a password, and for a user without an SSH key (that would leave no way to log in - lock the account instead).
+
+---
+
 ## [2.93.16] - 2026-12-01
 
 ### Added

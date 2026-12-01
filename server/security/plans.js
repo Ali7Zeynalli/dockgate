@@ -314,6 +314,9 @@ function setPasswordPlan(u, password, { mustChange = false } = {}) {
   return { steps };
 }
 
+/** Remove only the password ("*": no password can match); SSH keys keep working. passwd -l on busybox. */
+const removePasswordPlan = (u) => ({ steps: [{ label: `Remove the password of ${u}`, cmd: `{{S}}usermod -p '*' ${u} 2>/dev/null || {{S}}passwd -l ${u}` }] });
+
 // ---------------------------------------------------------------- firewall
 // The DOCKER-USER rule set (the well-known ufw-docker approach): traffic between private networks
 // (container ↔ container, host ↔ container) passes; NEW connections from outside to a published
@@ -472,7 +475,7 @@ const REBOOT = `{{S}}sh -c ${shq('nohup sh -c "sleep 2; systemctl reboot 2>/dev/
 module.exports = {
   readFilesScript, fail2banWritePlan,
   DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_DROPIN, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
-  accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan,
+  accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan,
   isolationPlan, exposeCmd, deleteRulesCmd, addRuleCmd, REBOOT, b64, shq,
 };
 
