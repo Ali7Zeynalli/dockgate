@@ -47,7 +47,7 @@ const audit = (req, row, action, details) => logAction({ req, server: row.id, re
 const newId = () => crypto.randomBytes(5).toString('hex');
 const safeForLockdown = (row) => !!row.key_path && row.username !== 'root';
 
-const { refreshConnections, generateKey, removeKeyFile, startDeployUser } = require('../security/service');
+const { refreshConnections, generateKey, removeKeyFile, startDeployUser, assertNoLeftoverSshRule } = require('../security/service');
 
 async function readState(row, script) { return P.sections(await runner.read(cfgOf(row), script)); }
 
@@ -207,6 +207,8 @@ router.post('/:id/access/retrust-host-key', send((req) => {
 router.post('/:id/deploy-user', send(async (req) => {
   const row = loadServer(req);
   const { username, keyMode = 'generate', publicKey } = req.body || {};
+  P.assertNewUsername(username);
+  await assertNoLeftoverSshRule(row, username);
   return { jobId: startDeployUser(row, { username, keyMode, publicKey }, { req }) };
 }));
 
@@ -240,8 +242,9 @@ function usersFromSections(row, sec) {
   return st;
 }
 const findUser = (st, name) => { const u = st.users.find(x => x.name === name); if (!u) throw P.httpError(404, 'User not found'); return u; };
-// People who can still administer the server: full sudo (limited sudo, e.g. docker only, does not count).
-const activeSudoers = (st) => st.users.filter(x => x.uid !== 0 && x.sudo && x.sudoMode !== 'limited' && !x.locked);
+// People who can still administer the server: full sudo (limited sudo, e.g. docker only, does not count),
+// not locked and not blocked from SSH.
+const activeSudoers = (st) => st.users.filter(x => x.uid !== 0 && x.sudo && x.sudoMode !== 'limited' && !x.locked && x.sshRule !== 'blocked');
 /** True when u is the only person left who can administer the server (then lock / delete / sudo off are refused). */
 const isLastAdmin = (st, u) => { const admins = activeSudoers(st); return admins.length <= 1 && admins.includes(u); };
 async function runOrThrow(row, plan, title) {
@@ -253,13 +256,14 @@ async function runOrThrow(row, plan, title) {
 router.get('/:id/users', send(async (req) => {
   const row = loadServer(req);
   const st = await usersOf(row);
-  return { connectionUser: row.username, passwordAuth: st.passwordAuth, rootLogin: st.rootLogin, perUserSsh: st.perUserSsh, users: st.users };
+  return { connectionUser: row.username, passwordAuth: st.passwordAuth, rootLogin: st.rootLogin, perUserSsh: st.perUserSsh, orphanSshRules: st.orphanSshRules, users: st.users };
 }));
 
 router.post('/:id/users', send(async (req) => {
   const row = loadServer(req);
   const { name, sudo, docker, keyMode = 'generate', publicKey } = req.body || {};
   P.assertNewUsername(name);
+  await assertNoLeftoverSshRule(row, name);
   let gen = null, keys = [];
   if (keyMode === 'paste') keys = [P.assertPublicKey(publicKey)];
   else if (keyMode === 'generate') { gen = generateKey(row.id, name); keys = [gen.pub]; }
@@ -335,15 +339,16 @@ router.post('/:id/users/:name/ssh', send(async (req) => {
   if (!state.includesDropins) throw P.httpError(400, "/etc/ssh/sshd_config does not include sshd_config.d/*.conf - add 'Include /etc/ssh/sshd_config.d/*.conf' at the top, then retry");
   if (!sshAtLeast(state.sshVersion, PER_USER_SSH_MIN)) throw P.httpError(400, `Per-user SSH rules need OpenSSH 8.2 or newer - this server runs ${state.sshVersion || 'an unknown version'}.`);
   const st = usersFromSections(row, sec);
-  const u = findUser(st, name);
-  if (u.uid === 0) throw P.httpError(400, 'Use the root login setting for root');
-  if (u.isConnection && mode === 'blocked') throw P.httpError(400, 'DockGate connects as this user - it cannot be blocked.');
-  if (u.isConnection && mode === 'keys' && !row.key_path) throw P.httpError(400, 'DockGate logs in as this user with a password - create a deploy user (SSH key) first.');
-  if (mode === 'keys' && !u.keys.some(k => !k.forced)) throw P.httpError(400, `${name} has no SSH key to log in with - add one first.`);
   const current = state.dropin.userRules || {};
-  if (mode === 'blocked') {
-    const canLogIn = activeSudoers(st).filter(x => current[x.name] !== 'blocked');
-    if (canLogIn.length <= 1 && canLogIn.includes(u)) throw P.httpError(400, 'This is the last admin who can log in over SSH - blocking it would leave nobody who can administer the server.');
+  // A rule left by a deleted account can only be cleared (mode null); any other change needs the user.
+  const orphan = mode === null && current[name] && !st.users.some(x => x.name === name);
+  if (!orphan) {
+    const u = findUser(st, name);
+    if (u.uid === 0) throw P.httpError(400, 'Use the root login setting for root');
+    if (u.isConnection && mode === 'blocked') throw P.httpError(400, 'DockGate connects as this user - it cannot be blocked.');
+    if (u.isConnection && mode === 'keys' && !row.key_path) throw P.httpError(400, 'DockGate logs in as this user with a password - create a deploy user (SSH key) first.');
+    if (mode === 'keys' && !u.keys.some(k => !k.forced)) throw P.httpError(400, `${name} has no SSH key to log in with - add one first.`);
+    if (mode === 'blocked' && isLastAdmin(st, u)) throw P.httpError(400, 'This is the last admin who can log in over SSH - blocking it would leave nobody who can administer the server.');
   }
   // Rules only for users still on the server (a rule for a missing user is harmless, so it is dropped here).
   const listed = new Set(st.users.map(x => x.name));

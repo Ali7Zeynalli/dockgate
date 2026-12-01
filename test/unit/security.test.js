@@ -635,3 +635,20 @@ test('security: the users read script reads DockGate\'s sshd file and the OpenSS
   assert.match(plans.READ_USERS, /echo @@dropin; \{\{S\}\}cat \/etc\/ssh\/sshd_config\.d\/10-dockgate-access\.conf/);
   assert.match(plans.READ_USERS, /echo @@sshver; ssh -V 2>&1 \| head -1/);
 });
+
+// ---------------------------------------------------------------- phase 2 final review fixes
+test('review2: hand-written deny patterns and other Match blocks are kept, never thrown on', () => {
+  const hand = ['PasswordAuthentication no', 'DenyUsers carol *@203.0.113.0/24', 'Match User bob', '    PasswordAuthentication no',
+    'Match Group admins', '    X11Forwarding no', 'Match User a,b', '    PasswordAuthentication yes'].join('\n') + '\n';
+  const s = P.parseAccessConf(hand);
+  assert.deepEqual(s.userRules, { carol: 'blocked', bob: 'keys' }, 'only single valid user names are DockGate rules');
+  const out = P.buildAccessConf(s);
+  assert.match(out, /^DenyUsers carol \*@203\.0\.113\.0\/24$/m, 'the pattern stays on the one DenyUsers line');
+  assert.match(out, /^Match Group admins\n {4}X11Forwarding no$/m);
+  assert.match(out, /^Match User a,b\n {4}PasswordAuthentication yes$/m);
+  assert.ok(out.indexOf('Match User bob') < out.indexOf('Match Group admins'), 'DockGate blocks first, kept blocks after');
+  const out2 = P.buildAccessConf({ ...s, userRules: {} });
+  assert.doesNotMatch(out2, /Match User bob|carol/);
+  assert.match(out2, /^DenyUsers \*@203\.0\.113\.0\/24$/m, 'a kept pattern survives without DockGate rules');
+  assert.match(out2, /^Match Group admins$/m);
+});

@@ -74,6 +74,9 @@ const READ_USERS = [
   `${HUMAN_USERS} | awk -F: '{print $1":"$6}' | while IFS=: read -r u h; do echo "@@keys $u"; {{S}}cat "$h/.ssh/authorized_keys" 2>/dev/null; done`,
 ].join('; ');
 
+/** Only DockGate's sshd drop-in (per-user SSH rules) - e.g. before creating a user. */
+const READ_DROPIN = `echo @@dropin; {{S}}cat ${DROPIN} 2>/dev/null`;
+
 const READ_POSTURE = `${READ_ACCESS}; ${READ_FIREWALL.replace('echo @@sshdT; ' + SSHD_T, 'true')}; echo @@sudoersd; {{S}}ls /etc/sudoers.d/ 2>/dev/null`;
 
 /** Read one user's authorized_keys (for key removal). */
@@ -457,7 +460,7 @@ const REBOOT = `{{S}}sh -c ${shq('nohup sh -c "sleep 2; systemctl reboot 2>/dev/
 
 module.exports = {
   readFilesScript, fail2banWritePlan,
-  DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
+  DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_DROPIN, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
   accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan,
   isolationPlan, exposeCmd, deleteRulesCmd, addRuleCmd, REBOOT, b64, shq,
 };

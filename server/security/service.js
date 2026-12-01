@@ -76,6 +76,15 @@ function startDeployUser(row, { username, keyMode = 'generate', publicKey }, { r
 }
 
 /**
+ * Refuse a new account whose name still has a per-user SSH rule (left by a deleted account): it would
+ * inherit it - a "blocked" rule even breaks the deploy user's key-login proof. Throws 400.
+ */
+async function assertNoLeftoverSshRule(row, name) {
+  const rules = P.parseAccessConf(P.sections(await runner.read(cfgOf(row), plans.READ_DROPIN)).dropin).userRules;
+  if (rules[name]) throw P.httpError(400, `An SSH rule for ${name} remains from a deleted account - clear it in Users & keys first.`);
+}
+
+/**
  * The admin DockGate connected as before the deploy user - offered for locking afterwards. null for root
  * (handled by the root login setting) and when it is the deploy user itself.
  */
@@ -84,4 +93,4 @@ function previousAdmin(oldUser, newUser) {
   return oldUser;
 }
 
-module.exports = { refreshConnections, generateKey, removeKeyFile, startDeployUser, previousAdmin, cfgOf, absKey };
+module.exports = { refreshConnections, generateKey, removeKeyFile, startDeployUser, previousAdmin, assertNoLeftoverSshRule, cfgOf, absKey };

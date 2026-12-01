@@ -41,7 +41,9 @@ const SSH_HARDEN_INSTALL = `F=${SSH_DROPIN}; L=${SSH_LEGACY}; sudo mkdir -p /etc
   `{ sudo test -s $F || echo "# Managed by DockGate (Server Console > Access & SSH). Edit there, not by hand." | sudo tee $F >/dev/null; } && ` +
   `sudo cp -p $F $F.dockgate-prev && { sudo test -f $L && sudo cp -p $L $L.dockgate-prev; true; } && ` +
   'for kv in "MaxAuthTries 3" "LoginGraceTime 30" "PermitEmptyPasswords no" "X11Forwarding no" "ClientAliveInterval 300" "ClientAliveCountMax 2"; do ' +
-  'k=$(echo "$kv" | cut -d" " -f1); sudo grep -qi "^$k " $F || echo "$kv" | sudo tee -a $F >/dev/null; done && sudo rm -f $L && ' +
+  // Global settings go before the first "Match" line: one appended after a Match User block would apply to
+  // that user only (or make sshd -t fail) - the per-user rules sit at the end of this file.
+  'k=$(echo "$kv" | cut -d" " -f1); sudo grep -qi "^$k " $F || { sudo awk -v kv="$kv" \'!d && /^Match /{print kv; d=1} {print} END{if (!d) print kv}\' $F | sudo tee $F.dockgate-new >/dev/null && sudo mv -f $F.dockgate-new $F; } || exit 1; done && sudo rm -f $L && ' +
   `{ sudo sshd -t || { sudo mv -f $F.dockgate-prev $F; sudo test -f $L.dockgate-prev && sudo mv -f $L.dockgate-prev $L; echo "sshd rejected the config - restored"; false; }; } && ` +
   'sudo rm -f $F.dockgate-prev $L.dockgate-prev && (sudo systemctl reload ssh 2>/dev/null || sudo systemctl reload sshd 2>/dev/null || true)';
 

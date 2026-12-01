@@ -2,6 +2,16 @@
 
 ---
 
+## [2.93.14] - 2026-12-01
+
+### Fixed
+- **A `DenyUsers` pattern or a `Match` block written by hand in DockGate's sshd file** (for example `DenyUsers *@203.0.113.0/24`, `Match Group admins`) made every Access & SSH save fail with "Invalid username in SSH rules", and a per-user save dropped it. They are now kept as written.
+- **Setup > SSH hardening appended its settings after the per-user `Match` blocks**, so they applied to that user only or made `sshd -t` fail. They now go before the first `Match` line.
+- **A new account could inherit the SSH rule of a deleted one with the same name** (a blocked rule even broke the deploy user's key-login proof). Creating such a user or deploy user is refused until the rule is cleared; Users & keys lists rules left from deleted accounts with **Clear**.
+- **An admin blocked from SSH still counted as one who can administer the server**, so the last admin who could log in could be locked, deleted or lose sudo. Blocked admins no longer count.
+
+---
+
 ## [2.93.13] - 2026-12-01
 
 ### Added

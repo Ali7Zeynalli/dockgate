@@ -153,3 +153,9 @@ test('catalog: deploy user - a name typed in the dialog is created even when Doc
   // so a re-run never adds a second admin account nobody asked for.
   assert.equal(cat.deployUserAction({ connectionUser: 'deployer', hasKey: true, requested: null }).run, false);
 });
+
+test('catalog: Setup SSH hardening puts its settings before the first Match block, never inside it', () => {
+  const inst = cat.byId['ssh-hardening'].distro.debian.install;
+  assert.doesNotMatch(inst, /tee -a \$F/, 'appending would land inside a Match User block');
+  assert.match(inst, /awk -v kv="\$kv" '!d && \/\^Match \/\{print kv; d=1\} \{print\} END\{if \(!d\) print kv\}'/);
+});

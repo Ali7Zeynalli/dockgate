@@ -398,3 +398,43 @@ test('users list: says whether per-user SSH rules are possible and each user\'s 
   assert.strictEqual(r.body.perUserSsh, true);
   assert.strictEqual(r.body.users.find(u => u.name === 'bob').sshLogin, 'keys');
 });
+
+// ---- phase 2 final review fixes
+test('users: a new account cannot inherit an SSH rule left by a deleted one', async () => {
+  fixture = SSH_FIXTURE({ dropin: 'PasswordAuthentication yes\nDenyUsers ghost\n' });
+  const r = await request(app).post('/api/servers/srv/users').send({ name: 'ghost', keyMode: 'none' });
+  assert.strictEqual(r.status, 400, JSON.stringify(r.body));
+  assert.match(r.body.error, /SSH rule for ghost remains from a deleted account/);
+  const d = await request(app).post('/api/servers/srv/deploy-user').send({ username: 'ghost' });
+  assert.strictEqual(d.status, 400, JSON.stringify(d.body));
+  assert.match(d.body.error, /SSH rule for ghost remains/);
+});
+
+test('users: SSH rules left by deleted accounts are listed and can be cleared', async () => {
+  fixture = SSH_FIXTURE({ dropin: 'PasswordAuthentication yes\nDenyUsers ghost\nMatch User bob\n    PasswordAuthentication no\n' });
+  const l = await request(app).get('/api/servers/srv/users');
+  assert.deepEqual(l.body.orphanSshRules, ['ghost']);
+  const r = await setSsh('ghost', null);
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  const conf = dropinOf(started.at(-1));
+  assert.doesNotMatch(conf, /ghost/);
+  assert.match(conf, /^Match User bob$/m, 'other rules stay');
+  assert.strictEqual((await setSsh('nobody', 'keys')).status, 404, 'only clearing works for a name not on the server');
+});
+
+test('users: an admin blocked from SSH does not count as one who can still administer', async () => {
+  fixture = SSH_FIXTURE({ admins: 'alice,bob', dropin: 'PasswordAuthentication yes\nDenyUsers alice\n' });
+  const r = await request(app).put('/api/servers/srv/users/bob').send({ locked: true });
+  assert.strictEqual(r.status, 400, JSON.stringify(r.body));
+  assert.match(r.body.error, /last active sudo user/);
+});
+
+test('ssh rule: keys and password for bob is verified as password yes; server default drops the rule', async () => {
+  fixture = SSH_FIXTURE({ dropin: 'PasswordAuthentication no\nMatch User bob\n    PasswordAuthentication no\n' });
+  let r = await setSsh('bob', 'password');
+  assert.strictEqual(r.status, 200);
+  assert.match(started.at(-1).steps.find(s => /effective SSH rules/.test(s.label)).cmd, /user=bob,[^;]*; \{ echo "\$T" \| grep -qx 'passwordauthentication yes'/);
+  r = await setSsh('bob', null);
+  assert.strictEqual(r.status, 200);
+  assert.doesNotMatch(dropinOf(started.at(-1)), /Match User bob/);
+});

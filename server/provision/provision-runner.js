@@ -118,8 +118,11 @@ async function runSpecialItems(job) {
   job.phase = 'deploy-user';
   jobLog(job, `▶ ${label}`);
   let secJobId;
-  try { secJobId = require('../security/service').startDeployUser(row, { username: act.username }, { sourceIp: job._ip }); }
-  catch (e) { record('failed', { error: e.message }); jobLog(job, '  ✗ ' + e.message); return; }
+  try {
+    const svc = require('../security/service');
+    await svc.assertNoLeftoverSshRule(row, act.username); // a rule left by a deleted account would break the key-login proof
+    secJobId = svc.startDeployUser(row, { username: act.username }, { sourceIp: job._ip });
+  } catch (e) { record('failed', { error: e.message }); jobLog(job, '  ✗ ' + e.message); return; }
   const runner = require('../security/runner');
   let sj;
   for (;;) {

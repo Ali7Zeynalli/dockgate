@@ -353,6 +353,7 @@ async function renderUsersPanel(serverId, container) {
       `<span class="ui-sub">${escapeHtml(u.lastLogin || '-')}</span>`,
       `${UI.btn('Keys', `data-keys="${escapeHtml(u.name)}"`)}${u.uid === 0 ? UI.btn('Edit', 'data-rootssh') : `${UI.btn('Edit', `data-edit="${escapeHtml(u.name)}"`)}${UI.btn(u.locked ? 'Unlock' : 'Lock', `data-lock="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`)}${UI.btn('Delete', `data-del="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`, 'btn-danger')}`}`,
     ] })), { minWidth: 820 })}
+    ${(d.orphanSshRules || []).length ? `<div class="insight-card warning" style="margin-top:8px"><div>SSH rules left from deleted accounts - a new account with the same name would get them: ${d.orphanSshRules.map(n => `<span class="td-mono">${escapeHtml(n)}</span> ${UI.btn('Clear', `data-clearssh="${escapeHtml(n)}"`)}`).join(' ')}</div></div>` : ''}
     ${UI.header('SSH keys', 'Public keys in each user\'s authorized_keys. Keys DockGate generated can be downloaded.', UI.primary('Add SSH key', 'data-addkey'))}
     ${UI.table([{ label: 'Name' }, { label: 'User' }, { label: 'Type' }, { label: 'Fingerprint' }, { label: '', align: 'right' }], keyRows.map(({ u, k, i }) => ({ cells: [
       `<b>${escapeHtml(k.comment || '(no comment)')}</b>${k.dockgate ? ' ' + UI.pill('info', 'made by DockGate') : ''}${k.connectionKey ? ' ' + UI.pill('ok', 'DockGate logs in with it') : ''}`,
@@ -389,6 +390,14 @@ async function renderUsersPanel(serverId, container) {
   container.querySelector('[data-add]').addEventListener('click', () => openAddUser(serverId, reload));
   container.querySelectorAll('[data-keys]').forEach(b => b.addEventListener('click', () => openUserKeys(serverId, byName(b.dataset.keys), d, reload)));
   container.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => openUserPerms(serverId, byName(b.dataset.edit), reload, d.perUserSsh)));
+  container.querySelectorAll('[data-clearssh]').forEach(b => b.addEventListener('click', async () => {
+    const n = b.dataset.clearssh;
+    try {
+      const { jobId } = await API.post(`/servers/${serverId}/users/${encodeURIComponent(n)}/ssh`, { mode: null, confirm: true });
+      if (await runLifelineJob(serverId, jobId, `Clear the SSH rule for ${n}`)) showToast(`SSH rule for ${n} cleared`);
+      reload();
+    } catch (e) { showToast(e.message, 'error', 8000); }
+  }));
   // root: SSH login is the server's PermitRootLogin (same setting as Access & SSH > Root login)
   container.querySelector('[data-rootssh]')?.addEventListener('click', () => {
     const ROOT_MODES = { no: 'Blocked', 'prohibit-password': 'Keys only', yes: 'Keys and password' };
