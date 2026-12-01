@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.8] - 2026-12-01
+
+### Added
+- **Groundwork for SSH login per user:** DockGate's sshd file can hold per-user rules - a `DenyUsers` line for blocked users and a `Match User` block for each "keys only" or "keys and password" user, always at the end of the file. Nothing uses them yet.
+
+---
+
 ## [2.93.7] - 2026-12-01
 
 ### Fixed

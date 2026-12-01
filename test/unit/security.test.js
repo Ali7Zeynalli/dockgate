@@ -570,3 +570,25 @@ test('review: a key with a forced command is marked, and does not make a system 
   assert.equal(P.parseAuthorizedKeys(forced)[0].forced, true);
   assert.equal(P.parseAuthorizedKeys(pub)[0].forced, false);
 });
+
+// ---------------------------------------------------------------- phase 2: SSH login per user
+test('security: drop-in per-user rules - DenyUsers then Match blocks, round trip', () => {
+  const conf = P.buildAccessConf({ passwordAuth: false, rootLogin: 'no', userRules: { dave: 'password', carol: 'blocked', bob: 'keys' } });
+  const tail = conf.slice(conf.indexOf('DenyUsers'));
+  assert.equal(tail, [
+    'DenyUsers carol',
+    'Match User bob', '    PasswordAuthentication no', '    KbdInteractiveAuthentication no',
+    'Match User dave', '    PasswordAuthentication yes', '    KbdInteractiveAuthentication yes', '',
+  ].join('\n'));
+  const head = conf.slice(0, conf.indexOf('Match User'));
+  assert.match(head, /^PasswordAuthentication no$/m);
+  assert.doesNotMatch(conf.slice(conf.indexOf('Match User')), /^\S(?!atch User)/m, 'nothing global after the first Match');
+  const back = P.parseAccessConf(conf);
+  assert.deepEqual(back.userRules, { bob: 'keys', carol: 'blocked', dave: 'password' });
+  assert.equal(back.passwordAuth, false, "dave's Match block is not read as the global setting");
+  assert.equal(back.rootLogin, 'no');
+  assert.deepEqual(P.parseAccessConf('PasswordAuthentication no\n').userRules, {}, 'a file from before per-user rules');
+  assert.throws(() => P.buildAccessConf({ userRules: { bob: 'maybe' } }), e => e.statusCode === 400);
+  assert.throws(() => P.buildAccessConf({ userRules: { 'a b': 'keys' } }), e => e.statusCode === 400);
+  assert.equal(P.buildAccessConf({ passwordAuth: true }).includes('Match'), false, 'no rules, no Match');
+});

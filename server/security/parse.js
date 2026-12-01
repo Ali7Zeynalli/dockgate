@@ -111,10 +111,17 @@ const ACCESS_KEYS = { PermitRootLogin: 'rootLogin', PasswordAuthentication: 'pas
 
 /** Parse DockGate's own sshd drop-in into settings ({} when absent). */
 function parseAccessConf(text) {
-  const s = {};
+  const s = { userRules: {} };
+  let matchUser = null; // inside "Match User <u>": its lines are that user's rule, not global settings
   for (const line of String(text || '').split('\n')) {
     const m = /^\s*(\w+)\s+(\S+)/.exec(line);
     if (!m || line.trim().startsWith('#')) continue;
+    if (m[1] === 'Match') { const mu = /^\s*Match\s+User\s+(\S+)\s*$/.exec(line); matchUser = mu ? mu[1] : '*'; continue; }
+    if (matchUser) {
+      if (matchUser !== '*' && m[1] === 'PasswordAuthentication') s.userRules[matchUser] = m[2] === 'yes' ? 'password' : 'keys';
+      continue;
+    }
+    if (m[1] === 'DenyUsers') { for (const u of line.trim().split(/\s+/).slice(1)) s.userRules[u] = 'blocked'; continue; }
     const key = ACCESS_KEYS[m[1]];
     if (!key) continue;
     const v = m[2];
@@ -148,7 +155,31 @@ function buildAccessConf(s) {
   // Real idle limit (OpenSSH 9.2+): close a session with no traffic in either direction, then the
   // connection once it has no channels left. 0/null = off.
   if (s.idleTimeoutMin) { const n = Number(s.idleTimeoutMin); if (!Number.isInteger(n) || n < 1 || n > 1440) throw httpError(400, 'Idle session timeout must be 1-1440 minutes'); lines.push(`ChannelTimeout session=${n}m`); lines.push(`UnusedConnectionTimeout ${n}m`); }
+  lines.push(...userRuleLines(s.userRules));
   return lines.join('\n') + '\n';
+}
+
+const USER_RULE_MODES = ['keys', 'password', 'blocked'];
+/**
+ * Per-user SSH rules, always last in the file: one global DenyUsers line (Blocked), then a Match User block
+ * per Keys only / Keys and password user. A Match block ends with the file (checked on OpenSSH 8.2 and 9.2),
+ * so nothing global may follow it here.
+ */
+function userRuleLines(rules) {
+  const entries = Object.entries(rules || {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const [name, mode] of entries) {
+    if (!validExistingUsername(name)) throw httpError(400, 'Invalid username in SSH rules');
+    if (!USER_RULE_MODES.includes(mode)) throw httpError(400, 'SSH login must be keys, password or blocked');
+  }
+  const out = [];
+  const blocked = entries.filter(([, m]) => m === 'blocked').map(([n]) => n);
+  if (blocked.length) out.push(`DenyUsers ${blocked.join(' ')}`);
+  for (const [name, mode] of entries) {
+    if (mode === 'blocked') continue;
+    const v = mode === 'password' ? 'yes' : 'no';
+    out.push(`Match User ${name}`, `    PasswordAuthentication ${v}`, `    KbdInteractiveAuthentication ${v}`);
+  }
+  return out;
 }
 
 /** The Access & SSH view from the read script sections. */
