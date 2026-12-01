@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.15] - 2026-12-01
+
+### Changed
+- Security changes on a server can now pass input to a command on its standard input instead of the command line (groundwork for setting passwords, which must never appear in a command or a log).
+
+---
+
 ## [2.93.14] - 2026-12-01
 
 ### Fixed

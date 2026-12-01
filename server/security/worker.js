@@ -39,19 +39,7 @@ function probePorts({ host, ports, timeoutMs = 6000 }) {
 let prefix = 'sudo -n ';
 const sub = (cmd) => String(cmd).split('{{S}}').join(prefix);
 
-function run(conn, cmd, timeoutMs = 600000) {
-  return new Promise((resolve) => {
-    let done = false;
-    const t = setTimeout(() => { if (!done) { done = true; resolve({ code: 124, out: 'timed out' }); } }, timeoutMs);
-    conn.exec(cmd, (err, stream) => {
-      if (err) { clearTimeout(t); done = true; return resolve({ code: 1, out: String(err.message || err) }); }
-      let out = '';
-      stream.on('data', d => { out += d.toString(); });
-      stream.stderr.on('data', d => { out += d.toString(); });
-      stream.on('close', (code) => { if (done) return; done = true; clearTimeout(t); resolve({ code: code == null ? 1 : code, out }); });
-    });
-  });
-}
+const { run } = require('./ssh-exec'); // run(conn, cmd, timeoutMs, stdinInput)
 
 function connect(opts) {
   return new Promise((resolve, reject) => {
@@ -112,7 +100,7 @@ async function testLogin(t) {
   for (let i = 0; i < steps.length; i++) {
     const s = steps[i];
     emit({ type: 'step', i, state: 'running' });
-    const r = s.test ? await testLogin(s.test) : s.probe ? await probePorts(s.probe) : await run(conn, sub(s.cmd));
+    const r = s.test ? await testLogin(s.test) : s.probe ? await probePorts(s.probe) : await run(conn, sub(s.cmd), undefined, s.stdin); // stdin: e.g. "user:password" for chpasswd
     if (r.code === 0) { emit({ type: 'step', i, state: 'done', out: String(r.out).slice(-2000) }); continue; }
     emit({ type: 'step', i, state: 'failed', out: String(r.out).trim().slice(-2000) || `exit code ${r.code}` });
     if (s.rollbackOnFail && cfg.plan.rollback) {
