@@ -319,6 +319,20 @@ router.delete('/:id/users/:name', send(async (req) => {
   return { success: true };
 }));
 
+// Password: set or reset. The password travels only in the plan step's stdin (chpasswd) - it is in no
+// command, label, audit detail, response or error.
+router.put('/:id/users/:name/password', send(async (req) => {
+  const row = loadServer(req);
+  const name = req.params.name;
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
+  const { password, mustChange = false } = req.body || {};
+  P.assertPassword(password);
+  findUser(await usersOf(row), name);
+  await runOrThrow(row, plans.setPasswordPlan(name, password, { mustChange: !!mustChange }), `Password for ${name}`);
+  audit(req, row, 'user-password-set', { name, mustChange: !!mustChange });
+  return { success: true };
+}));
+
 // SSH login per user: null = server default, 'keys' = keys only, 'password' = keys and password, 'blocked'.
 // Written into DockGate's sshd drop-in (DenyUsers / Match User), checked with sshd -T for this user and
 // DockGate's own, then applied with the 120 s rollback and a new login as DockGate's user.

@@ -20,6 +20,12 @@ const EXISTING_USERNAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$/;
 /** A name of an account that already exists, safe to put in a shell command unquoted. */
 function validExistingUsername(name) { return typeof name === 'string' && EXISTING_USERNAME_RE.test(name); }
 
+/** A password to set: 8-256 characters, no newline or NUL (chpasswd reads one "user:password" line). Throws 400 - never echoes it. */
+function assertPassword(pw) {
+  if (typeof pw !== 'string' || pw.length < 8 || pw.length > 256 || /[\n\r\0]/.test(pw)) throw httpError(400, 'Password: 8-256 characters, on one line');
+  return pw;
+}
+
 /** DockGate's sudoers.d file name for a user. sudo skips names with a "." there, so dots become "_". */
 function dockgateSudoersName(name) { return `90-dockgate-${String(name).replace(/\./g, '_')}`; }
 
@@ -600,7 +606,7 @@ function parseChronyConf(text) {
 }
 
 module.exports = {
-  httpError, validUsername, validExistingUsername, dockgateSudoersName, assertNewUsername, parseSudoList, parseSudoSources, parsePublicKey, assertPublicKey, keyFingerprint,
+  httpError, validUsername, validExistingUsername, dockgateSudoersName, assertNewUsername, assertPassword, parseSudoList, parseSudoSources, parsePublicKey, assertPublicKey, keyFingerprint,
   validPort, assertPort, assertProto, assertSource,
   sections, parseSshdT, parseAccessConf, buildAccessConf, accessState, ROOT_LOGIN_VALUES,
   parseAuthorizedKeys, removeAuthorizedKey, usersState,

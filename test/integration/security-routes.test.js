@@ -438,3 +438,19 @@ test('ssh rule: keys and password for bob is verified as password yes; server de
   assert.strictEqual(r.status, 200);
   assert.doesNotMatch(dropinOf(started.at(-1)), /Match User bob/);
 });
+
+// ---- phase 3: account and password
+test('password: set for bob - 200, and the password is in no command, label or response', async () => {
+  fixture = SSH_FIXTURE();
+  const pw = 'S3cret pass:1';
+  const r = await request(app).put('/api/servers/srv/users/bob/password').send({ password: pw, mustChange: false });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.ok(!JSON.stringify(r.body).includes(pw));
+  const plan = ran.at(-1);
+  assert.ok(!JSON.stringify(plan.steps.map(s => [s.label, s.cmd])).includes(pw));
+  assert.strictEqual(plan.steps[0].stdin, `bob:${pw}\n`);
+  assert.strictEqual((await request(app).put('/api/servers/srv/users/root/password').send({ password: pw })).status, 200, 'root may get a password');
+  const bad = await request(app).put('/api/servers/srv/users/bob/password').send({ password: 'short' });
+  assert.strictEqual(bad.status, 400);
+  assert.ok(!JSON.stringify(bad.body).includes('short'), 'the error does not repeat the password');
+});

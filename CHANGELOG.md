@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.16] - 2026-12-01
+
+### Added
+- **API: set or reset a user's password** - `PUT /api/servers/:id/users/:name/password` with `{ password, mustChange }` (8-256 characters, one line; `mustChange` asks for a new one at the next login). The password goes to `chpasswd` on its standard input only: it is in no command, log, audit entry, job output or response. A locked account stays locked.
+
+---
+
 ## [2.93.15] - 2026-12-01
 
 ### Changed

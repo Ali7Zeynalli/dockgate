@@ -303,6 +303,17 @@ const deleteUserPlan = (u, removeHome) => ({
 const addKeysPlan = (u, keys) => ({ steps: [{ label: `Install key for ${u}`, cmd: addKeysCmd(u, keys) }] });
 const writeKeysPlan = (u, content) => ({ steps: [{ label: `Update ${u}'s authorized_keys`, cmd: writeKeysCmd(u, content) }] });
 
+/**
+ * Set a password: "user:password" goes to chpasswd on stdin (see ssh-exec run), never into a command or a
+ * label. mustChange: the user picks a new one at the next login (chage, or passwd -e on busybox).
+ * The account's expiry (Lock) is untouched, so a locked account stays locked.
+ */
+function setPasswordPlan(u, password, { mustChange = false } = {}) {
+  const steps = [{ label: `Set the password of ${u}`, cmd: '{{S}}chpasswd', stdin: `${u}:${P.assertPassword(password)}\n` }];
+  if (mustChange) steps.push({ label: 'Ask for a new password at the next login', cmd: `{{S}}chage -d 0 ${u} 2>/dev/null || {{S}}passwd -e ${u}` });
+  return { steps };
+}
+
 // ---------------------------------------------------------------- firewall
 // The DOCKER-USER rule set (the well-known ufw-docker approach): traffic between private networks
 // (container ↔ container, host ↔ container) passes; NEW connections from outside to a published
@@ -461,7 +472,7 @@ const REBOOT = `{{S}}sh -c ${shq('nohup sh -c "sleep 2; systemctl reboot 2>/dev/
 module.exports = {
   readFilesScript, fail2banWritePlan,
   DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_DROPIN, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
-  accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan,
+  accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan,
   isolationPlan, exposeCmd, deleteRulesCmd, addRuleCmd, REBOOT, b64, shq,
 };
 

@@ -652,3 +652,19 @@ test('review2: hand-written deny patterns and other Match blocks are kept, never
   assert.match(out2, /^DenyUsers \*@203\.0\.113\.0\/24$/m, 'a kept pattern survives without DockGate rules');
   assert.match(out2, /^Match Group admins$/m);
 });
+
+// ---------------------------------------------------------------- phase 3: account and password
+test('password: the set plan feeds user:password to chpasswd on stdin, never in a command or label', () => {
+  const pw = `pa:ss w'rd"$\\x`;
+  const plan = plans.setPasswordPlan('bob', pw, { mustChange: true });
+  assert.equal(plan.steps[0].cmd, '{{S}}chpasswd');
+  assert.equal(plan.steps[0].stdin, `bob:${pw}\n`);
+  for (const s of plan.steps) { assert.ok(!String(s.cmd).includes(pw)); assert.ok(!s.label.includes(pw)); }
+  assert.match(plan.steps[1].cmd, /chage -d 0 bob/);
+  assert.equal(plans.setPasswordPlan('bob', pw, {}).steps.length, 1);
+});
+
+test('password: only 8-256 characters without a newline or NUL', () => {
+  P.assertPassword('longenough');
+  for (const bad of ['short', 'abcd\nefgh', 'abcd\0efgh', 'x'.repeat(257), 12345678, undefined]) assert.throws(() => P.assertPassword(bad), e => e.statusCode === 400, String(bad));
+});
