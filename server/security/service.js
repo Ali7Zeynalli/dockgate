@@ -68,11 +68,20 @@ function startDeployUser(row, { username, keyMode = 'generate', publicKey }, { r
         stmts.insertGeneratedKey.run(row.id, username, gen.pub.fingerprint, gen.privatePath);
         refreshConnections(row.id);
         audit('deploy-user', { username, keyFingerprint: gen.pub.fingerprint, ownKey: !!extra });
-        return { user: username, keyFingerprint: gen.pub.fingerprint };
+        return { user: username, keyFingerprint: gen.pub.fingerprint, previousUser: previousAdmin(row.username, username) };
       },
       onFailure: () => { removeKeyFile(gen.privatePath); audit('deploy-user-failed', { username }); },
     });
   } catch (e) { removeKeyFile(gen.privatePath); throw e; }
 }
 
-module.exports = { refreshConnections, generateKey, removeKeyFile, startDeployUser, cfgOf, absKey };
+/**
+ * The admin DockGate connected as before the deploy user - offered for locking afterwards. null for root
+ * (handled by the root login setting) and when it is the deploy user itself.
+ */
+function previousAdmin(oldUser, newUser) {
+  if (!oldUser || oldUser === 'root' || oldUser === newUser) return null;
+  return oldUser;
+}
+
+module.exports = { refreshConnections, generateKey, removeKeyFile, startDeployUser, previousAdmin, cfgOf, absKey };

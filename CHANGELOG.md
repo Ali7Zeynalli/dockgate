@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.13] - 2026-12-01
+
+### Added
+- **After a deploy user is created, DockGate offers to lock the previous admin** (for example `ubuntu` on a cloud server) - only once DockGate's new key login was proven, never for root (that is the root login setting) and as Lock, which Unlock undoes. The Setup log says the same when the deploy user is created there.
+
+---
+
 ## [2.93.12] - 2026-12-01
 
 ### Added

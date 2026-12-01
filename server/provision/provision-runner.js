@@ -128,7 +128,11 @@ async function runSpecialItems(job) {
     if (!sj || sj.status !== 'running') break;
   }
   for (const st of (sj ? sj.steps : [])) jobLog(job, `  ${st.state === 'done' ? '✓' : st.state === 'failed' ? '✗' : '-'} ${st.label}`);
-  if (sj && sj.status === 'done') { record('verified', { durationMs: Date.now() - t0 }); jobLog(job, `  ✓ DockGate now connects as ${act.username} (SSH key)`); }
+  if (sj && sj.status === 'done') {
+    record('verified', { durationMs: Date.now() - t0 }); jobLog(job, `  ✓ DockGate now connects as ${act.username} (SSH key)`);
+    const prev = sj.result && sj.result.previousUser;
+    if (prev) jobLog(job, `  → Lock the previous admin ${prev} in Server Console > Users & keys once you can log in as ${act.username} yourself`);
+  }
   else record('failed', { error: (sj && sj.error) || 'deploy user failed', durationMs: Date.now() - t0 });
 }
 

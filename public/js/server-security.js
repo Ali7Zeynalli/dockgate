@@ -151,6 +151,20 @@ async function renderSecurityPosture(serverId, container, goTab) {
 // ============================================================
 // Deploy-user wizard
 // ============================================================
+/** After a deploy user: offer to lock the admin DockGate connected as before (reversible, never delete). */
+function offerLockPreviousAdmin(serverId, prev, newUser, onDone) {
+  secConfirm({
+    title: `Lock the previous admin ${prev}?`, danger: true, confirmLabel: `Lock ${prev}`, // secConfirm escapes these
+    change: `<b>${escapeHtml(prev)}</b> can no longer log in (password or key). Its files, keys and processes are kept.`,
+    protects: `DockGate now connects as <b>${escapeHtml(newUser)}</b> with its own key. Make sure you can log in as ${escapeHtml(newUser)} yourself (download its key in Users &amp; keys, or add yours) before you lock ${escapeHtml(prev)}. DockGate refuses to lock the last admin.`,
+    undo: `Users &amp; keys > ${escapeHtml(prev)} > Unlock.`,
+    onConfirm: async () => {
+      try { await API.put(`/servers/${serverId}/users/${encodeURIComponent(prev)}`, { locked: true }); showToast(`${prev} locked`); onDone && onDone(); }
+      catch (e) { showToast(e.message, 'error', 8000); }
+    },
+  });
+}
+
 function openDeployUserWizard(serverId, onDone) {
   const m = showModal('Create deploy user', `
     <div class="text-sm text-muted" style="margin-bottom:14px">DockGate will create the user, give it the permissions below, install an SSH key and log in with it to prove it works. Only then does DockGate switch its own connection to this user. Nothing is locked down in this step.</div>
@@ -193,7 +207,11 @@ function openDeployUserWizard(serverId, onDone) {
       const { jobId } = await API.post(`/servers/${serverId}/deploy-user`, { username, keyMode, publicKey });
       m.close();
       const job = await runLifelineJob(serverId, jobId, `Creating deploy user "${username}"`, { successText: `DockGate now connects as ${username} with an SSH key. Password login is still on - turn it off in Access & SSH when you are ready.` });
-      if (job) { showToast(`Deploy user "${username}" ready`); onDone && onDone(); }
+      if (job) {
+        showToast(`Deploy user "${username}" ready`); onDone && onDone();
+        const prev = job.result && job.result.previousUser;
+        if (prev) offerLockPreviousAdmin(serverId, prev, username, onDone);
+      }
     } catch (e) {
       go.disabled = false;
       ov.querySelector('[data-err]').innerHTML = `<div class="insight-card danger">${escapeHtml(e.message)}</div>`;
