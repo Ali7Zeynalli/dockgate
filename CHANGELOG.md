@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.6] - 2026-12-01
+
+### Changed
+- **Users & keys says what sudo each user has and where it comes from.** The Role column reads *Admin (sudo, no password)*, *Admin (sudo)*, *Limited sudo* or *Standard*, with the source under it: a group, DockGate, cloud-init, a sudoers.d file or /etc/sudoers. The Edit dialog lists the same sources; when sudo comes from /etc/sudoers the switch is locked and says to remove it there with visudo.
+
+---
+
 ## [2.93.5] - 2026-12-01
 
 ### Fixed

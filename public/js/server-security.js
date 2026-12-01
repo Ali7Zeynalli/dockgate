@@ -293,6 +293,23 @@ async function renderAccessPanel(serverId, container) {
 // ============================================================
 // Users tab
 // ============================================================
+/** Role cell text from the user's sudo (server: parse.usersState sudo / sudoMode). */
+function sudoRoleText(u) {
+  if (u.uid === 0) return 'root';
+  if (!u.sudo) return 'Standard';
+  if (u.sudoMode === 'limited') return 'Limited sudo';
+  return u.sudoMode === 'nopasswd' ? 'Admin (sudo, no password)' : 'Admin (sudo)';
+}
+/** Short name of where sudo comes from (one of parse.usersState sudoSources). */
+function sudoSourceText(s) {
+  if (s.kind === 'group') return `group ${s.group}`;
+  if (s.kind === 'dockgate') return 'DockGate';
+  if (s.kind === 'sudoers') return '/etc/sudoers';
+  const file = String(s.path || '').split('/').pop();
+  return /cloud-init/.test(file) ? 'cloud-init' : file;
+}
+const sudoSourcesLine = (u) => (u.sudoSources || []).map(sudoSourceText).join(', ');
+
 async function renderUsersPanel(serverId, container) {
   container.innerHTML = `<div class="card"><div class="skeleton" style="width:100%;height:160px"></div></div>`;
   let d;
@@ -304,7 +321,7 @@ async function renderUsersPanel(serverId, container) {
     ${UI.header('Users', `Who can log in to this server: people's accounts and root (system accounts that cannot log in are hidden). DockGate connects as <b>${escapeHtml(d.connectionUser)}</b>.`, UI.primary('Add user', 'data-add'))}
     ${UI.table([{ label: 'User' }, { label: 'Role' }, { label: 'Docker' }, { label: 'SSH keys' }, { label: 'Password login' }, { label: 'Last login' }, { label: '', align: 'right' }], d.users.map(u => ({ cls: u.locked ? 'ui-row-muted' : '', cells: [
       `<b>${escapeHtml(u.name)}</b>${u.isConnection ? ' ' + UI.pill('info', 'DockGate') : ''}${u.locked ? ' ' + UI.pill('bad', 'locked') : ''}<div class="ui-sub td-mono">uid ${u.uid}, ${escapeHtml(u.home)}</div>`,
-      u.uid === 0 ? 'root' : (u.sudo ? 'Admin (sudo)' : 'Standard'),
+      `${escapeHtml(sudoRoleText(u))}${u.uid !== 0 && u.sudo && sudoSourcesLine(u) ? `<div class="ui-sub">${escapeHtml(sudoSourcesLine(u))}</div>` : ''}`,
       u.docker ? 'Yes' : '<span class="ui-sub">No</span>',
       u.keys.length ? `${u.keys.length}` : UI.pill('warn', 'none'),
       u.uid === 0 ? '<span class="ui-sub">see Access &amp; SSH</span>' : (d.passwordAuth && u.passwordLogin ? UI.pill('warn', 'allowed') : '<span class="ui-sub">off</span>'),
@@ -442,12 +459,17 @@ function openAddUser(serverId, reload) {
 }
 
 function openUserPerms(serverId, u, reload) {
+  // Sudo from /etc/sudoers itself is not changed by DockGate (the server refuses it) - say so, lock the switch.
+  const fromSudoers = u.sudo && (u.sudoSources || []).some(s => s.kind === 'sudoers');
+  const sudoDesc = u.sudo && sudoSourcesLine(u)
+    ? `${escapeHtml(sudoRoleText(u))}, from ${escapeHtml(sudoSourcesLine(u))}.${fromSudoers ? ' Remove it in /etc/sudoers with visudo.' : ' Turning it off removes it from each of these.'}`
+    : `Passwordless, via /etc/sudoers.d/90-dockgate-${escapeHtml(u.name)}`;
   const m = showModal(`Permissions, ${escapeHtml(u.name)}`, `
-    <div class="settings-row" style="padding:8px 0"><div><div class="settings-row-label">Sudo</div><div class="settings-row-desc">Passwordless, via /etc/sudoers.d/90-dockgate-${escapeHtml(u.name)}</div></div><div class="toggle ${u.sudo ? 'active' : ''}" id="up-sudo" role="switch" tabindex="0"></div></div>
+    <div class="settings-row" style="padding:8px 0"><div><div class="settings-row-label">Sudo</div><div class="settings-row-desc">${sudoDesc}</div></div><div class="toggle ${u.sudo ? 'active' : ''}" id="up-sudo" role="switch" tabindex="0" aria-checked="${!!u.sudo}"${fromSudoers ? ' aria-disabled="true" title="Remove it in /etc/sudoers with visudo" style="opacity:.5;cursor:not-allowed"' : ''}></div></div>
     <div class="settings-row" style="padding:8px 0"><div><div class="settings-row-label">Docker</div><div class="settings-row-desc">docker group membership</div></div><div class="toggle ${u.docker ? 'active' : ''}" id="up-docker" role="switch" tabindex="0"></div></div>
     <div data-err style="margin-top:10px"></div>`, []);
   const ov = m.overlay;
-  ov.querySelectorAll('.toggle').forEach(t => t.addEventListener('click', () => t.classList.toggle('active')));
+  ov.querySelectorAll('.toggle').forEach(t => t.addEventListener('click', () => { if (t.getAttribute('aria-disabled') !== 'true') t.classList.toggle('active'); }));
   const footer = ov.querySelector('.modal-footer');
   const c = document.createElement('button'); c.className = 'btn btn-secondary'; c.textContent = 'Cancel'; c.onclick = () => m.close();
   const ok = document.createElement('button'); ok.className = 'btn btn-primary'; ok.textContent = 'Save';
