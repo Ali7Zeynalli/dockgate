@@ -2,6 +2,11 @@
 
 ---
 
+### Fixed
+- **Setup > Deploy user did nothing when DockGate connected as a non-root user** such as `ubuntu` on a cloud server. It said "already present - DockGate connects as ubuntu" and ignored the name typed in the Run dialog. Now the typed name is created and DockGate switches to it; the step is skipped only when DockGate already connects as that same user. A preset re-run that does not ask for a name still keeps a non-root key login as it is, so it never adds an admin account nobody asked for.
+
+---
+
 ### Added
 - **Networks list**: search (name, subnet, gateway, a container on it), filter by driver, **Unused only**, sort by name, most used or driver, and **Remove unused (N)...**. The list redraws only when something changed, so an open menu or a half typed search is no longer lost every 15 seconds.
 - **Create network** is complete:
