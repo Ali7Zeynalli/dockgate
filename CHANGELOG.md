@@ -2,10 +2,60 @@
 
 ---
 
+## [2.93.7] - 2026-12-01
+
+### Fixed
+- **Giving sudo to a user with a dot in the name (`ali.zeynalli`) said "saved" but did nothing**: sudo skips files with a dot in `/etc/sudoers.d`. DockGate's file is now `90-dockgate-ali_zeynalli`, and granting sudo checks with `sudo -l` that it took effect.
+- **On a server whose language is not English, turning sudo off always reported "sudo is still granted"** and the users page lost the sudo level. sudo is now asked in the C locale.
+- **The "last sudo user" protection counted users with limited sudo** (for example Docker only), so the last real admin could be locked, deleted or lose sudo. It now counts full sudo only, and a limited-sudo user can be locked while one admin remains.
+- **Editor and package backups in `/etc/sudoers.d`** (`*~`, `*.dpkg-old`) were shown as sudo sources and a `~` file blocked turning sudo off. Files sudo ignores are now ignored here too.
+- **Keys with a forced command** (git hosting such as GitLab's `git` account) counted as a way to log in: removing the last real login key was allowed while password login was off, and such accounts below UID 1000 were listed as people. They no longer count.
+
+---
+
+## [2.93.6] - 2026-12-01
+
+### Changed
+- **Users & keys says what sudo each user has and where it comes from.** The Role column reads *Admin (sudo, no password)*, *Admin (sudo)*, *Limited sudo* or *Standard*, with the source under it: a group, DockGate, cloud-init, a sudoers.d file or /etc/sudoers. The Edit dialog lists the same sources; when sudo comes from /etc/sudoers the switch is locked and says to remove it there with visudo.
+
+---
+
+## [2.93.5] - 2026-12-01
+
+### Fixed
+- **Users & keys missed real accounts with a UID below 1000** (made by hand or on older systems, e.g. UID 500). Such an account is now listed when it has a login shell and a password or an SSH key; `UID_MIN` is read from `/etc/login.defs`. System accounts that cannot log in stay hidden.
+
+---
+
+## [2.93.4] - 2026-12-01
+
+### Fixed
+- **Turning sudo off for a user did not remove sudo that came from somewhere else than DockGate.** Sudo given by cloud-init (`/etc/sudoers.d/90-cloud-init-users`) or another sudoers.d file stayed. Now only that user's lines in such a file are commented out (`# disabled by DockGate:`), with a backup that is put back if `visudo -c` rejects the result; a user is also taken out of any group whose `%group` line gives sudo. Afterwards DockGate checks with `sudo -l` that the user has no sudo left. Sudo from `/etc/sudoers` itself is not changed: DockGate says to remove it there with visudo.
+
+---
+
+## [2.93.3] - 2026-12-01
+
+### Fixed
+- **Users & keys showed "ubuntu" on a cloud server as Standard although it has full sudo.** Its sudo comes from `/etc/sudoers.d/90-cloud-init-users`, and DockGate only looked at the sudo / wheel / admin groups and its own file. DockGate now asks sudo itself (`sudo -l -U`) for every user, so sudo from any sudoers file, a `%group` line or `/etc/sudoers` counts. Each user also carries where it comes from (group, DockGate, a sudoers.d file or /etc/sudoers) and whether it is full sudo without a password, full sudo with a password or limited to some commands. Without sudo on the server the group rule is used as before.
+
+---
+
+## [2.93.2] - 2026-12-01
+
+### Fixed
+- **Users & keys: Edit, Lock, Delete and SSH keys failed for existing users whose name has an uppercase letter, a dot or a leading digit** (`Ali`, `ali.zeynalli`) with "Invalid username". Existing accounts are now checked with a wider, still shell-safe rule; new user names keep the strict lowercase rule.
+
+---
+
+## [2.93.1] - 2026-12-01
+
 ### Fixed
 - **Setup > Deploy user did nothing when DockGate connected as a non-root user** such as `ubuntu` on a cloud server. It said "already present - DockGate connects as ubuntu" and ignored the name typed in the Run dialog. Now the typed name is created and DockGate switches to it; the step is skipped only when DockGate already connects as that same user. A preset re-run that does not ask for a name still keeps a non-root key login as it is, so it never adds an admin account nobody asked for.
 
 ---
+
+## [2.93.0] - 2026-11-27
 
 ### Added
 - **Networks list**: search (name, subnet, gateway, a container on it), filter by driver, **Unused only**, sort by name, most used or driver, and **Remove unused (N)...**. The list redraws only when something changed, so an open menu or a half typed search is no longer lost every 15 seconds.
@@ -32,6 +82,8 @@
 
 ---
 
+## [2.92.0] - 2026-11-27
+
 ### Added
 - **A page for each network** (Resources > Networks > a network's name). What made it (a compose project, Docker, or by hand), its settings, and every container on it with address, aliases, ports on the server and compose project. Stopped containers are listed too.
   - **Compared with the compose files**: each compose project's file (`docker compose config`) against the live network. It finds containers that should be on the network and are not, containers connected by hand, missing aliases, a different fixed address, services no longer in the file, and network settings changed in the file.
@@ -46,6 +98,8 @@
 - `POST /api/compose/:project/up` takes `?recreate=<service>` and `?orphans=1`.
 
 ---
+
+## [2.91.0] - 2026-11-27
 
 ### Added
 - **Live firewall** (Server Console > Security > Live firewall). The rules as the kernel holds them, not only what UFW lists.

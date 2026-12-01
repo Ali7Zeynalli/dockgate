@@ -123,7 +123,7 @@ router.get('/:id/access', send(async (req) => {
     ...a,
     hostKey: hostKeyInfo(row),
     connection: { user: row.username, auth: row.key_path ? 'key' : 'password', host: row.host, port: row.port || 22 },
-    keyHolders: u.users.filter(x => x.keys.length && !x.locked).map(x => x.name),
+    keyHolders: u.users.filter(x => !x.locked && x.keys.some(k => !k.forced)).map(x => x.name), // forced-command keys open no shell
     safeForLockdown: safeForLockdown(row),
   };
 }));
@@ -237,7 +237,10 @@ async function usersOf(row) {
   return st;
 }
 const findUser = (st, name) => { const u = st.users.find(x => x.name === name); if (!u) throw P.httpError(404, 'User not found'); return u; };
-const activeSudoers = (st) => st.users.filter(x => x.uid !== 0 && x.sudo && !x.locked);
+// People who can still administer the server: full sudo (limited sudo, e.g. docker only, does not count).
+const activeSudoers = (st) => st.users.filter(x => x.uid !== 0 && x.sudo && x.sudoMode !== 'limited' && !x.locked);
+/** True when u is the only person left who can administer the server (then lock / delete / sudo off are refused). */
+const isLastAdmin = (st, u) => { const admins = activeSudoers(st); return admins.length <= 1 && admins.includes(u); };
 async function runOrThrow(row, plan, title) {
   const job = await runner.runAndWait(cfgOf(row), plan, { title });
   if (job.status !== 'done') throw P.httpError(400, String(job.error || 'Failed').trim().split('\n').slice(-3).join(' '));
@@ -268,22 +271,23 @@ router.post('/:id/users', send(async (req) => {
 router.put('/:id/users/:name', send(async (req) => {
   const row = loadServer(req);
   const name = req.params.name;
-  if (!P.validUsername(name)) throw P.httpError(400, 'Invalid username');
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
   const st = await usersOf(row);
   const u = findUser(st, name);
   if (u.uid === 0) throw P.httpError(400, 'root cannot be changed here - use Access & SSH for root login');
   const { sudo, docker, locked } = req.body || {};
   if (locked === true) {
     if (u.isConnection) throw P.httpError(400, 'DockGate connects as this user - it cannot be locked.');
-    if (u.sudo && !u.locked && activeSudoers(st).length <= 1) throw P.httpError(400, 'This is the last active sudo user - locking it would leave nobody who can administer the server.');
+    if (isLastAdmin(st, u)) throw P.httpError(400, 'This is the last active sudo user - locking it would leave nobody who can administer the server.');
   }
   if (sudo === false && u.sudo) {
     if (u.isConnection) throw P.httpError(400, 'DockGate needs sudo on the user it connects as.');
-    if (activeSudoers(st).length <= 1) throw P.httpError(400, 'This is the last sudo user - at least one must keep sudo.');
+    if (isLastAdmin(st, u)) throw P.httpError(400, 'This is the last sudo user - at least one must keep sudo.');
   }
   if (docker === false && u.isConnection) throw P.httpError(400, 'DockGate needs Docker access on the user it connects as.');
   const steps = [];
-  if (typeof sudo === 'boolean' && sudo !== u.sudo) steps.push(...plans.setPermsPlan({ username: name, sudo }).steps);
+  // Revoke reaches every source the read found (cloud-init's file, a %group); /etc/sudoers is refused (400).
+  if (typeof sudo === 'boolean' && sudo !== u.sudo) steps.push(...plans.setPermsPlan({ username: name, sudo, sources: u.sudoSources }).steps);
   if (typeof docker === 'boolean' && docker !== u.docker) steps.push(...plans.setPermsPlan({ username: name, docker }).steps);
   if (typeof locked === 'boolean' && locked !== u.locked) steps.push(...plans.lockPlan(name, locked).steps);
   if (!steps.length) return { success: true, unchanged: true };
@@ -295,12 +299,12 @@ router.put('/:id/users/:name', send(async (req) => {
 router.delete('/:id/users/:name', send(async (req) => {
   const row = loadServer(req);
   const name = req.params.name;
-  if (!P.validUsername(name)) throw P.httpError(400, 'Invalid username');
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
   const st = await usersOf(row);
   const u = findUser(st, name);
   if (u.uid === 0) throw P.httpError(400, 'root cannot be deleted');
   if (u.isConnection) throw P.httpError(400, 'DockGate connects as this user - it cannot be deleted.');
-  if (u.sudo && !u.locked && activeSudoers(st).length <= 1) throw P.httpError(400, 'This is the last sudo user - deleting it would leave nobody who can administer the server.');
+  if (isLastAdmin(st, u)) throw P.httpError(400, 'This is the last sudo user - deleting it would leave nobody who can administer the server.');
   const removeHome = req.query.removeHome === '1' || req.query.removeHome === 'true';
   await runOrThrow(row, plans.deleteUserPlan(name, removeHome), `Delete ${name}`);
   for (const g of stmts.getGeneratedKeys.all(row.id).filter(x => x.username === name)) { removeKeyFile(g.key_path); stmts.deleteGeneratedKey.run(g.id); }
@@ -311,7 +315,7 @@ router.delete('/:id/users/:name', send(async (req) => {
 router.post('/:id/users/:name/keys', send(async (req) => {
   const row = loadServer(req);
   const name = req.params.name;
-  if (!P.validUsername(name)) throw P.httpError(400, 'Invalid username');
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
   const st = await usersOf(row);
   findUser(st, name);
   const { mode = 'paste', publicKey } = req.body || {};
@@ -330,13 +334,15 @@ router.delete('/:id/users/:name/keys', send(async (req) => {
   const row = loadServer(req);
   const name = req.params.name;
   const fingerprint = String(req.query.fingerprint || '');
-  if (!P.validUsername(name)) throw P.httpError(400, 'Invalid username');
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
   const st = await usersOf(row);
   const u = findUser(st, name);
   const k = u.keys.find(x => x.fingerprint === fingerprint);
   if (!k) throw P.httpError(404, 'Key not found');
   if (k.connectionKey) throw P.httpError(400, 'DockGate uses this key to connect - it cannot be removed.');
-  const keysLeft = st.users.filter(x => !x.locked).reduce((n, x) => n + x.keys.length, 0) - 1;
+  // Keys a person can log in with; forced-command keys (git hosting, backups) open no shell.
+  const loginKeys = st.users.filter(x => !x.locked).reduce((n, x) => n + x.keys.filter(y => !y.forced).length, 0);
+  const keysLeft = loginKeys - (k.forced ? 0 : 1);
   if (!st.passwordAuth && keysLeft <= 0) throw P.httpError(400, 'Password login is off and this is the last key - removing it would lock everyone out.');
   const current = await runner.read(cfgOf(row), plans.readKeysScript(name));
   const { content, removed } = P.removeAuthorizedKey(current, fingerprint);

@@ -14,6 +14,7 @@ const request = require('supertest');
 const runner = require('../../server/security/runner');
 const { stmts } = require('../../server/db');
 const IPL = require('../../server/security/iplists');
+const P = require('../../server/security/parse');
 
 // ---- fake server
 let fixture = {};
@@ -229,4 +230,87 @@ test('fail2ban: the files on the server are returned; preview builds what Save w
   assert.strictEqual(started.length + ran.length, before); // preview runs nothing on the server
   const bad = await request(app).post('/api/servers/srv/fail2ban/preview').send({ settings: { ...s, sshd: { ...s.sshd, maxretry: 0 } } });
   assert.strictEqual(bad.status, 400);
+});
+
+// ---- users
+const USERS_FIXTURE = () => ({
+  passwd: ['root:x:0:0:root:/root:/bin/bash', 'deploy:x:1000:1000::/home/deploy:/bin/bash', 'Ali:x:1001:1001::/home/Ali:/bin/bash'].join('\n'),
+  groups: 'sudo:x:27:deploy\ndocker:x:998:deploy',
+  shadow: 'root:$:\ndeploy:!:\nAli:$:',
+  sshd: 'passwordauthentication yes\npermitrootlogin prohibit-password',
+});
+
+test('users: an existing user with an uppercase name can be locked', async () => {
+  fixture = USERS_FIXTURE();
+  const r = await request(app).put('/api/servers/srv/users/Ali').send({ locked: true });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.match(cmds(ran.at(-1)), /usermod -L Ali/);
+});
+
+const SUDO_FIXTURE = (extraUser, srcLine) => ({
+  passwd: ['root:x:0:0:root:/root:/bin/bash', 'deploy:x:1000:1000::/home/deploy:/bin/bash', `${extraUser}:x:1001:1001::/home/${extraUser}:/bin/bash`].join('\n'),
+  groups: 'sudo:x:27:deploy',
+  shadow: `root:$:\ndeploy:!:\n${extraUser}:!:`,
+  sudol: ['## deploy', 'User deploy may run the following commands on h:', '    (ALL) NOPASSWD: ALL',
+    `## ${extraUser}`, `User ${extraUser} may run the following commands on h:`, '    (ALL) NOPASSWD: ALL'].join('\n'),
+  sudosrc: ['/etc/sudoers:31:%sudo\tALL=(ALL:ALL) ALL', srcLine].join('\n'),
+  sshd: 'passwordauthentication no',
+});
+
+test('users: sudo given by cloud-init can be revoked', async () => {
+  fixture = SUDO_FIXTURE('ubuntu', '/etc/sudoers.d/90-cloud-init-users:2:ubuntu ALL=(ALL) NOPASSWD:ALL');
+  const r = await request(app).put('/api/servers/srv/users/ubuntu').send({ sudo: false });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  const cmd = cmds(ran.at(-1));
+  assert.match(cmd, /90-cloud-init-users\.dockgate-bak/);
+  assert.match(cmd, /sudo -l -U ubuntu/);
+});
+
+test('users: sudo from /etc/sudoers itself is refused with a clear message', async () => {
+  fixture = SUDO_FIXTURE('ops', '/etc/sudoers:25:ops ALL=(ALL) ALL');
+  const before = ran.length;
+  const r = await request(app).put('/api/servers/srv/users/ops').send({ sudo: false });
+  assert.strictEqual(r.status, 400);
+  assert.match(r.body.error, /Sudo for ops comes from \/etc\/sudoers - remove it there with visudo\./);
+  assert.strictEqual(ran.length, before, 'nothing runs on the server');
+});
+
+test('users: limited sudo does not count as an admin for the last-sudo-user guard', async () => {
+  fixture = {
+    passwd: ['root:x:0:0:root:/root:/bin/bash', 'deploy:x:1000:1000::/home/deploy:/bin/bash', 'admin:x:1001:1001::/home/admin:/bin/bash', 'ci:x:1002:1002::/home/ci:/bin/bash'].join('\n'),
+    groups: '', shadow: 'root:$:\ndeploy:!:\nadmin:!:\nci:!:', sshd: 'passwordauthentication no',
+    sudol: ['## deploy', 'User deploy is not allowed to run sudo on h.', '## admin', 'User admin may run the following commands on h:', '    (ALL) NOPASSWD: ALL',
+      '## ci', 'User ci may run the following commands on h:', '    (root) NOPASSWD: /usr/bin/docker'].join('\n'),
+    sudosrc: '/etc/sudoers.d/50-admin:1:admin ALL=(ALL) NOPASSWD:ALL\n/etc/sudoers.d/60-ci:1:ci ALL=(root) NOPASSWD: /usr/bin/docker',
+  };
+  const r = await request(app).put('/api/servers/srv/users/admin').send({ locked: true });
+  assert.strictEqual(r.status, 400, JSON.stringify(r.body));
+  assert.match(r.body.error, /last active sudo user/);
+});
+
+test('users: keys with a forced command (git hosting) do not count as a way in for the last-key guard', async () => {
+  const { utils } = require('ssh2');
+  const mine = utils.generateKeyPairSync('ed25519', { comment: 'me' }).public;
+  const gitKey = 'command="gitlab-shell key-1",no-port-forwarding ' + utils.generateKeyPairSync('ed25519').public;
+  fixture = {
+    passwd: ['root:x:0:0:root:/root:/bin/bash', 'deploy:x:1000:1000::/home/deploy:/bin/bash', 'git:x:1001:1001::/var/opt/gitlab:/bin/sh'].join('\n'),
+    groups: 'sudo:x:27:deploy', shadow: 'root:!:\ndeploy:!:\ngit:!:', sshd: 'passwordauthentication no',
+    keys: ['', '@@keys deploy', mine, '@@keys git', gitKey].join('\n'),
+  };
+  const fp = P.parsePublicKey(mine).fingerprint;
+  const r = await request(app).delete(`/api/servers/srv/users/deploy/keys?fingerprint=${encodeURIComponent(fp)}`);
+  assert.strictEqual(r.status, 400, JSON.stringify(r.body));
+  assert.match(r.body.error, /last key/);
+});
+
+test('users: a limited-sudo user can be locked while one full admin remains', async () => {
+  fixture = {
+    passwd: ['root:x:0:0:root:/root:/bin/bash', 'deploy:x:1000:1000::/home/deploy:/bin/bash', 'admin:x:1001:1001::/home/admin:/bin/bash', 'ci:x:1002:1002::/home/ci:/bin/bash'].join('\n'),
+    groups: '', shadow: 'root:$:\ndeploy:!:\nadmin:!:\nci:!:', sshd: 'passwordauthentication no',
+    sudol: ['## deploy', 'User deploy is not allowed to run sudo on h.', '## admin', 'User admin may run the following commands on h:', '    (ALL) NOPASSWD: ALL',
+      '## ci', 'User ci may run the following commands on h:', '    (root) NOPASSWD: /usr/bin/docker'].join('\n'),
+    sudosrc: '/etc/sudoers.d/50-admin:1:admin ALL=(ALL) NOPASSWD:ALL\n/etc/sudoers.d/60-ci:1:ci ALL=(root) NOPASSWD: /usr/bin/docker',
+  };
+  const r = await request(app).put('/api/servers/srv/users/ci').send({ locked: true });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
 });

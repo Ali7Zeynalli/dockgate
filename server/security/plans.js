@@ -15,7 +15,11 @@ const writeFile = (path, content, mode) =>
 
 const DROPIN = '/etc/ssh/sshd_config.d/10-dockgate-access.conf';
 const STATE_DIR = '/var/lib/dockgate';
-const sudoersFile = (u) => `/etc/sudoers.d/90-dockgate-${u}`;
+// sudo skips sudoers.d files whose name has a "." (and ones ending in "~"), so "ali.zeynalli" gets
+// 90-dockgate-ali_zeynalli. Must match parse.dockgateSudoersName.
+const sudoersFile = (u) => `/etc/sudoers.d/${P.dockgateSudoersName(u)}`;
+// sudo's own messages, untranslated ("is not allowed", "may run") - checks and the parser match them.
+const SUDO_LIST = (u) => `{{S}}env LC_ALL=C sudo -l -U ${u}`;
 
 // ---------------------------------------------------------------- read scripts (one round trip each)
 const SSHD_T = "{{S}}sshd -T 2>/dev/null | grep -iE '^(port|permitrootlogin|passwordauthentication|kbdinteractiveauthentication|maxauthtries|clientaliveinterval|clientalivecountmax|x11forwarding|logingracetime|channeltimeout) '";
@@ -48,11 +52,19 @@ const READ_FIREWALL = [
   `echo @@sshdT; ${SSHD_T}`,
 ].join('; ');
 
-const HUMAN_USERS = "getent passwd | awk -F: '$3==0 || ($3>=1000 && $3<60000)'";
+// root, regular accounts (1000-59999) and older/hand-made accounts below 1000 that have a login shell -
+// parse.usersState keeps the latter only with a password or a key (or above UID_MIN).
+const HUMAN_USERS = "getent passwd | awk -F: '$3==0 || ($3>=1000 && $3<60000) || ($3>0 && $3<60000 && $7 !~ /(nologin|false|sync|shutdown|halt)$/)'";
 const READ_USERS = [
   `echo @@passwd; ${HUMAN_USERS}`,
-  'echo @@groups; getent group sudo wheel admin docker',
+  "echo @@logindefs; grep -E '^UID_MIN' /etc/login.defs 2>/dev/null",
+  // Every group: a "%devops ALL=..." sudoers line grants sudo to devops' members.
+  'echo @@groups; getent group',
   "echo @@sudoersd; {{S}}ls /etc/sudoers.d/ 2>/dev/null",
+  // What sudo itself grants each user (covers cloud-init's file, /etc/sudoers lines, aliases), and the
+  // non-comment sudoers lines so the table can say where it comes from. Empty when sudo is not installed.
+  `echo @@sudol; ${HUMAN_USERS} | cut -d: -f1 | while read -r u; do echo "## $u"; ${SUDO_LIST('"$u"')} 2>/dev/null; done`,
+  "echo @@sudosrc; {{S}}grep -HnE '^[[:space:]]*[^#[:space:]]' /etc/sudoers /etc/sudoers.d/* 2>/dev/null",
   "echo @@shadow; {{S}}getent shadow | awk -F: '{print $1\":\"substr($2,1,1)\":\"$8}'",
   'echo @@lastlog; lastlog 2>/dev/null | tail -n +2',
   `echo @@sshd; ${SSHD_T}`,
@@ -89,10 +101,44 @@ const createUserCmd = (u) => [
 ].join('');
 
 const sudoersCmd = (u) =>
-  `${ENSURE_SUDO} && ${writeFile(sudoersFile(u), `# Managed by DockGate\n${u} ALL=(ALL) NOPASSWD:ALL\n`, '0440')} && { {{S}}visudo -cf ${sudoersFile(u)} >/dev/null || { {{S}}rm -f ${sudoersFile(u)}; echo "sudoers validation failed"; exit 1; }; }`;
+  `${ENSURE_SUDO} && ${writeFile(sudoersFile(u), `# Managed by DockGate\n${u} ALL=(ALL) NOPASSWD:ALL\n`, '0440')} && { {{S}}visudo -cf ${sudoersFile(u)} >/dev/null || { {{S}}rm -f ${sudoersFile(u)}; echo "sudoers validation failed"; exit 1; }; }` +
+  ` && { ${SUDO_LIST(u)} 2>/dev/null | grep -q 'may run' || { echo "sudo did not take effect for ${u}"; exit 1; }; }`;
 
-const revokeSudoCmd = (u) =>
-  `{{S}}rm -f ${sudoersFile(u)}; for g in sudo wheel admin; do if id -nG ${u} | grep -qw "$g"; then {{S}}gpasswd -d ${u} "$g" >/dev/null 2>&1 || {{S}}delgroup ${u} "$g" >/dev/null 2>&1; fi; done; true`;
+// Sudoers paths and group names come from the server (parse.usersState sudoSources) - they reach a shell
+// command only when they are plain names.
+const SUDOERS_D_FILE_RE = /^\/etc\/sudoers\.d\/[A-Za-z0-9_-]{1,128}$/; // the names sudo reads
+const GROUP_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$/;
+const leaveGroupCmd = (u, g) =>
+  `if id -nG ${u} | grep -qw ${g}; then {{S}}gpasswd -d ${u} ${g} >/dev/null 2>&1 || {{S}}delgroup ${u} ${g} >/dev/null 2>&1; fi`;
+// Comment out only the lines that grant to this user, keep a backup, and put it back if visudo rejects the result.
+const disableSudoersLinesCmd = (u, f) => {
+  const userRe = u.replace(/\./g, '\\.');
+  return `{{S}}cp -p ${f} ${f}.dockgate-bak && {{S}}sed -i -E 's/^([[:space:]]*${userRe}[[:space:]])/# disabled by DockGate: \\1/' ${f} && {{S}}chmod 0440 ${f} && ` +
+    `{ {{S}}visudo -c >/dev/null 2>&1 && {{S}}rm -f ${f}.dockgate-bak || { {{S}}mv ${f}.dockgate-bak ${f}; echo "sudoers check failed - ${f} restored"; exit 1; }; }`;
+};
+
+/**
+ * Revoke sudo from every source DockGate may change: its own file, the sudo/wheel/admin groups, any group
+ * from a %group line, and this user's lines in other sudoers.d files (cloud-init's). /etc/sudoers itself is
+ * refused (400). Afterwards sudo must say the user is not allowed (when sudo is installed).
+ * sources: parse.usersState sudoSources.
+ */
+function revokeSudoCmd(u, sources = []) {
+  const parts = [`{{S}}rm -f ${sudoersFile(u)}; for g in sudo wheel admin; do ${leaveGroupCmd(u, '"$g"')}; done; true`];
+  for (const s of sources) {
+    if (s.kind === 'sudoers') throw P.httpError(400, `Sudo for ${u} comes from /etc/sudoers - remove it there with visudo.`);
+    if (s.kind === 'group') {
+      if (!GROUP_RE.test(String(s.group))) throw P.httpError(400, 'Invalid group name in the sudoers configuration');
+      parts.push(`${leaveGroupCmd(u, s.group)}; true`);
+    }
+    if (s.kind === 'file') {
+      if (!SUDOERS_D_FILE_RE.test(String(s.path))) throw P.httpError(400, 'Unexpected sudoers file name - change it by hand with visudo');
+      if (s.path !== sudoersFile(u)) parts.push(disableSudoersLinesCmd(u, s.path));
+    }
+  }
+  parts.push(`if command -v sudo >/dev/null 2>&1; then ${SUDO_LIST(u)} 2>/dev/null | grep -q 'is not allowed' || { echo "sudo is still granted to ${u}"; exit 1; }; fi`);
+  return parts.join('; ');
+}
 
 const dockerGroupCmd = (u) =>
   `{ getent group docker >/dev/null 2>&1 || {{S}}groupadd docker 2>/dev/null || {{S}}addgroup docker; } && { {{S}}usermod -aG docker ${u} 2>/dev/null || {{S}}addgroup ${u} docker; }`;
@@ -214,10 +260,10 @@ function createUserPlan({ username, sudo, docker, keys }) {
   return { steps };
 }
 
-function setPermsPlan({ username, sudo, docker }) {
+function setPermsPlan({ username, sudo, docker, sources = [] }) {
   const steps = [];
   if (sudo === true) steps.push({ label: 'Grant passwordless sudo', cmd: sudoersCmd(username) });
-  if (sudo === false) steps.push({ label: 'Revoke sudo', cmd: revokeSudoCmd(username) });
+  if (sudo === false) steps.push({ label: 'Revoke sudo', cmd: revokeSudoCmd(username, sources) });
   if (docker === true) steps.push({ label: 'Add to the docker group', cmd: dockerGroupCmd(username) });
   if (docker === false) steps.push({ label: 'Remove from the docker group', cmd: revokeDockerCmd(username) });
   return { steps };

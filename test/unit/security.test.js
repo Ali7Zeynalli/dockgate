@@ -19,6 +19,12 @@ const pub = validPair('me@laptop').public;
 const blobOf = () => utils.parseKey(validPair().public).getPublicSSH();
 
 // ---------------------------------------------------------------- validation
+test('security: existing user names may have uppercase, dots and a leading digit', () => {
+  for (const ok of ['Ali', 'ali.zeynalli', '1user', 'deploy', 'John_Doe-2']) assert.ok(P.validExistingUsername(ok), ok);
+  for (const bad of ['', '-rf', '.hidden', 'a b', 'a;rm', '$(id)', '../etc', 'a/b', 'x'.repeat(33)]) assert.ok(!P.validExistingUsername(bad), bad);
+  assert.ok(!P.validUsername('Ali'), 'new names stay lowercase-only');
+});
+
 test('security: usernames - only safe Linux names, system names reserved', () => {
   for (const ok of ['deploy', 'alice', '_svc', 'a-b_c1']) assert.ok(P.validUsername(ok), ok);
   for (const bad of ['', 'Root', '1abc', 'a b', 'a;rm', '$(id)', 'x'.repeat(33), '../etc']) assert.ok(!P.validUsername(bad), bad);
@@ -104,6 +110,54 @@ test('security: users view - human accounts, sudo/docker/locked, keys; service a
   assert.equal(by.ubuntu.passwordLogin, false, 'no usable password hash');
   assert.match(by.deploy.lastLogin, /Nov/);
   assert.equal(by.ubuntu.lastLogin, null);
+  // No `sudo -l` output (sudo missing or unreadable): the group / DockGate-file rule, no mode.
+  assert.equal(by.ubuntu.sudoMode, null);
+  assert.deepEqual(by.ubuntu.sudoSources, [{ kind: 'group', group: 'sudo' }]);
+  assert.deepEqual(by.deploy.sudoSources, [{ kind: 'dockgate' }]);
+});
+
+test('security: sudo comes from sudo -l, cloud-init and %group lines count', () => {
+  const out = [
+    '@@passwd', 'root:x:0:0:root:/root:/bin/bash', 'ubuntu:x:1000:1000::/home/ubuntu:/bin/bash', 'dev:x:1001:1001::/home/dev:/bin/bash',
+    'alice:x:1002:1002::/home/alice:/bin/bash', 'deploy:x:1003:1003::/home/deploy:/bin/bash', 'lim:x:1004:1004::/home/lim:/bin/bash',
+    '@@groups', 'sudo:x:27:', 'devops:x:1500:dev', 'docker:x:996:deploy',
+    '@@sudoersd', '90-cloud-init-users', '90-dockgate-deploy', '50-lim',
+    '@@sudol',
+    '## root', 'User root may run the following commands on h:', '    (ALL : ALL) ALL',
+    '## ubuntu', 'Matching Defaults entries for ubuntu on h:', '    env_reset, mail_badpass', '', 'User ubuntu may run the following commands on h:', '    (ALL) NOPASSWD: ALL',
+    '## dev', 'User dev may run the following commands on h:', '    (ALL : ALL) ALL',
+    '## alice', 'User alice is not allowed to run sudo on h.',
+    '## deploy', 'User deploy may run the following commands on h:', '    (ALL) NOPASSWD: ALL',
+    '## lim', 'User lim may run the following commands on h:', '    (root) NOPASSWD: /usr/bin/docker, /usr/bin/systemctl restart *',
+    '@@sudosrc',
+    '/etc/sudoers:9:Defaults\tenv_reset', '/etc/sudoers:20:root\tALL=(ALL:ALL) ALL', '/etc/sudoers:30:%devops ALL=(ALL) ALL',
+    '/etc/sudoers:31:%sudo\tALL=(ALL:ALL) ALL', '/etc/sudoers:40:@includedir /etc/sudoers.d',
+    '/etc/sudoers.d/90-cloud-init-users:2:ubuntu ALL=(ALL) NOPASSWD:ALL', '/etc/sudoers.d/90-dockgate-deploy:2:deploy ALL=(ALL) NOPASSWD:ALL',
+    '/etc/sudoers.d/50-lim:1:lim ALL=(root) NOPASSWD: /usr/bin/docker',
+    '@@sshd', 'passwordauthentication no',
+  ].join('\n');
+  const by = Object.fromEntries(P.usersState(P.sections(out), 20000).users.map(u => [u.name, u]));
+  assert.equal(by.ubuntu.sudo, true, 'not in a sudo group, but sudo -l allows it');
+  assert.equal(by.ubuntu.sudoMode, 'nopasswd');
+  assert.deepEqual(by.ubuntu.sudoSources, [{ kind: 'file', path: '/etc/sudoers.d/90-cloud-init-users' }]);
+  assert.equal(by.dev.sudo, true);
+  assert.equal(by.dev.sudoMode, 'password');
+  assert.deepEqual(by.dev.sudoSources, [{ kind: 'group', group: 'devops' }]);
+  assert.equal(by.alice.sudo, false);
+  assert.equal(by.alice.sudoMode, null);
+  assert.deepEqual(by.alice.sudoSources, []);
+  assert.equal(by.deploy.sudoMode, 'nopasswd');
+  assert.deepEqual(by.deploy.sudoSources, [{ kind: 'dockgate' }]);
+  assert.equal(by.lim.sudo, true);
+  assert.equal(by.lim.sudoMode, 'limited');
+  assert.deepEqual(by.lim.sudoSources, [{ kind: 'file', path: '/etc/sudoers.d/50-lim' }]);
+  assert.deepEqual(by.root.sudoSources, [{ kind: 'sudoers', path: '/etc/sudoers' }]);
+});
+
+test('security: the read script asks sudo -l per user and lists sudoers lines', () => {
+  assert.match(plans.READ_USERS, /echo @@sudol;.*sudo -l -U "\$u"/);
+  assert.match(plans.READ_USERS, /echo @@sudosrc;.*grep -HnE .* \/etc\/sudoers \/etc\/sudoers\.d\/\*/);
+  assert.match(plans.READ_USERS, /echo @@groups; getent group(;|$)/, 'every group, so %group lines can be matched');
 });
 
 test('security: removing a key keeps every other line', () => {
@@ -445,4 +499,74 @@ test('isolation: kept ports live in the block itself; off and rollback take Dock
   assert.match(script, /iptables -S DOCKER-USER \| grep -E/, 'the automatic rollback takes the live rules out too');
   assert.match(plans.ourLiveRules(''), /dockgate-keep/);
   assert.doesNotMatch(plans.ourLiveRules(''), /f2b/, 'fail2ban rules stay');
+});
+
+test('security: revoking sudo comments out only this user\'s line in a sudoers.d file', () => {
+  const plan = plans.setPermsPlan({ username: 'ubuntu', sudo: false, sources: [{ kind: 'file', path: '/etc/sudoers.d/90-cloud-init-users' }] });
+  const cmd = plan.steps.map(s => s.cmd).join('\n');
+  assert.match(cmd, /cp -p \/etc\/sudoers\.d\/90-cloud-init-users \/etc\/sudoers\.d\/90-cloud-init-users\.dockgate-bak/, 'backup first');
+  assert.match(cmd, /sed -i -E 's\/\^\(\[\[:space:\]\]\*ubuntu\[\[:space:\]\]\)\/# disabled by DockGate: \\1\/' \/etc\/sudoers\.d\/90-cloud-init-users/, 'only lines that start with the user');
+  assert.match(cmd, /visudo -c/);
+  assert.match(cmd, /mv \/etc\/sudoers\.d\/90-cloud-init-users\.dockgate-bak \/etc\/sudoers\.d\/90-cloud-init-users/, 'restored when visudo fails');
+  assert.match(cmd, /sudo -l -U ubuntu/, 'checked afterwards');
+  const dotted = plans.setPermsPlan({ username: 'ali.z', sudo: false, sources: [{ kind: 'file', path: '/etc/sudoers.d/50-ali' }] }).steps.map(s => s.cmd).join('\n');
+  assert.match(dotted, /ali\\\.z\[\[:space:\]\]/, 'a dot in the name is matched literally');
+  // A group source removes the user from that group (any group, not only sudo/wheel/admin).
+  const grp = plans.setPermsPlan({ username: 'dev', sudo: false, sources: [{ kind: 'group', group: 'devops' }] }).steps.map(s => s.cmd).join('\n');
+  assert.match(grp, /gpasswd -d dev devops/);
+  // A path read from the server goes into a shell command only when it is a plain sudoers.d file name.
+  assert.throws(() => plans.setPermsPlan({ username: 'u', sudo: false, sources: [{ kind: 'file', path: '/etc/sudoers.d/x;rm -rf /' }] }), e => e.statusCode === 400);
+  assert.throws(() => plans.setPermsPlan({ username: 'u', sudo: false, sources: [{ kind: 'group', group: 'a b' }] }), e => e.statusCode === 400);
+});
+
+test('security: a UID 500 login account with a key is a user, a UID 998 service account is not', () => {
+  const out = [
+    '@@passwd', 'root:x:0:0:root:/root:/bin/bash', 'olduser:x:500:500::/home/olduser:/bin/bash', 'pwonly:x:501:501::/home/pwonly:/bin/sh',
+    'nokey:x:502:502::/home/nokey:/bin/bash', 'systemd-coredump:x:998:998::/:/usr/sbin/nologin', 'ubuntu:x:1000:1000::/home/ubuntu:/bin/bash',
+    '@@logindefs', 'UID_MIN\t\t\t 1000',
+    '@@shadow', 'root:$:', 'olduser:!:', 'pwonly:$:', 'nokey:!:', 'systemd-coredump:!:', 'ubuntu:!:',
+    '@@keys olduser', pub,
+  ].join('\n');
+  const names = P.usersState(P.sections(out), 20000).users.map(u => u.name);
+  assert.deepEqual(names, ['root', 'olduser', 'pwonly', 'ubuntu'], 'below UID_MIN only with a login shell and a password or a key');
+  // UID_MIN lower than 1000 (older systems): a 500 account without key or password counts as a user too.
+  const low = out.replace('UID_MIN\t\t\t 1000', 'UID_MIN 500');
+  assert.deepEqual(P.usersState(P.sections(low), 20000).users.map(u => u.name), ['root', 'olduser', 'pwonly', 'nokey', 'ubuntu']);
+});
+
+test('security: the read script lists login-shell accounts below 1000 and reads UID_MIN', () => {
+  assert.match(plans.READ_USERS, /echo @@logindefs; grep -E '\^UID_MIN' \/etc\/login\.defs/);
+  assert.match(plans.READ_USERS, /\$3>0 && \$3<60000 && \$7 !~ \/\(nologin\|false\|sync\|shutdown\|halt\)\$\//);
+});
+
+// ---------------------------------------------------------------- final review fixes
+test('review: granting sudo to a dotted name writes a file sudo reads, and checks it took effect', () => {
+  const cmd = plans.setPermsPlan({ username: 'ali.z', sudo: true }).steps.map(s => s.cmd).join('\n');
+  assert.match(cmd, /\/etc\/sudoers\.d\/90-dockgate-ali_z /, 'sudo skips sudoers.d names with a dot');
+  assert.doesNotMatch(cmd, /90-dockgate-ali\.z/);
+  assert.match(cmd, /env LC_ALL=C sudo -l -U ali\.z .*grep -q 'may run'/, 'granted for real');
+  // and the read side recognises that file as DockGate's
+  const out = ['@@passwd', 'ali.z:x:1000:1000::/home/ali.z:/bin/bash', '@@groups', '', '@@sudosrc', '/etc/sudoers.d/90-dockgate-ali_z:2:ali.z ALL=(ALL) NOPASSWD:ALL'].join('\n');
+  assert.deepEqual(P.usersState(P.sections(out), 20000).users[0].sudoSources, [{ kind: 'dockgate' }]);
+});
+
+test('review: sudo output is read in the C locale (a translated "not allowed" would break the checks)', () => {
+  assert.match(plans.READ_USERS, /\{\{S\}\}env LC_ALL=C sudo -l -U "\$u"/);
+  const cmd = plans.setPermsPlan({ username: 'u1', sudo: false, sources: [] }).steps[0].cmd;
+  assert.match(cmd, /\{\{S\}\}env LC_ALL=C sudo -l -U u1 2>\/dev\/null \| grep -q 'is not allowed'/);
+});
+
+test('review: sudoers.d files sudo ignores (with a dot or ending in ~) are not sources', () => {
+  const out = ['@@passwd', 'ubuntu:x:1000:1000::/home/ubuntu:/bin/bash', '@@groups', '', '@@sudosrc',
+    '/etc/sudoers.d/90-cloud-init-users:2:ubuntu ALL=(ALL) NOPASSWD:ALL', '/etc/sudoers.d/90-cloud-init-users~:2:ubuntu ALL=(ALL) NOPASSWD:ALL',
+    '/etc/sudoers.d/90-x.dpkg-old:1:ubuntu ALL=(ALL) ALL', '/etc/sudoers.d/90-cloud-init-users.dockgate-bak:2:ubuntu ALL=(ALL) NOPASSWD:ALL'].join('\n');
+  assert.deepEqual(P.usersState(P.sections(out), 20000).users[0].sudoSources, [{ kind: 'file', path: '/etc/sudoers.d/90-cloud-init-users' }]);
+});
+
+test('review: a key with a forced command is marked, and does not make a system account a person', () => {
+  const forced = `command="gitlab-shell key-1",no-port-forwarding ${pub}`;
+  const out = ['@@passwd', 'git:x:998:998::/var/opt/gitlab:/bin/sh', '@@groups', '', '@@shadow', 'git:!:', '@@keys git', forced].join('\n');
+  assert.deepEqual(P.usersState(P.sections(out), 20000).users.map(u => u.name), [], 'below UID_MIN only with a key a person logs in with');
+  assert.equal(P.parseAuthorizedKeys(forced)[0].forced, true);
+  assert.equal(P.parseAuthorizedKeys(pub)[0].forced, false);
 });
