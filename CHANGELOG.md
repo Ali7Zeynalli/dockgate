@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.23] - 2026-12-01
+
+### Added
+- Groundwork for sudo levels: DockGate can write a user's sudo as full without a password, full asking for the password, or start / stop / restart services only (no `systemctl status` / `edit`, whose pager or editor would give a root shell), after removing the user's other sudo sources; and give read access to logs through the `adm` and `systemd-journal` groups instead of sudo.
+
+---
+
 ## [2.93.22] - 2026-12-01
 
 ### Fixed

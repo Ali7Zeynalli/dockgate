@@ -738,3 +738,31 @@ test('review3: busybox-safe password plans - chage checked before anything, remo
   assert.equal(rm.cmd, '{{S}}chpasswd -e');
   assert.equal(rm.stdin, 'bob:*\n');
 });
+
+// ---------------------------------------------------------------- phase 4: sudo levels
+test('sudo level: the rule DockGate writes for each level, checked with sudo -l', () => {
+  const steps = (lvl, src = []) => plans.sudoLevelPlan('bob', lvl, src).steps;
+  const content = (lvl) => Buffer.from(/echo (\S+) \| base64 -d/.exec(steps(lvl).at(-1).cmd)[1], 'base64').toString();
+  assert.match(content('nopasswd'), /^bob ALL=\(ALL\) NOPASSWD:ALL$/m);
+  assert.match(content('password'), /^bob ALL=\(ALL\) ALL$/m);
+  assert.match(content('services'), /^bob ALL=\(root\) NOPASSWD: \/usr\/bin\/systemctl start \*, \/usr\/bin\/systemctl stop \*, \/usr\/bin\/systemctl restart \*, \/bin\/systemctl start \*, \/bin\/systemctl stop \*, \/bin\/systemctl restart \*$/m);
+  assert.match(steps('nopasswd').at(-1).cmd, /visudo -cf \/etc\/sudoers\.d\/90-dockgate-bob/);
+  assert.match(steps('nopasswd').at(-1).cmd, /sudo -l -U bob 2>\/dev\/null \| grep -q 'NOPASSWD: ALL'/);
+  assert.match(steps('password').at(-1).cmd, /grep -q '\(ALL\) ALL'/);
+  assert.match(steps('services').at(-1).cmd, /grep -q 'systemctl restart'/);
+  assert.equal(steps('password').length, 1, 'no other sources, nothing to remove');
+  const two = steps('password', [{ kind: 'group', group: 'sudo' }, { kind: 'file', path: '/etc/sudoers.d/90-cloud-init-users' }, { kind: 'dockgate' }]);
+  assert.equal(two.length, 2);
+  assert.match(two[0].cmd, /gpasswd -d bob sudo/);
+  assert.match(two[0].cmd, /90-cloud-init-users\.dockgate-bak/);
+  assert.doesNotMatch(two[0].cmd, /rm -f \/etc\/sudoers\.d\/90-dockgate-bob|is not allowed/, 'keeps DockGate\'s file, no not-allowed check');
+  assert.throws(() => steps('services', [{ kind: 'sudoers', path: '/etc/sudoers' }]), e => e.statusCode === 400);
+  assert.match(steps('none', [{ kind: 'group', group: 'sudo' }])[0].cmd, /is not allowed/, 'none = revoke');
+  assert.throws(() => steps('everything'), e => e.statusCode === 400);
+});
+
+test('logs access: adm and systemd-journal, only the groups that exist', () => {
+  const on = plans.logsAccessPlan('bob', true).steps[0].cmd, off = plans.logsAccessPlan('bob', false).steps[0].cmd;
+  assert.match(on, /for g in adm systemd-journal; do if getent group "\$g" >\/dev\/null 2>&1; then \{\{S\}\}usermod -aG "\$g" bob 2>\/dev\/null \|\| \{\{S\}\}addgroup bob "\$g"; fi; done/);
+  assert.match(off, /gpasswd -d bob "\$g"/);
+});
