@@ -42,7 +42,7 @@ function startProvision(server, opts = {}) {
   const specials = planned.itemIds.filter(id => catalog.byId[id] && catalog.byId[id].special);
   const itemIds = planned.itemIds.filter(id => !specials.includes(id));
   const jobId = crypto.randomBytes(8).toString('hex');
-  const job = { id: jobId, serverId: server.id, preset: opts.preset, status: 'running', phase: 'starting', distro: null, log: '', items: [], startedAt: Date.now(), finishedAt: null, dbInserted: false, _skipped: skipped, _ip: opts.sourceIp || null, error: null, rebootRequired: false, cancelled: false, _child: null, _specials: specials, _deployUser: opts.deployUser || 'deploy' };
+  const job = { id: jobId, serverId: server.id, preset: opts.preset, status: 'running', phase: 'starting', distro: null, log: '', items: [], startedAt: Date.now(), finishedAt: null, dbInserted: false, _skipped: skipped, _ip: opts.sourceIp || null, error: null, rebootRequired: false, cancelled: false, _child: null, _specials: specials, _deployUser: opts.deployUser || null }; // null = no name typed (see catalog.deployUserAction)
   provisionJobs.set(jobId, job);
   gc();
 
@@ -99,8 +99,9 @@ function handleEvent(job, evt) {
   else if (evt.type === 'cancelled') { job.cancelled = true; }
 }
 
-// Deploy user (and future special items): runs after the shell steps succeeded. Skipped when DockGate
-// already connects as a non-root user with a key - there is nothing to create.
+// Deploy user (and future special items): runs after the shell steps succeeded. A name typed in the Run
+// dialog is created even when DockGate connects as another non-root user (e.g. "ubuntu"); skipped only when
+// DockGate already connects as that user (see catalog.deployUserAction).
 async function runSpecialItems(job) {
   if (!job._specials || !job._specials.includes('deploy-user')) return;
   const label = catalog.byId['deploy-user'].label;
@@ -111,12 +112,13 @@ async function runSpecialItems(job) {
   if (job.error || job.cancelled || job.items.some(i => i.state === 'failed')) { record('skipped', { reason: 'earlier steps did not complete' }); return; }
   const row = stmts.getServer.get(job.serverId);
   if (!row) return;
-  if (row.username !== 'root' && row.key_path) { record('present', { log: `DockGate already connects as ${row.username} with a key` }); jobLog(job, `▶ ${label}\n  ✓ already present - DockGate connects as ${row.username}`); return; }
+  const act = catalog.deployUserAction({ connectionUser: row.username, hasKey: !!row.key_path, requested: job._deployUser });
+  if (!act.run) { record('present', { log: act.reason }); jobLog(job, `▶ ${label}\n  ✓ already present - ${act.reason}`); return; }
   const t0 = Date.now();
   job.phase = 'deploy-user';
   jobLog(job, `▶ ${label}`);
   let secJobId;
-  try { secJobId = require('../security/service').startDeployUser(row, { username: job._deployUser }, { sourceIp: job._ip }); }
+  try { secJobId = require('../security/service').startDeployUser(row, { username: act.username }, { sourceIp: job._ip }); }
   catch (e) { record('failed', { error: e.message }); jobLog(job, '  ✗ ' + e.message); return; }
   const runner = require('../security/runner');
   let sj;
@@ -126,7 +128,7 @@ async function runSpecialItems(job) {
     if (!sj || sj.status !== 'running') break;
   }
   for (const st of (sj ? sj.steps : [])) jobLog(job, `  ${st.state === 'done' ? '✓' : st.state === 'failed' ? '✗' : '-'} ${st.label}`);
-  if (sj && sj.status === 'done') { record('verified', { durationMs: Date.now() - t0 }); jobLog(job, `  ✓ DockGate now connects as ${job._deployUser} (SSH key)`); }
+  if (sj && sj.status === 'done') { record('verified', { durationMs: Date.now() - t0 }); jobLog(job, `  ✓ DockGate now connects as ${act.username} (SSH key)`); }
   else record('failed', { error: (sj && sj.error) || 'deploy user failed', durationMs: Date.now() - t0 });
 }
 

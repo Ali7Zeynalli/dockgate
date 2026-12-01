@@ -188,7 +188,7 @@ const ITEMS = [
     // Not a shell step: the provisioning runner hands it to the guarded deploy-user job (server/security),
     // which creates "deploy", tests a NEW key login and only then switches DockGate's connection.
     special: 'deploy-user',
-    description: 'Creates a non-root user "deploy" with passwordless sudo and Docker access, generates an SSH key for it, proves the key login works, then switches DockGate to that user. Password login is NOT turned off here - that is a separate, confirmed step in Access & SSH. (Use Overview > Create deploy user to pick another name or add your own key.)',
+    description: 'Creates a non-root user (the name you type when you run it, default "deploy") with passwordless sudo and Docker access, generates an SSH key for it, proves the key login works, then switches DockGate to that user - also when DockGate now connects as another user such as "ubuntu". Password login is NOT turned off here - that is a separate, confirmed step in Access & SSH. (Use Overview > Create deploy user to add your own public key too.)',
     dependsOn: ['base-utils'],
     distro: {
       debian: { detect: "sudo sh -c 'ls /etc/sudoers.d/90-dockgate-*' >/dev/null 2>&1", install: 'true', verify: 'true' },
@@ -281,6 +281,23 @@ function guardedResolve({ hasKey, preset, only, confirm }) {
     throw e;
   }
   return { itemIds: ids, skipped };
+}
+
+const DEFAULT_DEPLOY_USER = 'deploy';
+
+/**
+ * Whether the Setup "Deploy user" item must create a user. Pure - no DB/SSH.
+ * connectionUser/hasKey: how DockGate connects now. requested: the name typed in the Run dialog, or
+ * null when none was asked (a preset re-run). A typed name is created unless DockGate already connects
+ * as exactly that user with a key - so a cloud server reached as "ubuntu" still gets its own deploy user.
+ * Without a typed name a non-root key login is kept, so a re-run never adds an admin nobody asked for.
+ * Returns { run: true, username } or { run: false, reason }.
+ */
+function deployUserAction({ connectionUser, hasKey, requested }) {
+  const username = requested || DEFAULT_DEPLOY_USER;
+  if (hasKey && connectionUser === username) return { run: false, reason: `DockGate already connects as ${username} with a key` };
+  if (!requested && hasKey && connectionUser !== 'root') return { run: false, reason: `DockGate already connects as ${connectionUser} with a key` };
+  return { run: true, username };
 }
 
 // ============================================================================
@@ -581,7 +598,7 @@ function serviceOpListPlan(itemId, osId) {
 
 module.exports = {
   CHANGES,
-  ITEMS, PRESETS, byId, distroFamily, resolveItems, buildPlanForDistro, guardedResolve,
+  ITEMS, PRESETS, byId, distroFamily, resolveItems, buildPlanForDistro, guardedResolve, deployUserAction,
   // PHASE 5 service control
   SERVICE, SERVICE_ACTIONS, serviceVerbs, manageableItems, serviceFor, serviceAction, isConfigPathAllowed, guardedServiceAction,
   // PHASE 5b rich ops

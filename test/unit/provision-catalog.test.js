@@ -140,3 +140,16 @@ test('every Setup component says what it changes (summary, installs, writes, set
     for (const k of ['installs', 'writes', 'sets']) assert.ok(Array.isArray(ch[k]), `${it.id}.${k} is not a list`);
   }
 });
+
+test('catalog: deploy user - a name typed in the dialog is created even when DockGate connects as another non-root user', () => {
+  // Cloud server: DockGate connects as "ubuntu" with a key; the admin asked for "deploy" -> create it.
+  assert.deepEqual(cat.deployUserAction({ connectionUser: 'ubuntu', hasKey: true, requested: 'deploy' }), { run: true, username: 'deploy' });
+  // Already connected as the requested user with a key -> nothing to create.
+  assert.equal(cat.deployUserAction({ connectionUser: 'deploy', hasKey: true, requested: 'deploy' }).run, false);
+  // Root or a password login -> create (default name when none was typed).
+  assert.deepEqual(cat.deployUserAction({ connectionUser: 'root', hasKey: true, requested: null }), { run: true, username: 'deploy' });
+  assert.deepEqual(cat.deployUserAction({ connectionUser: 'ubuntu', hasKey: false, requested: null }), { run: true, username: 'deploy' });
+  // No name typed (preset re-run) while DockGate already connects as a non-root user with a key -> keep it,
+  // so a re-run never adds a second admin account nobody asked for.
+  assert.equal(cat.deployUserAction({ connectionUser: 'deployer', hasKey: true, requested: null }).run, false);
+});

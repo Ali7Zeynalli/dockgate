@@ -137,7 +137,8 @@ function renderProvisionForm(serverId, catalog, scan, container, { matrix = [], 
       onSave: async (ov) => {
         const confirm = !!ov.querySelector('#pv-confirm')?.checked;
         if (risky.length && !confirm) throw new Error('Tick the confirmation for the risky components first');
-        const deployUser = (ov.querySelector('#pv-deploy-name')?.value || 'deploy').trim();
+        // Sent only when the dialog asked for it - then that user is created even if DockGate connects as another one.
+        const deployUser = needsUser ? ((ov.querySelector('#pv-deploy-name')?.value || '').trim() || 'deploy') : undefined;
         const r = await API.post(`/servers/${serverId}/provision`, { preset: presetName, only, confirm, deployUser });
         setTimeout(() => streamProvisionJob(serverId, r.jobId, container), 0);
       },
