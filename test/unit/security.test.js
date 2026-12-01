@@ -570,3 +570,85 @@ test('review: a key with a forced command is marked, and does not make a system 
   assert.equal(P.parseAuthorizedKeys(forced)[0].forced, true);
   assert.equal(P.parseAuthorizedKeys(pub)[0].forced, false);
 });
+
+// ---------------------------------------------------------------- phase 2: SSH login per user
+test('security: drop-in per-user rules - DenyUsers then Match blocks, round trip', () => {
+  const conf = P.buildAccessConf({ passwordAuth: false, rootLogin: 'no', userRules: { dave: 'password', carol: 'blocked', bob: 'keys' } });
+  const tail = conf.slice(conf.indexOf('DenyUsers'));
+  assert.equal(tail, [
+    'DenyUsers carol',
+    'Match User bob', '    PasswordAuthentication no', '    KbdInteractiveAuthentication no',
+    'Match User dave', '    PasswordAuthentication yes', '    KbdInteractiveAuthentication yes', '',
+  ].join('\n'));
+  const head = conf.slice(0, conf.indexOf('Match User'));
+  assert.match(head, /^PasswordAuthentication no$/m);
+  assert.doesNotMatch(conf.slice(conf.indexOf('Match User')), /^\S(?!atch User)/m, 'nothing global after the first Match');
+  const back = P.parseAccessConf(conf);
+  assert.deepEqual(back.userRules, { bob: 'keys', carol: 'blocked', dave: 'password' });
+  assert.equal(back.passwordAuth, false, "dave's Match block is not read as the global setting");
+  assert.equal(back.rootLogin, 'no');
+  assert.deepEqual(P.parseAccessConf('PasswordAuthentication no\n').userRules, {}, 'a file from before per-user rules');
+  assert.throws(() => P.buildAccessConf({ userRules: { bob: 'maybe' } }), e => e.statusCode === 400);
+  assert.throws(() => P.buildAccessConf({ userRules: { 'a b': 'keys' } }), e => e.statusCode === 400);
+  assert.equal(P.buildAccessConf({ passwordAuth: true }).includes('Match'), false, 'no rules, no Match');
+});
+
+test('security: access plan verifies each user\'s effective sshd settings before applying', () => {
+  const plan = plans.accessPlan({ id: 'x1', content: 'PasswordAuthentication no\n', test: { username: 'deploy' },
+    verify: [{ user: 'bob', password: false, denied: false }, { user: 'carol', password: null, denied: true }] });
+  const labels = plan.steps.map(s => s.label);
+  const i = labels.findIndex(l => /Check the effective SSH rules/.test(l));
+  assert.ok(i > labels.findIndex(l => /sshd -t/.test(l)) && i < labels.findIndex(l => /Arm automatic rollback/.test(l)), 'after sshd -t, before the rollback is armed');
+  const cmd = plan.steps[i].cmd;
+  assert.match(cmd, /sshd -T -C user=bob,host=dockgate,addr=127\.0\.0\.1/);
+  assert.match(cmd, /grep -qx 'passwordauthentication no'/);
+  assert.match(cmd, /sshd -T -C user=carol,host=dockgate,addr=127\.0\.0\.1/);
+  assert.match(cmd, /denyusers.*carol/);
+  assert.match(cmd, /SSH rule check failed for/);
+  assert.match(cmd, /10-dockgate-access\.conf\.dockgate-prev/, 'restores the previous file on a mismatch');
+  assert.throws(() => plans.accessPlan({ id: 'x2', content: '', test: { username: 'd' }, verify: [{ user: 'a b', password: true, denied: false }] }), e => e.statusCode === 400);
+  assert.equal(plans.accessPlan({ id: 'x3', content: '', test: { username: 'd' } }).steps.some(s => /effective SSH rules/.test(s.label)), false, 'no verify, no step');
+});
+
+test('security: users carry their SSH login from the DockGate rules and the server default', () => {
+  const sec = (extra) => P.sections([
+    '@@passwd', 'root:x:0:0:root:/root:/bin/bash', 'bob:x:1000:1000::/home/bob:/bin/bash', 'carol:x:1001:1001::/home/carol:/bin/bash',
+    'dave:x:1002:1002::/home/dave:/bin/bash', 'erin:x:1003:1003::/home/erin:/bin/bash',
+    '@@groups', '', '@@shadow', 'root:$:', ...extra].join('\n'));
+  const rules = ['@@dropin', 'PasswordAuthentication no', 'DenyUsers carol', 'Match User bob', '    PasswordAuthentication no', 'Match User dave', '    PasswordAuthentication yes'];
+  const st = P.usersState(sec([...rules, '@@sshver', 'OpenSSH_9.2p1 Debian', '@@sshd', 'passwordauthentication no', 'permitrootlogin prohibit-password']), 20000);
+  const by = Object.fromEntries(st.users.map(u => [u.name, u]));
+  assert.equal(st.perUserSsh, true);
+  assert.deepEqual([by.bob.sshRule, by.bob.sshLogin], ['keys', 'keys']);
+  assert.deepEqual([by.carol.sshRule, by.carol.sshLogin], ['blocked', 'blocked']);
+  assert.deepEqual([by.dave.sshRule, by.dave.sshLogin], ['password', 'password']);
+  assert.deepEqual([by.erin.sshRule, by.erin.sshLogin], [null, 'keys'], 'server default: password login off');
+  assert.deepEqual([by.root.sshRule, by.root.sshLogin], [null, 'keys'], 'root follows PermitRootLogin prohibit-password');
+  const old = P.usersState(sec(['@@sshver', 'OpenSSH_8.1p1', '@@sshd', 'passwordauthentication yes', 'permitrootlogin no']), 20000);
+  assert.equal(old.perUserSsh, false);
+  const ob = Object.fromEntries(old.users.map(u => [u.name, u]));
+  assert.equal(ob.erin.sshLogin, 'password');
+  assert.equal(ob.root.sshLogin, 'blocked');
+});
+
+test('security: the users read script reads DockGate\'s sshd file and the OpenSSH version', () => {
+  assert.match(plans.READ_USERS, /echo @@dropin; \{\{S\}\}cat \/etc\/ssh\/sshd_config\.d\/10-dockgate-access\.conf/);
+  assert.match(plans.READ_USERS, /echo @@sshver; ssh -V 2>&1 \| head -1/);
+});
+
+// ---------------------------------------------------------------- phase 2 final review fixes
+test('review2: hand-written deny patterns and other Match blocks are kept, never thrown on', () => {
+  const hand = ['PasswordAuthentication no', 'DenyUsers carol *@203.0.113.0/24', 'Match User bob', '    PasswordAuthentication no',
+    'Match Group admins', '    X11Forwarding no', 'Match User a,b', '    PasswordAuthentication yes'].join('\n') + '\n';
+  const s = P.parseAccessConf(hand);
+  assert.deepEqual(s.userRules, { carol: 'blocked', bob: 'keys' }, 'only single valid user names are DockGate rules');
+  const out = P.buildAccessConf(s);
+  assert.match(out, /^DenyUsers carol \*@203\.0\.113\.0\/24$/m, 'the pattern stays on the one DenyUsers line');
+  assert.match(out, /^Match Group admins\n {4}X11Forwarding no$/m);
+  assert.match(out, /^Match User a,b\n {4}PasswordAuthentication yes$/m);
+  assert.ok(out.indexOf('Match User bob') < out.indexOf('Match Group admins'), 'DockGate blocks first, kept blocks after');
+  const out2 = P.buildAccessConf({ ...s, userRules: {} });
+  assert.doesNotMatch(out2, /Match User bob|carol/);
+  assert.match(out2, /^DenyUsers \*@203\.0\.113\.0\/24$/m, 'a kept pattern survives without DockGate rules');
+  assert.match(out2, /^Match Group admins$/m);
+});

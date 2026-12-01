@@ -118,8 +118,11 @@ async function runSpecialItems(job) {
   job.phase = 'deploy-user';
   jobLog(job, `▶ ${label}`);
   let secJobId;
-  try { secJobId = require('../security/service').startDeployUser(row, { username: act.username }, { sourceIp: job._ip }); }
-  catch (e) { record('failed', { error: e.message }); jobLog(job, '  ✗ ' + e.message); return; }
+  try {
+    const svc = require('../security/service');
+    await svc.assertNoLeftoverSshRule(row, act.username); // a rule left by a deleted account would break the key-login proof
+    secJobId = svc.startDeployUser(row, { username: act.username }, { sourceIp: job._ip });
+  } catch (e) { record('failed', { error: e.message }); jobLog(job, '  ✗ ' + e.message); return; }
   const runner = require('../security/runner');
   let sj;
   for (;;) {
@@ -128,7 +131,11 @@ async function runSpecialItems(job) {
     if (!sj || sj.status !== 'running') break;
   }
   for (const st of (sj ? sj.steps : [])) jobLog(job, `  ${st.state === 'done' ? '✓' : st.state === 'failed' ? '✗' : '-'} ${st.label}`);
-  if (sj && sj.status === 'done') { record('verified', { durationMs: Date.now() - t0 }); jobLog(job, `  ✓ DockGate now connects as ${act.username} (SSH key)`); }
+  if (sj && sj.status === 'done') {
+    record('verified', { durationMs: Date.now() - t0 }); jobLog(job, `  ✓ DockGate now connects as ${act.username} (SSH key)`);
+    const prev = sj.result && sj.result.previousUser;
+    if (prev) jobLog(job, `  → Lock the previous admin ${prev} in Server Console > Users & keys once you can log in as ${act.username} yourself`);
+  }
   else record('failed', { error: (sj && sj.error) || 'deploy user failed', durationMs: Date.now() - t0 });
 }
 

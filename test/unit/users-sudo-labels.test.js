@@ -8,7 +8,7 @@ function load() {
   const ctx = { console, escapeHtml: (s) => String(s) };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../public/js/server-security.js'), 'utf8') +
-    '\n;this.sudoRoleText = sudoRoleText; this.sudoSourceText = sudoSourceText;', ctx);
+    '\n;this.sudoRoleText = sudoRoleText; this.sudoSourceText = sudoSourceText; this.sshLoginText = sshLoginText;', ctx);
   return ctx;
 }
 
@@ -29,4 +29,12 @@ test('users: each sudo source has a short name', () => {
   assert.equal(sudoSourceText({ kind: 'file', path: '/etc/sudoers.d/50-lim' }), '50-lim');
   assert.equal(sudoSourceText({ kind: 'sudoers', path: '/etc/sudoers' }), '/etc/sudoers');
   assert.equal(sudoSourceText({ kind: 'dockgate' }), 'DockGate');
+});
+
+test('users: SSH login text says what applies and marks a user rule', () => {
+  const { sshLoginText } = load();
+  assert.equal(sshLoginText({ sshLogin: 'blocked', sshRule: 'blocked' }), 'Blocked (rule)');
+  assert.equal(sshLoginText({ sshLogin: 'keys', sshRule: null }), 'Keys only');
+  assert.equal(sshLoginText({ sshLogin: 'password', sshRule: 'password' }), 'Keys and password (rule)');
+  assert.equal(sshLoginText({ sshLogin: 'password', sshRule: null }), 'Keys and password');
 });

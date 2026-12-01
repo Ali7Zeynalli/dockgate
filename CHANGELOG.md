@@ -2,6 +2,58 @@
 
 ---
 
+## [2.93.14] - 2026-12-01
+
+### Fixed
+- **A `DenyUsers` pattern or a `Match` block written by hand in DockGate's sshd file** (for example `DenyUsers *@203.0.113.0/24`, `Match Group admins`) made every Access & SSH save fail with "Invalid username in SSH rules", and a per-user save dropped it. They are now kept as written.
+- **Setup > SSH hardening appended its settings after the per-user `Match` blocks**, so they applied to that user only or made `sshd -t` fail. They now go before the first `Match` line.
+- **A new account could inherit the SSH rule of a deleted one with the same name** (a blocked rule even broke the deploy user's key-login proof). Creating such a user or deploy user is refused until the rule is cleared; Users & keys lists rules left from deleted accounts with **Clear**.
+- **An admin blocked from SSH still counted as one who can administer the server**, so the last admin who could log in could be locked, deleted or lose sudo. Blocked admins no longer count.
+
+---
+
+## [2.93.13] - 2026-12-01
+
+### Added
+- **After a deploy user is created, DockGate offers to lock the previous admin** (for example `ubuntu` on a cloud server) - only once DockGate's new key login was proven, never for root (that is the root login setting) and as Lock, which Unlock undoes. The Setup log says the same when the deploy user is created there.
+
+---
+
+## [2.93.12] - 2026-12-01
+
+### Added
+- **Users & keys: SSH login per user.** The table's new *SSH login* column shows *Keys only*, *Keys and password* or *Blocked* for each user, marked *(rule)* when it is set for that user (and *no password set* when a password would be allowed but the user has none). **Edit** has an *SSH login* choice - Server default, Keys only, Keys and password, Blocked - applied as a guarded SSH change with a new login and the 120 s rollback (needs OpenSSH 8.2+). Root's row has **Edit** for root's SSH login (the same setting as Access & SSH > Root login).
+
+---
+
+## [2.93.11] - 2026-12-01
+
+### Added
+- **API: each user carries its SSH login** - `GET /api/servers/:id/users` gives `sshRule` (the DockGate rule, or null) and `sshLogin` (what applies: `blocked`, `keys` or `password`; root follows the root login setting), and `perUserSsh` says whether the server's OpenSSH (8.2+) allows per-user rules.
+
+---
+
+## [2.93.10] - 2026-12-01
+
+### Added
+- **API: SSH login per user** - `POST /api/servers/:id/users/:name/ssh` with `{ mode, confirm: true }`, mode `null` (server default), `keys` (keys only), `password` (keys and password) or `blocked`. It runs like other SSH changes: checked with `sshd -t` and `sshd -T` for that user and DockGate's own, applied with the 120 s rollback and a new login. Refused: blocking DockGate's own user, blocking the last admin who can log in, keys only for a user without a login key, and OpenSSH older than 8.2. Rules for users no longer on the server are dropped at the next save; global SSH changes keep the rules.
+
+---
+
+## [2.93.9] - 2026-12-01
+
+### Added
+- **SSH changes check each affected user before they apply.** After `sshd -t`, DockGate asks sshd for the effective settings of the changed user and of its own user (`sshd -T -C user=...`): the password setting and whether the user is denied must be what was asked, or the previous file is put back and nothing is applied.
+
+---
+
+## [2.93.8] - 2026-12-01
+
+### Added
+- **Groundwork for SSH login per user:** DockGate's sshd file can hold per-user rules - a `DenyUsers` line for blocked users and a `Match User` block for each "keys only" or "keys and password" user, always at the end of the file. Nothing uses them yet.
+
+---
+
 ## [2.93.7] - 2026-12-01
 
 ### Fixed
