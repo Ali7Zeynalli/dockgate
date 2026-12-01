@@ -230,3 +230,18 @@ test('fail2ban: the files on the server are returned; preview builds what Save w
   const bad = await request(app).post('/api/servers/srv/fail2ban/preview').send({ settings: { ...s, sshd: { ...s.sshd, maxretry: 0 } } });
   assert.strictEqual(bad.status, 400);
 });
+
+// ---- users
+const USERS_FIXTURE = () => ({
+  passwd: ['root:x:0:0:root:/root:/bin/bash', 'deploy:x:1000:1000::/home/deploy:/bin/bash', 'Ali:x:1001:1001::/home/Ali:/bin/bash'].join('\n'),
+  groups: 'sudo:x:27:deploy\ndocker:x:998:deploy',
+  shadow: 'root:$:\ndeploy:!:\nAli:$:',
+  sshd: 'passwordauthentication yes\npermitrootlogin prohibit-password',
+});
+
+test('users: an existing user with an uppercase name can be locked', async () => {
+  fixture = USERS_FIXTURE();
+  const r = await request(app).put('/api/servers/srv/users/Ali').send({ locked: true });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.match(cmds(ran.at(-1)), /usermod -L Ali/);
+});

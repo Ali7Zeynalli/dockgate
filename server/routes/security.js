@@ -268,7 +268,7 @@ router.post('/:id/users', send(async (req) => {
 router.put('/:id/users/:name', send(async (req) => {
   const row = loadServer(req);
   const name = req.params.name;
-  if (!P.validUsername(name)) throw P.httpError(400, 'Invalid username');
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
   const st = await usersOf(row);
   const u = findUser(st, name);
   if (u.uid === 0) throw P.httpError(400, 'root cannot be changed here - use Access & SSH for root login');
@@ -295,7 +295,7 @@ router.put('/:id/users/:name', send(async (req) => {
 router.delete('/:id/users/:name', send(async (req) => {
   const row = loadServer(req);
   const name = req.params.name;
-  if (!P.validUsername(name)) throw P.httpError(400, 'Invalid username');
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
   const st = await usersOf(row);
   const u = findUser(st, name);
   if (u.uid === 0) throw P.httpError(400, 'root cannot be deleted');
@@ -311,7 +311,7 @@ router.delete('/:id/users/:name', send(async (req) => {
 router.post('/:id/users/:name/keys', send(async (req) => {
   const row = loadServer(req);
   const name = req.params.name;
-  if (!P.validUsername(name)) throw P.httpError(400, 'Invalid username');
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
   const st = await usersOf(row);
   findUser(st, name);
   const { mode = 'paste', publicKey } = req.body || {};
@@ -330,7 +330,7 @@ router.delete('/:id/users/:name/keys', send(async (req) => {
   const row = loadServer(req);
   const name = req.params.name;
   const fingerprint = String(req.query.fingerprint || '');
-  if (!P.validUsername(name)) throw P.httpError(400, 'Invalid username');
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
   const st = await usersOf(row);
   const u = findUser(st, name);
   const k = u.keys.find(x => x.fingerprint === fingerprint);

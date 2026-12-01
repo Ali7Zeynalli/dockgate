@@ -19,6 +19,12 @@ const pub = validPair('me@laptop').public;
 const blobOf = () => utils.parseKey(validPair().public).getPublicSSH();
 
 // ---------------------------------------------------------------- validation
+test('security: existing user names may have uppercase, dots and a leading digit', () => {
+  for (const ok of ['Ali', 'ali.zeynalli', '1user', 'deploy', 'John_Doe-2']) assert.ok(P.validExistingUsername(ok), ok);
+  for (const bad of ['', '-rf', '.hidden', 'a b', 'a;rm', '$(id)', '../etc', 'a/b', 'x'.repeat(33)]) assert.ok(!P.validExistingUsername(bad), bad);
+  assert.ok(!P.validUsername('Ali'), 'new names stay lowercase-only');
+});
+
 test('security: usernames - only safe Linux names, system names reserved', () => {
   for (const ok of ['deploy', 'alice', '_svc', 'a-b_c1']) assert.ok(P.validUsername(ok), ok);
   for (const bad of ['', 'Root', '1abc', 'a b', 'a;rm', '$(id)', 'x'.repeat(33), '../etc']) assert.ok(!P.validUsername(bad), bad);

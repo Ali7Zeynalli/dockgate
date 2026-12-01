@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.2] - 2026-12-01
+
+### Fixed
+- **Users & keys: Edit, Lock, Delete and SSH keys failed for existing users whose name has an uppercase letter, a dot or a leading digit** (`Ali`, `ali.zeynalli`) with "Invalid username". Existing accounts are now checked with a wider, still shell-safe rule; new user names keep the strict lowercase rule.
+
+---
+
 ## [2.93.1] - 2026-12-01
 
 ### Fixed

@@ -13,6 +13,13 @@ function httpError(status, message, extra) { return Object.assign(new Error(mess
 /** A Linux username that is safe to put in a shell command unquoted. */
 function validUsername(name) { return typeof name === 'string' && USERNAME_RE.test(name); }
 
+// Existing accounts come from the system, which allows more than DockGate's rule for new names ("Ali",
+// "ali.zeynalli", "1user"). Still shell-safe unquoted: no leading "-" (option) or "." , no "/", spaces or
+// shell characters. Routes also require the name to be in the server's user list.
+const EXISTING_USERNAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$/;
+/** A name of an account that already exists, safe to put in a shell command unquoted. */
+function validExistingUsername(name) { return typeof name === 'string' && EXISTING_USERNAME_RE.test(name); }
+
 /** Validate a NEW username (not root / system / group names). Throws 400. */
 function assertNewUsername(name) {
   if (!validUsername(name)) throw httpError(400, 'Username: lowercase letters, digits, _ and - (max 32), starting with a letter or _');
@@ -451,7 +458,7 @@ function parseChronyConf(text) {
 }
 
 module.exports = {
-  httpError, validUsername, assertNewUsername, parsePublicKey, assertPublicKey, keyFingerprint,
+  httpError, validUsername, validExistingUsername, assertNewUsername, parsePublicKey, assertPublicKey, keyFingerprint,
   validPort, assertPort, assertProto, assertSource,
   sections, parseSshdT, parseAccessConf, buildAccessConf, accessState, ROOT_LOGIN_VALUES,
   parseAuthorizedKeys, removeAuthorizedKey, usersState,
