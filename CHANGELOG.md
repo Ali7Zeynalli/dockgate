@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.25] - 2026-12-01
+
+### Added
+- **API: sudo level and log access** - `PUT /api/servers/:id/users/:name/sudo` with `{ level }` (`none`, `nopasswd`, `password` or `services`) and `PUT .../logs` with `{ on }`. The user DockGate connects as keeps full sudo without a password, the last admin keeps full sudo, `password` needs a password set, and sudo from `/etc/sudoers` is not changed. Setting the same level again changes nothing.
+
+---
+
 ## [2.93.24] - 2026-12-01
 
 ### Added

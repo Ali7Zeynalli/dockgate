@@ -428,6 +428,41 @@ router.post('/:id/users/:name/rename', send(async (req) => {
   return { success: true };
 }));
 
+// Sudo level: none | nopasswd | password | services, written to DockGate's sudoers file (the user's other
+// changeable sources are removed first). DockGate's own user keeps nopasswd; the last admin keeps full sudo.
+router.put('/:id/users/:name/sudo', send(async (req) => {
+  const row = loadServer(req);
+  const name = req.params.name;
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
+  const level = (req.body || {}).level;
+  if (!['none', 'nopasswd', 'password', 'services'].includes(level)) throw P.httpError(400, 'Sudo level must be none, nopasswd, password or services');
+  const st = await usersOf(row);
+  const u = findUser(st, name);
+  if (u.uid === 0) throw P.httpError(400, 'root always has full sudo');
+  if (u.isConnection && level !== 'nopasswd') throw P.httpError(400, 'DockGate connects as this user - it needs full sudo without a password.');
+  if (level === u.sudoLevel) return { success: true, unchanged: true };
+  if ((level === 'none' || level === 'services') && isLastAdmin(st, u)) throw P.httpError(400, 'This is the last admin - at least one must keep full sudo.');
+  if (level === 'password' && !u.hasPassword) throw P.httpError(400, `${name} has no password - sudo would ask for one. Set a password first.`);
+  await runOrThrow(row, plans.sudoLevelPlan(name, level, u.sudoSources || []), `Sudo for ${name}`); // /etc/sudoers source → 400
+  audit(req, row, 'user-sudo-level', { name, level });
+  return { success: true };
+}));
+
+// Read logs without sudo: groups adm + systemd-journal.
+router.put('/:id/users/:name/logs', send(async (req) => {
+  const row = loadServer(req);
+  const name = req.params.name;
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
+  const on = (req.body || {}).on;
+  if (typeof on !== 'boolean') throw P.httpError(400, 'on must be true or false');
+  const u = findUser(await usersOf(row), name);
+  if (u.uid === 0) throw P.httpError(400, 'root can always read logs');
+  if (on === u.logs) return { success: true, unchanged: true };
+  await runOrThrow(row, plans.logsAccessPlan(name, on), `Logs for ${name}`);
+  audit(req, row, 'user-logs', { name, on });
+  return { success: true };
+}));
+
 // Remove only the password: key login stays. Refused when it would leave the user (or DockGate) no way in.
 router.delete('/:id/users/:name/password', send(async (req) => {
   const row = loadServer(req);

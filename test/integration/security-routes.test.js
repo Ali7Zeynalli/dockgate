@@ -613,3 +613,41 @@ test('review3: a rename that fails after usermod -l still moves DockGate keys an
     assert.deepEqual(stmts.getGeneratedKeys.all('srv').filter(k => k.fingerprint === 'SHA256:partial').map(k => k.username), ['alicia']);
   } finally { runner.runAndWait = orig; }
 });
+
+// ---- phase 4: sudo levels
+test('sudo level: services for bob; guards; same level is a no-op', async () => {
+  fixture = PW_FIXTURE();
+  let r = await status('put', 'bob/sudo', { level: 'services' });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.match(Buffer.from(/echo (\S+) \| base64 -d/.exec(cmds(ran.at(-1)))[1], 'base64').toString(), /^bob ALL=\(root\) NOPASSWD: \/usr\/bin\/systemctl start \*/m);
+  const before = ran.length;
+  r = await status('put', 'bob/sudo', { level: 'none' });
+  assert.deepEqual([r.status, r.body.unchanged], [200, true], 'bob has no sudo already');
+  for (const [name, body, re, fx] of [
+    ['deploy', { level: 'password' }, /DockGate connects as this user - it needs full sudo without a password/],
+    ['bob', { level: 'everything' }, /Sudo level must be/],
+    ['root', { level: 'none' }, /root/],
+    ['alice', { level: 'services' }, /last admin/, PW_FIXTURE({ groups: 'sudo:x:27:alice' })],
+    ['git', { level: 'password' }, /git has no password/],
+    ['bob', { level: 'nopasswd' }, /\/etc\/sudoers/, PW_FIXTURE({ sudol: '## bob\nUser bob may run the following commands on h:\n    (ALL) ALL', sudosrc: '/etc/sudoers:25:bob ALL=(ALL) ALL' })],
+  ]) {
+    fixture = fx || PW_FIXTURE();
+    r = await status('put', `${name}/sudo`, body);
+    assert.strictEqual(r.status, 400, `${name} ${JSON.stringify(body)} -> ${r.status} ${JSON.stringify(r.body)}`);
+    assert.match(r.body.error, re);
+  }
+  assert.strictEqual(ran.length, before);
+});
+
+test('logs: let bob read logs, then stop; same state is a no-op', async () => {
+  fixture = PW_FIXTURE();
+  let r = await status('put', 'bob/logs', { on: true });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.match(cmds(ran.at(-1)), /for g in adm systemd-journal/);
+  fixture = PW_FIXTURE({ groups: 'sudo:x:27:deploy,alice\nadm:x:4:bob' });
+  r = await status('put', 'bob/logs', { on: true });
+  assert.strictEqual(r.body.unchanged, true);
+  r = await status('put', 'bob/logs', { on: false });
+  assert.match(cmds(ran.at(-1)), /gpasswd -d bob "\$g"/);
+  assert.strictEqual((await status('put', 'bob/logs', { on: 'yes' })).status, 400);
+});
