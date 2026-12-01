@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.3] - 2026-12-01
+
+### Fixed
+- **Users & keys showed "ubuntu" on a cloud server as Standard although it has full sudo.** Its sudo comes from `/etc/sudoers.d/90-cloud-init-users`, and DockGate only looked at the sudo / wheel / admin groups and its own file. DockGate now asks sudo itself (`sudo -l -U`) for every user, so sudo from any sudoers file, a `%group` line or `/etc/sudoers` counts. Each user also carries where it comes from (group, DockGate, a sudoers.d file or /etc/sudoers) and whether it is full sudo without a password, full sudo with a password or limited to some commands. Without sudo on the server the group rule is used as before.
+
+---
+
 ## [2.93.2] - 2026-12-01
 
 ### Fixed

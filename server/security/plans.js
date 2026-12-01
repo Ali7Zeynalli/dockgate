@@ -51,8 +51,13 @@ const READ_FIREWALL = [
 const HUMAN_USERS = "getent passwd | awk -F: '$3==0 || ($3>=1000 && $3<60000)'";
 const READ_USERS = [
   `echo @@passwd; ${HUMAN_USERS}`,
-  'echo @@groups; getent group sudo wheel admin docker',
+  // Every group: a "%devops ALL=..." sudoers line grants sudo to devops' members.
+  'echo @@groups; getent group',
   "echo @@sudoersd; {{S}}ls /etc/sudoers.d/ 2>/dev/null",
+  // What sudo itself grants each user (covers cloud-init's file, /etc/sudoers lines, aliases), and the
+  // non-comment sudoers lines so the table can say where it comes from. Empty when sudo is not installed.
+  `echo @@sudol; ${HUMAN_USERS} | cut -d: -f1 | while read -r u; do echo "## $u"; {{S}}sudo -l -U "$u" 2>/dev/null; done`,
+  "echo @@sudosrc; {{S}}grep -HnE '^[[:space:]]*[^#[:space:]]' /etc/sudoers /etc/sudoers.d/* 2>/dev/null",
   "echo @@shadow; {{S}}getent shadow | awk -F: '{print $1\":\"substr($2,1,1)\":\"$8}'",
   'echo @@lastlog; lastlog 2>/dev/null | tail -n +2',
   `echo @@sshd; ${SSHD_T}`,

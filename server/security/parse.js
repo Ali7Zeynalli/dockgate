@@ -204,6 +204,53 @@ function removeAuthorizedKey(text, fingerprint) {
 }
 
 /**
+ * `sudo -l -U <user>` output per user, each block headed "## <user>" (READ_USERS @@sudol).
+ * Returns Map name -> { allowed, mode }: mode 'nopasswd' (all commands, no password), 'password' (all
+ * commands, password asked) or 'limited' (only some commands); null when not allowed. Empty Map when
+ * sudo printed nothing (not installed / not readable) - callers then fall back to the group rule.
+ */
+function parseSudoList(text) {
+  const res = new Map();
+  let name = null, rules = null, sawVerdict = false;
+  const finish = () => {
+    if (!name || !sawVerdict) return;
+    if (!rules || !rules.length) { res.set(name, { allowed: false, mode: null }); return; }
+    const full = rules.filter(r => r.commands.includes('ALL'));
+    const mode = full.length ? (full.some(r => r.nopasswd) ? 'nopasswd' : 'password') : 'limited';
+    res.set(name, { allowed: true, mode });
+  };
+  for (const line of String(text || '').split('\n')) {
+    const head = /^## (\S+)\s*$/.exec(line);
+    if (head) { finish(); name = head[1]; rules = null; sawVerdict = false; continue; }
+    if (/is not allowed to run sudo/.test(line)) { sawVerdict = true; rules = []; continue; }
+    if (/may run the following commands/.test(line)) { sawVerdict = true; rules = []; continue; }
+    // "    (ALL : ALL) ALL", "    (ALL) NOPASSWD: ALL", "    (root) NOPASSWD: /usr/bin/docker, /bin/ls"
+    const m = rules && /^\s+\(([^)]*)\)\s*(.*)$/.exec(line);
+    if (!m) continue;
+    const tags = /^((?:[A-Z_]+:\s*)*)(.*)$/.exec(m[2]);
+    rules.push({ nopasswd: /\bNOPASSWD:/.test(tags[1]), commands: tags[2].split(',').map(s => s.trim()) });
+  }
+  finish();
+  return res;
+}
+
+/**
+ * Non-comment sudoers lines "path:lineNo:content" (READ_USERS @@sudosrc) -> the user / %group each line
+ * grants to. Defaults, @include / #include and alias definitions are skipped.
+ */
+function parseSudoSources(text) {
+  const out = [];
+  for (const line of String(text || '').split('\n')) {
+    const m = /^([^:]+):(\d+):\s*(\S+)/.exec(line);
+    if (!m) continue;
+    const who = m[3];
+    if (/^(Defaults|@include|#include|User_Alias|Runas_Alias|Host_Alias|Cmnd_Alias)/.test(who)) continue;
+    out.push({ path: m[1], line: Number(m[2]), who: who.replace(/^%/, ''), isGroup: who.startsWith('%') });
+  }
+  return out;
+}
+
+/**
  * Users view from the read script sections. `today` = days since epoch (for account expiry).
  * Human accounts (uid 0 and 1000-59999) only.
  */
@@ -228,6 +275,27 @@ function usersState(sec, today = Math.floor(Date.now() / 86400000)) {
     if (m && !/Never logged in/i.test(m[2])) lastlog[m[1]] = m[2].replace(/\s+/g, ' ').trim();
   }
   const inGroup = (g, u) => !!(groups[g] && groups[g].has(u));
+  const sudoList = parseSudoList(sec.sudol);
+  const sudoLines = parseSudoSources(sec.sudosrc);
+  const dockgateFile = (n) => `/etc/sudoers.d/90-dockgate-${n}`;
+  // Where a user's sudo comes from, in sudoers order, one entry per group / file.
+  const sourcesOf = (name) => {
+    const res = [], seen = new Set();
+    const add = (key, src) => { if (!seen.has(key)) { seen.add(key); res.push(src); } };
+    for (const l of sudoLines) {
+      if (l.isGroup) { if (inGroup(l.who, name)) add('g:' + l.who, { kind: 'group', group: l.who }); continue; }
+      if (l.who !== name) continue;
+      if (l.path === dockgateFile(name)) add('dockgate', { kind: 'dockgate' });
+      else if (l.path === '/etc/sudoers') add('sudoers', { kind: 'sudoers', path: '/etc/sudoers' });
+      else add('f:' + l.path, { kind: 'file', path: l.path });
+    }
+    return res;
+  };
+  // Without sudo -l / sudoers lines: the admin groups and DockGate's own file, as before.
+  const fallbackSources = (name) => [
+    ...['sudo', 'wheel', 'admin'].filter(g => inGroup(g, name)).map(g => ({ kind: 'group', group: g })),
+    ...(sudoersFiles.has('90-dockgate-' + name) ? [{ kind: 'dockgate' }] : []),
+  ];
   const users = [];
   for (const line of String(sec.passwd || '').split('\n')) {
     const p = line.split(':');
@@ -242,9 +310,13 @@ function usersState(sec, today = Math.floor(Date.now() / 86400000)) {
     const keys = parseAuthorizedKeys(sec['keys ' + name]).map(({ raw, ...k }) => k);
     // Service accounts (nologin/false shell, no keys) are not people - keep them out of the list.
     if (uid !== 0 && /(nologin|\/false)$/.test(shell || '') && !keys.length) continue;
+    const listed = sudoList.get(name);
+    const sudoSources = sudoLines.length ? sourcesOf(name) : fallbackSources(name);
     users.push({
       name, uid, home, shell,
-      sudo: uid === 0 || inGroup('sudo', name) || inGroup('wheel', name) || inGroup('admin', name) || sudoersFiles.has('90-dockgate-' + name),
+      sudo: uid === 0 || (listed ? listed.allowed : sudoSources.length > 0),
+      sudoMode: listed ? listed.mode : null,
+      sudoSources,
       docker: uid === 0 || inGroup('docker', name),
       keys, hasPassword, locked,
       passwordLogin: hasPassword && !locked && passwordAuth && (uid !== 0 || rootLogin === 'yes'),
@@ -458,7 +530,7 @@ function parseChronyConf(text) {
 }
 
 module.exports = {
-  httpError, validUsername, validExistingUsername, assertNewUsername, parsePublicKey, assertPublicKey, keyFingerprint,
+  httpError, validUsername, validExistingUsername, assertNewUsername, parseSudoList, parseSudoSources, parsePublicKey, assertPublicKey, keyFingerprint,
   validPort, assertPort, assertProto, assertSource,
   sections, parseSshdT, parseAccessConf, buildAccessConf, accessState, ROOT_LOGIN_VALUES,
   parseAuthorizedKeys, removeAuthorizedKey, usersState,

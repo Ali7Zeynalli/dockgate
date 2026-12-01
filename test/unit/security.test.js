@@ -110,6 +110,54 @@ test('security: users view - human accounts, sudo/docker/locked, keys; service a
   assert.equal(by.ubuntu.passwordLogin, false, 'no usable password hash');
   assert.match(by.deploy.lastLogin, /Nov/);
   assert.equal(by.ubuntu.lastLogin, null);
+  // No `sudo -l` output (sudo missing or unreadable): the group / DockGate-file rule, no mode.
+  assert.equal(by.ubuntu.sudoMode, null);
+  assert.deepEqual(by.ubuntu.sudoSources, [{ kind: 'group', group: 'sudo' }]);
+  assert.deepEqual(by.deploy.sudoSources, [{ kind: 'dockgate' }]);
+});
+
+test('security: sudo comes from sudo -l, cloud-init and %group lines count', () => {
+  const out = [
+    '@@passwd', 'root:x:0:0:root:/root:/bin/bash', 'ubuntu:x:1000:1000::/home/ubuntu:/bin/bash', 'dev:x:1001:1001::/home/dev:/bin/bash',
+    'alice:x:1002:1002::/home/alice:/bin/bash', 'deploy:x:1003:1003::/home/deploy:/bin/bash', 'lim:x:1004:1004::/home/lim:/bin/bash',
+    '@@groups', 'sudo:x:27:', 'devops:x:1500:dev', 'docker:x:996:deploy',
+    '@@sudoersd', '90-cloud-init-users', '90-dockgate-deploy', '50-lim',
+    '@@sudol',
+    '## root', 'User root may run the following commands on h:', '    (ALL : ALL) ALL',
+    '## ubuntu', 'Matching Defaults entries for ubuntu on h:', '    env_reset, mail_badpass', '', 'User ubuntu may run the following commands on h:', '    (ALL) NOPASSWD: ALL',
+    '## dev', 'User dev may run the following commands on h:', '    (ALL : ALL) ALL',
+    '## alice', 'User alice is not allowed to run sudo on h.',
+    '## deploy', 'User deploy may run the following commands on h:', '    (ALL) NOPASSWD: ALL',
+    '## lim', 'User lim may run the following commands on h:', '    (root) NOPASSWD: /usr/bin/docker, /usr/bin/systemctl restart *',
+    '@@sudosrc',
+    '/etc/sudoers:9:Defaults\tenv_reset', '/etc/sudoers:20:root\tALL=(ALL:ALL) ALL', '/etc/sudoers:30:%devops ALL=(ALL) ALL',
+    '/etc/sudoers:31:%sudo\tALL=(ALL:ALL) ALL', '/etc/sudoers:40:@includedir /etc/sudoers.d',
+    '/etc/sudoers.d/90-cloud-init-users:2:ubuntu ALL=(ALL) NOPASSWD:ALL', '/etc/sudoers.d/90-dockgate-deploy:2:deploy ALL=(ALL) NOPASSWD:ALL',
+    '/etc/sudoers.d/50-lim:1:lim ALL=(root) NOPASSWD: /usr/bin/docker',
+    '@@sshd', 'passwordauthentication no',
+  ].join('\n');
+  const by = Object.fromEntries(P.usersState(P.sections(out), 20000).users.map(u => [u.name, u]));
+  assert.equal(by.ubuntu.sudo, true, 'not in a sudo group, but sudo -l allows it');
+  assert.equal(by.ubuntu.sudoMode, 'nopasswd');
+  assert.deepEqual(by.ubuntu.sudoSources, [{ kind: 'file', path: '/etc/sudoers.d/90-cloud-init-users' }]);
+  assert.equal(by.dev.sudo, true);
+  assert.equal(by.dev.sudoMode, 'password');
+  assert.deepEqual(by.dev.sudoSources, [{ kind: 'group', group: 'devops' }]);
+  assert.equal(by.alice.sudo, false);
+  assert.equal(by.alice.sudoMode, null);
+  assert.deepEqual(by.alice.sudoSources, []);
+  assert.equal(by.deploy.sudoMode, 'nopasswd');
+  assert.deepEqual(by.deploy.sudoSources, [{ kind: 'dockgate' }]);
+  assert.equal(by.lim.sudo, true);
+  assert.equal(by.lim.sudoMode, 'limited');
+  assert.deepEqual(by.lim.sudoSources, [{ kind: 'file', path: '/etc/sudoers.d/50-lim' }]);
+  assert.deepEqual(by.root.sudoSources, [{ kind: 'sudoers', path: '/etc/sudoers' }]);
+});
+
+test('security: the read script asks sudo -l per user and lists sudoers lines', () => {
+  assert.match(plans.READ_USERS, /echo @@sudol;.*sudo -l -U "\$u"/);
+  assert.match(plans.READ_USERS, /echo @@sudosrc;.*grep -HnE .* \/etc\/sudoers \/etc\/sudoers\.d\/\*/);
+  assert.match(plans.READ_USERS, /echo @@groups; getent group(;|$)/, 'every group, so %group lines can be matched');
 });
 
 test('security: removing a key keeps every other line', () => {
