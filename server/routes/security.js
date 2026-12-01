@@ -223,7 +223,10 @@ function connectionKeyFingerprint(row) {
 }
 
 async function usersOf(row) {
-  const sec = await readState(row, plans.READ_USERS);
+  return usersFromSections(row, await readState(row, plans.READ_USERS));
+}
+/** usersState of already-read sections, marked with DockGate's own user and keys. */
+function usersFromSections(row, sec) {
   const st = P.usersState(sec);
   const gen = stmts.getGeneratedKeys.all(row.id);
   const connFp = connectionKeyFingerprint(row);
@@ -310,6 +313,54 @@ router.delete('/:id/users/:name', send(async (req) => {
   for (const g of stmts.getGeneratedKeys.all(row.id).filter(x => x.username === name)) { removeKeyFile(g.key_path); stmts.deleteGeneratedKey.run(g.id); }
   audit(req, row, 'user-delete', { name, removeHome });
   return { success: true };
+}));
+
+// SSH login per user: null = server default, 'keys' = keys only, 'password' = keys and password, 'blocked'.
+// Written into DockGate's sshd drop-in (DenyUsers / Match User), checked with sshd -T for this user and
+// DockGate's own, then applied with the 120 s rollback and a new login as DockGate's user.
+const SSH_MODES = [null, 'keys', 'password', 'blocked'];
+const PER_USER_SSH_MIN = [8, 2]; // Match blocks in a drop-in checked on OpenSSH 8.2 and 9.2
+const sshAtLeast = (v, [maj, min]) => { const m = /^(\d+)\.(\d+)/.exec(String(v || '')); return !!m && (Number(m[1]) > maj || (Number(m[1]) === maj && Number(m[2]) >= min)); };
+
+router.post('/:id/users/:name/ssh', send(async (req) => {
+  const row = loadServer(req);
+  const name = req.params.name;
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
+  const mode = (req.body || {}).mode === undefined ? null : req.body.mode;
+  if (!SSH_MODES.includes(mode)) throw P.httpError(400, 'SSH login must be default, keys, password or blocked');
+  requireConfirm(req.body);
+  const sec = await readState(row, `${plans.READ_ACCESS}; ${plans.READ_USERS}`);
+  const state = P.accessState(sec);
+  if (!state.readable) throw P.httpError(502, 'Could not read the sshd configuration (sshd -T) - DockGate needs root or passwordless sudo on this server');
+  if (!state.includesDropins) throw P.httpError(400, "/etc/ssh/sshd_config does not include sshd_config.d/*.conf - add 'Include /etc/ssh/sshd_config.d/*.conf' at the top, then retry");
+  if (!sshAtLeast(state.sshVersion, PER_USER_SSH_MIN)) throw P.httpError(400, `Per-user SSH rules need OpenSSH 8.2 or newer - this server runs ${state.sshVersion || 'an unknown version'}.`);
+  const st = usersFromSections(row, sec);
+  const u = findUser(st, name);
+  if (u.uid === 0) throw P.httpError(400, 'Use the root login setting for root');
+  if (u.isConnection && mode === 'blocked') throw P.httpError(400, 'DockGate connects as this user - it cannot be blocked.');
+  if (u.isConnection && mode === 'keys' && !row.key_path) throw P.httpError(400, 'DockGate logs in as this user with a password - create a deploy user (SSH key) first.');
+  if (mode === 'keys' && !u.keys.some(k => !k.forced)) throw P.httpError(400, `${name} has no SSH key to log in with - add one first.`);
+  const current = state.dropin.userRules || {};
+  if (mode === 'blocked') {
+    const canLogIn = activeSudoers(st).filter(x => current[x.name] !== 'blocked');
+    if (canLogIn.length <= 1 && canLogIn.includes(u)) throw P.httpError(400, 'This is the last admin who can log in over SSH - blocking it would leave nobody who can administer the server.');
+  }
+  // Rules only for users still on the server (a rule for a missing user is harmless, so it is dropped here).
+  const listed = new Set(st.users.map(x => x.name));
+  const userRules = Object.fromEntries(Object.entries(current).filter(([n]) => listed.has(n) && n !== name));
+  if (mode) userRules[name] = mode;
+  const content = P.buildAccessConf({ ...state.dropin, userRules });
+  const verify = [{ user: name, password: mode === 'keys' ? false : mode === 'password' ? true : null, denied: mode === 'blocked' }];
+  if (row.username !== name && P.validExistingUsername(row.username)) verify.push({ user: row.username, password: null, denied: false });
+  const plan = plans.accessPlan({ id: newId(), content, test: { port: row.port || 22, username: row.username }, verify });
+  const label = { keys: 'keys only', password: 'keys and password', blocked: 'blocked' }[mode] || 'the server default';
+  const jobId = runner.startPlan(cfgOf(row), plan, {
+    title: `SSH login for ${name}`,
+    successText: `SSH login for ${name}: ${label}.`,
+    onSuccess: () => audit(req, row, 'user-ssh', { name, mode }),
+    onFailure: () => audit(req, row, 'user-ssh-failed', { name, mode }),
+  });
+  return { jobId };
 }));
 
 router.post('/:id/users/:name/keys', send(async (req) => {

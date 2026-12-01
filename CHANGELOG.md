@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.10] - 2026-12-01
+
+### Added
+- **API: SSH login per user** - `POST /api/servers/:id/users/:name/ssh` with `{ mode, confirm: true }`, mode `null` (server default), `keys` (keys only), `password` (keys and password) or `blocked`. It runs like other SSH changes: checked with `sshd -t` and `sshd -T` for that user and DockGate's own, applied with the 120 s rollback and a new login. Refused: blocking DockGate's own user, blocking the last admin who can log in, keys only for a user without a login key, and OpenSSH older than 8.2. Rules for users no longer on the server are dropped at the next save; global SSH changes keep the rules.
+
+---
+
 ## [2.93.9] - 2026-12-01
 
 ### Added
