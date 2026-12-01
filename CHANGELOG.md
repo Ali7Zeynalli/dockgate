@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.21] - 2026-12-01
+
+### Added
+- **Users & keys: Account... for each user** - set or reset the password (typed twice, optionally "change at the next login"), remove only the password when the user has an SSH key, password max age, access until a date, login shell and rename, each saved on its own. Root gets the password part only. The User column shows "access until ..." and when the password expires or must be changed.
+
+---
+
 ## [2.93.20] - 2026-12-01
 
 ### Added
