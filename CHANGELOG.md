@@ -2,10 +2,14 @@
 
 ---
 
+## [2.93.1] - 2026-12-01
+
 ### Fixed
 - **Setup > Deploy user did nothing when DockGate connected as a non-root user** such as `ubuntu` on a cloud server. It said "already present - DockGate connects as ubuntu" and ignored the name typed in the Run dialog. Now the typed name is created and DockGate switches to it; the step is skipped only when DockGate already connects as that same user. A preset re-run that does not ask for a name still keeps a non-root key login as it is, so it never adds an admin account nobody asked for.
 
 ---
+
+## [2.93.0] - 2026-11-27
 
 ### Added
 - **Networks list**: search (name, subnet, gateway, a container on it), filter by driver, **Unused only**, sort by name, most used or driver, and **Remove unused (N)...**. The list redraws only when something changed, so an open menu or a half typed search is no longer lost every 15 seconds.
@@ -32,6 +36,8 @@
 
 ---
 
+## [2.92.0] - 2026-11-27
+
 ### Added
 - **A page for each network** (Resources > Networks > a network's name). What made it (a compose project, Docker, or by hand), its settings, and every container on it with address, aliases, ports on the server and compose project. Stopped containers are listed too.
   - **Compared with the compose files**: each compose project's file (`docker compose config`) against the live network. It finds containers that should be on the network and are not, containers connected by hand, missing aliases, a different fixed address, services no longer in the file, and network settings changed in the file.
@@ -46,6 +52,8 @@
 - `POST /api/compose/:project/up` takes `?recreate=<service>` and `?orphans=1`.
 
 ---
+
+## [2.91.0] - 2026-11-27
 
 ### Added
 - **Live firewall** (Server Console > Security > Live firewall). The rules as the kernel holds them, not only what UFW lists.
