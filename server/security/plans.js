@@ -335,6 +335,22 @@ function accountPlan(u, { maxDays, expires } = {}) {
   return { steps };
 }
 
+/**
+ * Rename a user (names checked by the route). Refused on the server while the user is logged in or runs
+ * processes. moveHome: the home is /home/<old> -> /home/<new>. The own primary group follows when it has the
+ * old name. dockgateSudoers: DockGate's sudoers file moves to the new name (checked with visudo and sudo -l).
+ */
+function renamePlan(old, neu, { moveHome = false, dockgateSudoers = false } = {}) {
+  const steps = [
+    { label: `Check that ${old} is not logged in`, cmd: `if {{S}}pgrep -u ${old} >/dev/null 2>&1 || ps -eo user= 2>/dev/null | grep -Fqx ${old}; then echo "${old} is logged in or runs processes - log it out first"; exit 1; fi; command -v usermod >/dev/null 2>&1 || { echo "usermod is not installed"; exit 1; }` },
+    { label: `Rename ${old} to ${neu}`, cmd: `{{S}}usermod -l ${neu} ${old}` },
+  ];
+  if (moveHome) steps.push({ label: `Move the home to /home/${neu}`, cmd: `{{S}}usermod -d /home/${neu} -m ${neu}` });
+  steps.push({ label: 'Rename the own group', cmd: `if getent group ${old} >/dev/null 2>&1 && [ "$(id -gn ${neu})" = ${old} ]; then {{S}}groupmod -n ${neu} ${old}; fi` });
+  if (dockgateSudoers) steps.push({ label: 'Move DockGate\'s sudo rule to the new name', cmd: `{{S}}rm -f ${sudoersFile(old)} && ${sudoersCmd(neu)}` });
+  return { steps };
+}
+
 /** Login shell (one of parse.usersState shells - checked by the route). chsh where usermod is missing. */
 const shellPlan = (u, shell) => ({ steps: [{ label: `Shell of ${u}: ${shell}`, cmd: `{{S}}usermod -s ${shell} ${u} 2>/dev/null || {{S}}chsh -s ${shell} ${u}` }] });
 
@@ -499,7 +515,7 @@ const REBOOT = `{{S}}sh -c ${shq('nohup sh -c "sleep 2; systemctl reboot 2>/dev/
 module.exports = {
   readFilesScript, fail2banWritePlan,
   DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_DROPIN, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
-  accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan, accountPlan, shellPlan,
+  accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan, accountPlan, shellPlan, renamePlan,
   isolationPlan, exposeCmd, deleteRulesCmd, addRuleCmd, REBOOT, b64, shq,
 };
 

@@ -698,3 +698,15 @@ test('shell: the choices come from /etc/shells plus nologin; the plan sets one',
   assert.match(plans.READ_USERS, /echo @@shells; cat \/etc\/shells 2>\/dev\/null; command -v nologin/);
   assert.match(plans.shellPlan('bob', '/usr/sbin/nologin').steps[0].cmd, /usermod -s \/usr\/sbin\/nologin bob 2>\/dev\/null \|\| \{\{S\}\}chsh -s \/usr\/sbin\/nologin bob/);
 });
+
+test('rename: plan checks the user is not logged in, renames, moves a /home home, renames the own group, moves DockGate sudo', () => {
+  const c = (o) => plans.renamePlan('bob', 'bobby', o).steps.map(s => s.cmd).join('\n');
+  const all = c({ moveHome: true, dockgateSudoers: true });
+  assert.match(all, /pgrep -u bob >\/dev\/null 2>&1 \|\| ps -eo user= 2>\/dev\/null \| grep -Fqx bob/);
+  assert.match(all, /usermod -l bobby bob/);
+  assert.match(all, /usermod -d \/home\/bobby -m bobby/);
+  assert.match(all, /if getent group bob >\/dev\/null 2>&1 && \[ "\$\(id -gn bobby\)" = bob \]; then \{\{S\}\}groupmod -n bobby bob; fi/);
+  assert.match(all, /rm -f \/etc\/sudoers\.d\/90-dockgate-bob[\s\S]*90-dockgate-bobby/);
+  const plain = c({ moveHome: false, dockgateSudoers: false });
+  assert.doesNotMatch(plain, /usermod -d|90-dockgate/);
+});

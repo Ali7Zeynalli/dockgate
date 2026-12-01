@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.20] - 2026-12-01
+
+### Added
+- **API: rename a user** - `POST /api/servers/:id/users/:name/rename` with `{ newName }`. The home moves when it is `/home/<name>`, the own group follows, DockGate's sudo rule and the SSH keys DockGate made move to the new name. Refused while the user is logged in or runs processes, for root and the user DockGate connects as, for a taken name or one with a leftover SSH rule, and when the user has an SSH rule or sudo from a file that names it (turn those off first).
+
+---
+
 ## [2.93.19] - 2026-12-01
 
 ### Added

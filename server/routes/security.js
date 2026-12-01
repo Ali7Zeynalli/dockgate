@@ -376,6 +376,30 @@ router.put('/:id/users/:name/shell', send(async (req) => {
   return { success: true };
 }));
 
+// Rename a user. Refused for root and DockGate's own user, for a taken / invalid new name or one with a
+// leftover SSH rule, and when the user has an SSH rule or sudo from a file that names the old user.
+router.post('/:id/users/:name/rename', send(async (req) => {
+  const row = loadServer(req);
+  const name = req.params.name;
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
+  const newName = String((req.body || {}).newName || '');
+  P.assertNewUsername(newName);
+  const st = await usersOf(row);
+  const u = findUser(st, name);
+  if (u.uid === 0) throw P.httpError(400, 'root cannot be renamed');
+  if (u.isConnection) throw P.httpError(400, 'DockGate connects as this user - it cannot be renamed.');
+  if (st.users.some(x => x.name === newName)) throw P.httpError(400, `A user ${newName} already exists`);
+  if ((st.orphanSshRules || []).includes(newName)) throw P.httpError(400, `An SSH rule for ${newName} remains from a deleted account - clear it in Users & keys first.`);
+  if (u.sshRule) throw P.httpError(400, `${name} has an SSH rule - set SSH login to Server default first, then rename.`);
+  const fixed = (u.sudoSources || []).find(s => s.kind === 'file' || s.kind === 'sudoers');
+  if (fixed) throw P.httpError(400, `Sudo for ${name} comes from ${fixed.path} - it would not follow the new name. Turn sudo off first.`);
+  const plan = plans.renamePlan(name, newName, { moveHome: u.home === `/home/${name}`, dockgateSudoers: (u.sudoSources || []).some(s => s.kind === 'dockgate') });
+  await runOrThrow(row, plan, `Rename ${name}`);
+  stmts.renameGeneratedKeys.run(newName, row.id, name);
+  audit(req, row, 'user-rename', { from: name, to: newName });
+  return { success: true };
+}));
+
 // Remove only the password: key login stays. Refused when it would leave the user (or DockGate) no way in.
 router.delete('/:id/users/:name/password', send(async (req) => {
   const row = loadServer(req);

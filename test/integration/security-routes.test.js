@@ -513,3 +513,30 @@ test('users list: carries the login shells the server offers', async () => {
   const r = await request(app).get('/api/servers/srv/users');
   assert.deepEqual(r.body.shells, ['/bin/sh', '/bin/bash', '/usr/sbin/nologin']);
 });
+
+test('rename: bob becomes bobby, DockGate keys follow; guards', async () => {
+  fixture = SSH_FIXTURE();
+  stmts.insertGeneratedKey.run('srv', 'bob', 'SHA256:renametest', 'srv--bob--1.pem');
+  const ok = await request(app).post('/api/servers/srv/users/bob/rename').send({ newName: 'bobby' });
+  assert.strictEqual(ok.status, 200, JSON.stringify(ok.body));
+  assert.match(cmds(ran.at(-1)), /usermod -l bobby bob[\s\S]*usermod -d \/home\/bobby -m bobby/);
+  const keys = stmts.getGeneratedKeys.all('srv').filter(k => k.fingerprint === 'SHA256:renametest');
+  assert.deepEqual(keys.map(k => k.username), ['bobby']);
+  const before = ran.length;
+  const cases = [
+    ['root', 'rooty', /root/], ['deploy', 'deployer', /DockGate connects as this user/], ['bob', 'alice', /already exists/],
+    ['bob', 'Bad Name', /Username/],
+  ];
+  for (const [name, newName, re] of cases) {
+    const r = await request(app).post(`/api/servers/srv/users/${name}/rename`).send({ newName });
+    assert.strictEqual(r.status, 400, `${name}->${newName}: ${r.status}`);
+    assert.match(r.body.error, re);
+  }
+  fixture = SSH_FIXTURE({ dropin: 'PasswordAuthentication yes\nMatch User bob\n    PasswordAuthentication no\n' });
+  let r = await request(app).post('/api/servers/srv/users/bob/rename').send({ newName: 'bobby' });
+  assert.match(r.body.error, /has an SSH rule/);
+  fixture = { ...SSH_FIXTURE(), sudol: '## bob\nUser bob may run the following commands on h:\n    (ALL) NOPASSWD: ALL', sudosrc: '/etc/sudoers.d/90-cloud-init-users:1:bob ALL=(ALL) NOPASSWD:ALL' };
+  r = await request(app).post('/api/servers/srv/users/bob/rename').send({ newName: 'bobby' });
+  assert.match(r.body.error, /would not follow the new name/);
+  assert.strictEqual(ran.length, before);
+});
