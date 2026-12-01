@@ -390,3 +390,11 @@ test('access: a global change keeps the user rules', async () => {
   assert.match(conf, /^DenyUsers alice$/m);
   assert.match(conf, /^Match User bob$/m);
 });
+
+test('users list: says whether per-user SSH rules are possible and each user\'s SSH login', async () => {
+  fixture = SSH_FIXTURE({ dropin: 'PasswordAuthentication yes\nMatch User bob\n    PasswordAuthentication no\n' });
+  const r = await request(app).get('/api/servers/srv/users');
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.strictEqual(r.body.perUserSsh, true);
+  assert.strictEqual(r.body.users.find(u => u.name === 'bob').sshLogin, 'keys');
+});

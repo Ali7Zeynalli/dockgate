@@ -253,7 +253,7 @@ async function runOrThrow(row, plan, title) {
 router.get('/:id/users', send(async (req) => {
   const row = loadServer(req);
   const st = await usersOf(row);
-  return { connectionUser: row.username, passwordAuth: st.passwordAuth, rootLogin: st.rootLogin, users: st.users };
+  return { connectionUser: row.username, passwordAuth: st.passwordAuth, rootLogin: st.rootLogin, perUserSsh: st.perUserSsh, users: st.users };
 }));
 
 router.post('/:id/users', send(async (req) => {

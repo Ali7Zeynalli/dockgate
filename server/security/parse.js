@@ -339,6 +339,11 @@ function usersState(sec, today = Math.floor(Date.now() / 86400000)) {
     ...['sudo', 'wheel', 'admin'].filter(g => inGroup(g, name)).map(g => ({ kind: 'group', group: g })),
     ...(sudoersFiles.has(dockgateSudoersName(name)) ? [{ kind: 'dockgate' }] : []),
   ];
+  // SSH login per user: DockGate's rules (drop-in), else the server default; root follows PermitRootLogin.
+  const sshRules = parseAccessConf(sec.dropin).userRules;
+  const sshVer = /OpenSSH_(\d+)\.(\d+)/.exec(String(sec.sshver || ''));
+  const perUserSsh = !!sshVer && (Number(sshVer[1]) > 8 || (Number(sshVer[1]) === 8 && Number(sshVer[2]) >= 2));
+  const ROOT_SSH = { no: 'blocked', 'prohibit-password': 'keys', 'forced-commands-only': 'keys', yes: 'password' };
   const users = [];
   for (const line of String(sec.passwd || '').split('\n')) {
     const p = line.split(':');
@@ -368,9 +373,11 @@ function usersState(sec, today = Math.floor(Date.now() / 86400000)) {
       passwordLogin: hasPassword && !locked && passwordAuth && (uid !== 0 || rootLogin === 'yes'),
       lastLogin: lastlog[name] || null,
       dockgateSudoers: sudoersFiles.has(dockgateSudoersName(name)),
+      sshRule: uid === 0 ? null : (sshRules[name] || null),
+      sshLogin: uid === 0 ? (ROOT_SSH[rootLogin] || 'keys') : (sshRules[name] || (passwordAuth ? 'password' : 'keys')),
     });
   }
-  return { users, passwordAuth, rootLogin };
+  return { users, passwordAuth, rootLogin, perUserSsh };
 }
 
 // ---------------------------------------------------------------- firewall

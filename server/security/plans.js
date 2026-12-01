@@ -58,6 +58,9 @@ const HUMAN_USERS = "getent passwd | awk -F: '$3==0 || ($3>=1000 && $3<60000) ||
 const READ_USERS = [
   `echo @@passwd; ${HUMAN_USERS}`,
   "echo @@logindefs; grep -E '^UID_MIN' /etc/login.defs 2>/dev/null",
+  // per-user SSH rules live in DockGate's drop-in; they need OpenSSH 8.2+
+  `echo @@dropin; {{S}}cat ${DROPIN} 2>/dev/null`,
+  'echo @@sshver; ssh -V 2>&1 | head -1',
   // Every group: a "%devops ALL=..." sudoers line grants sudo to devops' members.
   'echo @@groups; getent group',
   "echo @@sudoersd; {{S}}ls /etc/sudoers.d/ 2>/dev/null",

@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.11] - 2026-12-01
+
+### Added
+- **API: each user carries its SSH login** - `GET /api/servers/:id/users` gives `sshRule` (the DockGate rule, or null) and `sshLogin` (what applies: `blocked`, `keys` or `password`; root follows the root login setting), and `perUserSsh` says whether the server's OpenSSH (8.2+) allows per-user rules.
+
+---
+
 ## [2.93.10] - 2026-12-01
 
 ### Added

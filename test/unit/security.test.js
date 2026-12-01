@@ -609,3 +609,29 @@ test('security: access plan verifies each user\'s effective sshd settings before
   assert.throws(() => plans.accessPlan({ id: 'x2', content: '', test: { username: 'd' }, verify: [{ user: 'a b', password: true, denied: false }] }), e => e.statusCode === 400);
   assert.equal(plans.accessPlan({ id: 'x3', content: '', test: { username: 'd' } }).steps.some(s => /effective SSH rules/.test(s.label)), false, 'no verify, no step');
 });
+
+test('security: users carry their SSH login from the DockGate rules and the server default', () => {
+  const sec = (extra) => P.sections([
+    '@@passwd', 'root:x:0:0:root:/root:/bin/bash', 'bob:x:1000:1000::/home/bob:/bin/bash', 'carol:x:1001:1001::/home/carol:/bin/bash',
+    'dave:x:1002:1002::/home/dave:/bin/bash', 'erin:x:1003:1003::/home/erin:/bin/bash',
+    '@@groups', '', '@@shadow', 'root:$:', ...extra].join('\n'));
+  const rules = ['@@dropin', 'PasswordAuthentication no', 'DenyUsers carol', 'Match User bob', '    PasswordAuthentication no', 'Match User dave', '    PasswordAuthentication yes'];
+  const st = P.usersState(sec([...rules, '@@sshver', 'OpenSSH_9.2p1 Debian', '@@sshd', 'passwordauthentication no', 'permitrootlogin prohibit-password']), 20000);
+  const by = Object.fromEntries(st.users.map(u => [u.name, u]));
+  assert.equal(st.perUserSsh, true);
+  assert.deepEqual([by.bob.sshRule, by.bob.sshLogin], ['keys', 'keys']);
+  assert.deepEqual([by.carol.sshRule, by.carol.sshLogin], ['blocked', 'blocked']);
+  assert.deepEqual([by.dave.sshRule, by.dave.sshLogin], ['password', 'password']);
+  assert.deepEqual([by.erin.sshRule, by.erin.sshLogin], [null, 'keys'], 'server default: password login off');
+  assert.deepEqual([by.root.sshRule, by.root.sshLogin], [null, 'keys'], 'root follows PermitRootLogin prohibit-password');
+  const old = P.usersState(sec(['@@sshver', 'OpenSSH_8.1p1', '@@sshd', 'passwordauthentication yes', 'permitrootlogin no']), 20000);
+  assert.equal(old.perUserSsh, false);
+  const ob = Object.fromEntries(old.users.map(u => [u.name, u]));
+  assert.equal(ob.erin.sshLogin, 'password');
+  assert.equal(ob.root.sshLogin, 'blocked');
+});
+
+test('security: the users read script reads DockGate\'s sshd file and the OpenSSH version', () => {
+  assert.match(plans.READ_USERS, /echo @@dropin; \{\{S\}\}cat \/etc\/ssh\/sshd_config\.d\/10-dockgate-access\.conf/);
+  assert.match(plans.READ_USERS, /echo @@sshver; ssh -V 2>&1 \| head -1/);
+});
