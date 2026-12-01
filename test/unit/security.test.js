@@ -518,3 +518,23 @@ test('security: revoking sudo comments out only this user\'s line in a sudoers.d
   assert.throws(() => plans.setPermsPlan({ username: 'u', sudo: false, sources: [{ kind: 'file', path: '/etc/sudoers.d/x;rm -rf /' }] }), e => e.statusCode === 400);
   assert.throws(() => plans.setPermsPlan({ username: 'u', sudo: false, sources: [{ kind: 'group', group: 'a b' }] }), e => e.statusCode === 400);
 });
+
+test('security: a UID 500 login account with a key is a user, a UID 998 service account is not', () => {
+  const out = [
+    '@@passwd', 'root:x:0:0:root:/root:/bin/bash', 'olduser:x:500:500::/home/olduser:/bin/bash', 'pwonly:x:501:501::/home/pwonly:/bin/sh',
+    'nokey:x:502:502::/home/nokey:/bin/bash', 'systemd-coredump:x:998:998::/:/usr/sbin/nologin', 'ubuntu:x:1000:1000::/home/ubuntu:/bin/bash',
+    '@@logindefs', 'UID_MIN\t\t\t 1000',
+    '@@shadow', 'root:$:', 'olduser:!:', 'pwonly:$:', 'nokey:!:', 'systemd-coredump:!:', 'ubuntu:!:',
+    '@@keys olduser', pub,
+  ].join('\n');
+  const names = P.usersState(P.sections(out), 20000).users.map(u => u.name);
+  assert.deepEqual(names, ['root', 'olduser', 'pwonly', 'ubuntu'], 'below UID_MIN only with a login shell and a password or a key');
+  // UID_MIN lower than 1000 (older systems): a 500 account without key or password counts as a user too.
+  const low = out.replace('UID_MIN\t\t\t 1000', 'UID_MIN 500');
+  assert.deepEqual(P.usersState(P.sections(low), 20000).users.map(u => u.name), ['root', 'olduser', 'pwonly', 'nokey', 'ubuntu']);
+});
+
+test('security: the read script lists login-shell accounts below 1000 and reads UID_MIN', () => {
+  assert.match(plans.READ_USERS, /echo @@logindefs; grep -E '\^UID_MIN' \/etc\/login\.defs/);
+  assert.match(plans.READ_USERS, /\$3>0 && \$3<60000 && \$7 !~ \/\(nologin\|false\|sync\|shutdown\|halt\)\$\//);
+});

@@ -252,7 +252,8 @@ function parseSudoSources(text) {
 
 /**
  * Users view from the read script sections. `today` = days since epoch (for account expiry).
- * Human accounts (uid 0 and 1000-59999) only.
+ * Human accounts only: uid 0, UID_MIN (login.defs, default 1000) - 59999, and below UID_MIN an account
+ * with a login shell and a password or a key.
  */
 function usersState(sec, today = Math.floor(Date.now() / 86400000)) {
   const groups = {};
@@ -275,6 +276,9 @@ function usersState(sec, today = Math.floor(Date.now() / 86400000)) {
     if (m && !/Never logged in/i.test(m[2])) lastlog[m[1]] = m[2].replace(/\s+/g, ' ').trim();
   }
   const inGroup = (g, u) => !!(groups[g] && groups[g].has(u));
+  const uidMinM = /^UID_MIN\s+(\d+)/m.exec(String(sec.logindefs || ''));
+  const uidMin = uidMinM ? Number(uidMinM[1]) : 1000;
+  const LOGIN_SHELL = (sh) => !!sh && !/(nologin|false|sync|shutdown|halt)$/.test(sh);
   const sudoList = parseSudoList(sec.sudol);
   const sudoLines = parseSudoSources(sec.sudosrc);
   const dockgateFile = (n) => `/etc/sudoers.d/90-dockgate-${n}`;
@@ -302,12 +306,15 @@ function usersState(sec, today = Math.floor(Date.now() / 86400000)) {
     if (p.length < 7) continue;
     const [name, , uidS, , , home, shell] = p;
     const uid = Number(uidS);
-    if (!(uid === 0 || (uid >= 1000 && uid < 60000))) continue;
+    if (!(uid >= 0 && uid < 60000)) continue;
     const sh = shadow[name] || {};
     const expired = sh.expire && /^\d+$/.test(sh.expire) && Number(sh.expire) <= today;
     const hasPassword = sh.first === '$';
     const locked = !!expired;
     const keys = parseAuthorizedKeys(sec['keys ' + name]).map(({ raw, ...k }) => k);
+    // Below UID_MIN (system range): a person only when the account can log in - a login shell and a
+    // password or a key (accounts made by hand or on older systems, e.g. uid 500).
+    if (uid !== 0 && uid < uidMin && (!LOGIN_SHELL(shell) || !(hasPassword || keys.length))) continue;
     // Service accounts (nologin/false shell, no keys) are not people - keep them out of the list.
     if (uid !== 0 && /(nologin|\/false)$/.test(shell || '') && !keys.length) continue;
     const listed = sudoList.get(name);

@@ -301,7 +301,7 @@ async function renderUsersPanel(serverId, container) {
   const reload = () => renderUsersPanel(serverId, container);
   const keyRows = d.users.flatMap(u => u.keys.map((k, i) => ({ u, k, i })));
   container.innerHTML = `
-    ${UI.header('Users', `Who can log in to this server: human accounts (UID ≥ 1000) and root. DockGate connects as <b>${escapeHtml(d.connectionUser)}</b>.`, UI.primary('Add user', 'data-add'))}
+    ${UI.header('Users', `Who can log in to this server: people's accounts and root (system accounts that cannot log in are hidden). DockGate connects as <b>${escapeHtml(d.connectionUser)}</b>.`, UI.primary('Add user', 'data-add'))}
     ${UI.table([{ label: 'User' }, { label: 'Role' }, { label: 'Docker' }, { label: 'SSH keys' }, { label: 'Password login' }, { label: 'Last login' }, { label: '', align: 'right' }], d.users.map(u => ({ cls: u.locked ? 'ui-row-muted' : '', cells: [
       `<b>${escapeHtml(u.name)}</b>${u.isConnection ? ' ' + UI.pill('info', 'DockGate') : ''}${u.locked ? ' ' + UI.pill('bad', 'locked') : ''}<div class="ui-sub td-mono">uid ${u.uid}, ${escapeHtml(u.home)}</div>`,
       u.uid === 0 ? 'root' : (u.sudo ? 'Admin (sudo)' : 'Standard'),

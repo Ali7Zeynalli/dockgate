@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.5] - 2026-12-01
+
+### Fixed
+- **Users & keys missed real accounts with a UID below 1000** (made by hand or on older systems, e.g. UID 500). Such an account is now listed when it has a login shell and a password or an SSH key; `UID_MIN` is read from `/etc/login.defs`. System accounts that cannot log in stay hidden.
+
+---
+
 ## [2.93.4] - 2026-12-01
 
 ### Fixed

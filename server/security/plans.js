@@ -48,9 +48,12 @@ const READ_FIREWALL = [
   `echo @@sshdT; ${SSHD_T}`,
 ].join('; ');
 
-const HUMAN_USERS = "getent passwd | awk -F: '$3==0 || ($3>=1000 && $3<60000)'";
+// root, regular accounts (1000-59999) and older/hand-made accounts below 1000 that have a login shell -
+// parse.usersState keeps the latter only with a password or a key (or above UID_MIN).
+const HUMAN_USERS = "getent passwd | awk -F: '$3==0 || ($3>=1000 && $3<60000) || ($3>0 && $3<60000 && $7 !~ /(nologin|false|sync|shutdown|halt)$/)'";
 const READ_USERS = [
   `echo @@passwd; ${HUMAN_USERS}`,
+  "echo @@logindefs; grep -E '^UID_MIN' /etc/login.defs 2>/dev/null",
   // Every group: a "%devops ALL=..." sudoers line grants sudo to devops' members.
   'echo @@groups; getent group',
   "echo @@sudoersd; {{S}}ls /etc/sudoers.d/ 2>/dev/null",
