@@ -49,3 +49,10 @@ test('users: account notes - access until a date and when the password expires',
   assert.deepEqual(accountNotes({ passwordMaxDays: 90, passwordChangedDay: 0 }, today), ['password must be changed at the next login'], 'chage -d 0');
   assert.deepEqual(accountNotes({}, today), []);
 });
+
+test('users: role text for the services level and custom sudo', () => {
+  const { sudoRoleText } = load();
+  assert.equal(sudoRoleText({ uid: 1000, sudo: true, sudoMode: 'limited', sudoLevel: 'services' }), 'Services only');
+  assert.equal(sudoRoleText({ uid: 1000, sudo: true, sudoMode: 'limited', sudoLevel: 'other' }), 'Custom sudo');
+  assert.equal(sudoRoleText({ uid: 1000, sudo: true, sudoMode: 'password', sudoLevel: 'password' }), 'Admin (sudo)');
+});

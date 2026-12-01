@@ -315,6 +315,8 @@ async function renderAccessPanel(serverId, container) {
 function sudoRoleText(u) {
   if (u.uid === 0) return 'root';
   if (!u.sudo) return 'Standard';
+  if (u.sudoLevel === 'services') return 'Services only';
+  if (u.sudoLevel === 'other') return 'Custom sudo';
   if (u.sudoMode === 'limited') return 'Limited sudo';
   return u.sudoMode === 'nopasswd' ? 'Admin (sudo, no password)' : 'Admin (sudo)';
 }
@@ -590,11 +592,15 @@ function openUserPerms(serverId, u, reload, perUserSsh) {
   // Sudo from /etc/sudoers itself is not changed by DockGate (the server refuses it) - say so, lock the switch.
   const fromSudoers = u.sudo && (u.sudoSources || []).some(s => s.kind === 'sudoers');
   const sudoDesc = u.sudo && sudoSourcesLine(u)
-    ? `${escapeHtml(sudoRoleText(u))}, from ${escapeHtml(sudoSourcesLine(u))}.${fromSudoers ? ' Remove it in /etc/sudoers with visudo.' : ' Turning it off removes it from each of these.'}`
-    : `Passwordless, via /etc/sudoers.d/90-dockgate-${escapeHtml(u.name.replace(/\./g, '_'))}`; // sudo skips names with a dot (parse.dockgateSudoersName)
+    ? `Now from ${escapeHtml(sudoSourcesLine(u))}.${fromSudoers ? ' Remove it in /etc/sudoers with visudo.' : ' A new level replaces these with one DockGate rule.'}`
+    : `Written to /etc/sudoers.d/90-dockgate-${escapeHtml(u.name.replace(/\./g, '_'))}`; // sudo skips names with a dot (parse.dockgateSudoersName)
+  const LEVELS = [['none', 'No sudo'], ['nopasswd', 'Full, no password'], ['password', 'Full, asks for the password'], ['services', 'Start / stop / restart services only']];
+  if (u.sudoLevel === 'other') LEVELS.push(['other', 'Custom (set outside DockGate) - kept']);
   const m = showModal(`Permissions, ${escapeHtml(u.name)}`, `
-    <div class="settings-row" style="padding:8px 0"><div><div class="settings-row-label">Sudo</div><div class="settings-row-desc">${sudoDesc}</div></div><div class="toggle ${u.sudo ? 'active' : ''}" id="up-sudo" role="switch" tabindex="0" aria-checked="${!!u.sudo}"${fromSudoers ? ' aria-disabled="true" title="Remove it in /etc/sudoers with visudo" style="opacity:.5;cursor:not-allowed"' : ''}></div></div>
-    <div class="settings-row" style="padding:8px 0"><div><div class="settings-row-label">Docker</div><div class="settings-row-desc">docker group membership</div></div><div class="toggle ${u.docker ? 'active' : ''}" id="up-docker" role="switch" tabindex="0"></div></div>
+    <div class="ui-field" style="padding:8px 0"><label for="up-level">Sudo</label><select class="select" id="up-level"${fromSudoers || u.isConnection ? ' disabled' : ''}>${LEVELS.map(([k, l]) => `<option value="${k}" ${k === (u.sudoLevel || (u.sudo ? 'nopasswd' : 'none')) ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <span class="ui-help">${u.isConnection ? 'DockGate connects as this user - it keeps full sudo without a password.' : sudoDesc}</span></div>
+    <div class="settings-row" style="padding:8px 0"><div><div class="settings-row-label">Docker</div><div class="settings-row-desc">docker group - root-equivalent: anyone in it can become root</div></div><div class="toggle ${u.docker ? 'active' : ''}" id="up-docker" role="switch" tabindex="0"></div></div>
+    <div class="settings-row" style="padding:8px 0"><div><div class="settings-row-label">Read logs</div><div class="settings-row-desc">adm and systemd-journal groups: /var/log and journalctl, read only, no sudo</div></div><div class="toggle ${u.logs ? 'active' : ''}" id="up-logs" role="switch" tabindex="0"></div></div>
     <div class="ui-field" style="margin-top:8px"><span class="ui-label">SSH login</span><div class="ui-seg">${[['', 'Server default'], ['keys', 'Keys only'], ['password', 'Keys and password'], ['blocked', 'Blocked']].map(([k, l]) => `<button type="button" data-ssh="${k}" aria-pressed="${(u.sshRule || '') === k}"${perUserSsh ? '' : ' disabled'}>${l}</button>`).join('')}</div>
       <span class="ui-help">${perUserSsh ? `Now: ${escapeHtml(sshLoginText(u))}. A change is tested with a new login and rolled back after 120 s if it fails.` : 'Needs OpenSSH 8.2 or newer on this server.'}</span></div>
     <div data-err style="margin-top:10px"></div>`, []);
@@ -608,7 +614,12 @@ function openUserPerms(serverId, u, reload, perUserSsh) {
   footer.append(c, ok);
   ok.onclick = async () => {
     try {
-      await API.put(`/servers/${serverId}/users/${encodeURIComponent(u.name)}`, { sudo: ov.querySelector('#up-sudo').classList.contains('active'), docker: ov.querySelector('#up-docker').classList.contains('active') });
+      const base = `/servers/${serverId}/users/${encodeURIComponent(u.name)}`;
+      await API.put(base, { docker: ov.querySelector('#up-docker').classList.contains('active') });
+      const level = ov.querySelector('#up-level').value;
+      if (level !== 'other' && level !== u.sudoLevel) await API.put(`${base}/sudo`, { level });
+      const logs = ov.querySelector('#up-logs').classList.contains('active');
+      if (logs !== !!u.logs) await API.put(`${base}/logs`, { on: logs });
       // SSH login is an sshd change: its own guarded job (sshd -t, sshd -T, new login, 120 s rollback).
       if (sshMode !== (u.sshRule || '')) {
         const { jobId } = await API.post(`/servers/${serverId}/users/${encodeURIComponent(u.name)}/ssh`, { mode: sshMode || null, confirm: true });

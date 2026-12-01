@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.26] - 2026-12-01
+
+### Added
+- **Users & keys: sudo level per user.** Edit has a *Sudo* choice - No sudo, Full without a password, Full asking for the password, Start / stop / restart services only - that replaces the user's other sudo sources with one DockGate rule, a *Read logs* switch (adm and systemd-journal groups, read only, no sudo), and says that the docker group is root-equivalent. The Role column shows *Services only* and *Custom sudo* for sudo set up some other way.
+
+---
+
 ## [2.93.25] - 2026-12-01
 
 ### Added
