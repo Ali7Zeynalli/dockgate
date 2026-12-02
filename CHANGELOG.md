@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.75] - 2026-12-02
+
+### Added
+- **Help: Update from Git.** The Projects guide explains the window (what the preview shows, Pull, Force pull with its backup and Undo, branch change, Go back, starting again), the Git tab and its history, that files outside Git are never touched, that schedules / webhooks / Update all never force, and the new messages with their fixes.
+
+---
+
 ## [2.93.74] - 2026-12-02
 
 ### Added

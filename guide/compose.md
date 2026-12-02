@@ -15,9 +15,9 @@ A Compose **stack** (project) is a group of containers started from one `docker-
 | **State** | `2/2 running`, `not deployed`, or **Runs on Swarm** for a project moved to Swarm |
 | **Services** | The services in the compose file |
 
-The buttons above the list: **↻** reloads it, **Git ▾** (shown when there are Git stacks) pulls or deploys **every** Git stack of the server at once (to pull one stack, use **Pull** on its page), and **New project** adds a new one.
+The buttons above the list: **↻** reloads it, **Git ▾** (shown when there are Git stacks) has **Update all from Git...**: every Git stack of the server is previewed and the ones that can move forward are pulled (the others say why - open them to decide), and **New project** adds a new one.
 
-Click a stack's **name** (or **⋯ > Open the stack**) to open its page. The row's **⋯** keeps only the everyday actions: Up, Restart, Rebuild, Git sync, Down, Delete.
+Click a stack's **name** (or **⋯ > Open the stack**) to open its page. The row's **⋯** keeps only the everyday actions: Up, Restart, Rebuild, Update from Git, Down, Delete.
 
 ## A stack's page
 
@@ -27,16 +27,17 @@ Click a stack's **name** (or **⋯ > Open the stack**) to open its page. The row
 
 ![Deploys](images/compose-project-deploys.png)
 
-The top bar of the page: **Up**, **Restart**, **Rebuild...**, **Sync** (Git stacks), **Down** and **↻**. **← Stacks** goes back to the list.
+The top bar of the page: **Up**, **Restart**, **Rebuild...**, **Update from Git...** (Git stacks), **Down** and **↻**. **← Stacks** goes back to the list.
 
 | Tab | What is there |
 |---|---|
-| **Overview** | Where the stack comes from (Git cloned by DockGate, a Git checkout on the server, an uploaded folder, adopted, written in the editor, or started outside DockGate), its state, folder, compose files and server; the **Git** card (repository, branch, commit, **Pull**, **Sync and deploy**, **Access...**) or **Connect to Git...**; the last deploy; the services |
+| **Overview** | Where the stack comes from (Git cloned by DockGate, a Git checkout on the server, an uploaded folder, adopted, written in the editor, or started outside DockGate), its state, folder, compose files and server; the **Git** card (repository, branch, commit, **Update from Git...**, **History**, **Access...**) or **Connect to Git...**; the last deploy; the services |
 | **Services** | Each service: container, image, state, published ports, and **Logs**, **Terminal**, **Open** for its container |
 | **Files** | The project's files (Dockerfile, .env, configs) to open, edit, add and delete, plus **Edit YAML**, **Open folder in Files** and **Terminal in this folder** |
+| **Git** | Git stacks: repository, branch, the deployed commit, **Update from Git...**, **Change branch...**, **Access...**, and the **history** of every update - by hand, by a schedule, a webhook or Update all - with its result, **Undo...** for a Force pull and **Go back...** to the commit before an update. See [Update from Git](#update-from-git) |
 | **Deploys** | The Compose deploy history (what changed, **Redeploy this...**) - a deploy recipe that ran `docker compose up` here is in it too, as *deploy recipe* with its name, how it started and its run - and, below it, the **recipe and task runs** of the stack's folder with their logs |
 | **Automation** | **Deploy recipe:** the recipe of the stack's folder, with **Deploy**; when there is none, **Set up auto-deploy** makes one in a click (Git pull -> `docker compose up --build` -> if it fails, back to the commit before) and turns on its webhook. **Deploy on every push:** the recipe's webhook URL and secret for GitHub / GitLab / Bitbucket / CI (or the older simple webhook of a stack cloned by DockGate). **On a schedule:** recipe schedules and Git sync schedules. **Scaling & health**. Works on the local server and on SSH servers |
-| **Settings** | Edit YAML, Update from folder (uploaded stacks), Git (Connect to Git... or Force pull...), Scaling & health, Move to Swarm, Terminal, Delete the stack |
+| **Settings** | Edit YAML, Update from folder (uploaded stacks), Git (Connect to Git... or Update from Git...), Scaling & health, Move to Swarm, Terminal, Delete the stack |
 
 ## New project
 
@@ -84,16 +85,39 @@ On the stack's page (and Up / Restart / Rebuild / Git sync / Down / Delete also 
 | **Rebuild...** | Pick services and build options, then rebuild them |
 | **Update from folder...** | Upload a new version of a folder-deployed stack |
 | **Connect to Git...** | A stack uploaded as files becomes a Git checkout in the same folder, with a compare first and a backup - see [Connect to Git](git-connect.md) |
-| **Git pull (files only)** | Fetch the newest commit without touching the containers |
-| **Git sync and deploy** | Pull, then `docker compose up -d --build` |
+| **Update from Git...** | Preview what is new in Git, then Pull or Force pull, change the branch, and start the stack again if you choose - see [Update from Git](#update-from-git) |
 | **Git access...** | How DockGate reaches the repository of a stack it did not clone (adopted, or found by its containers): **the server's own git setup** (the SSH user's key or credential helper - the default), an **access token** (HTTPS; stored encrypted, never written into the repository) or an **SSH key** from Servers > SSH keys (add its public key to the repository's Deploy keys). **Test** asks the repository for its branches. Pull, Sync and Pull every stack use it; an SSH remote is reached over HTTPS for a token, an HTTPS one over SSH for a key |
-| **Force pull (discard server changes)...** | Reset the checkout on the server to the remote branch, then rebuild |
 | **Move to Swarm...** / **Move back to Compose...** | See [Swarm > Stacks and Migrate](swarm-stacks-and-migrate.md) |
 | **Delete stack...** | Stops and removes the containers and untracks the project. Optionally also removes the project files. For an adopted project the folder is never deleted |
 
-A Git stack with new commits on the remote shows a blue badge: click it to sync and deploy.
+A Git stack with new commits on the remote shows a blue **UPDATE** badge: click it to see them in **Update from Git**.
 
 **Auto-deploy webhook**: the page of a Git stack cloned by DockGate shows a webhook URL under **Automation**. When the stack's folder has a **deploy recipe**, this webhook and the **Git sync schedules** run the recipe (with its checks and going back on failure) instead of the simple redeploy. Add it to the repository (GitHub, GitLab, Gitea) so a push deploys the stack. It only works when DockGate has a public address the Git host can reach.
+
+## Update from Git
+
+Every Git update of a stack goes through one window. It first asks the repository what is new and shows, without changing anything:
+
+| Part | What it shows |
+|---|---|
+| **Incoming commits** | The new commits of the branch: hash, message, author |
+| **Files that change** | Added, changed and deleted files |
+| **This copy on the server** | Tracked files changed on the server and not committed, commits that exist only in this copy, files the update would write over, and how many files are outside Git (`.env`, data) - those are never touched |
+
+Then you choose:
+
+| Button | What it does |
+|---|---|
+| **Pull** | Moves the copy forward to the new commit. Nothing is lost. Greyed out, with the reason, when it is not possible: the copy has commits of its own, or a file changed here is also changed by the update |
+| **Force pull...** | Makes the copy exactly the repository's commit. Before that DockGate keeps a backup: a branch `dockgate-backup-<date>-<time>` at the old commit, and the uncommitted changes as a patch inside `.git`. The confirmation lists what is replaced. **Undo...** in the **Git** tab brings it all back |
+| **Branch** + **Preview this branch** | Shows what changing to another branch would do; **Change branch** (or **Force change branch...**) then switches the copy and DockGate remembers the branch |
+| **Start the stack again after the update** | Runs `docker compose up -d --build` after the files changed. The commit counts as *deployed* only when that start worked; without it the files are updated and the containers keep running the old code |
+
+**Go back...** in the history previews going back to the commit before an update and does it as a force (with a backup).
+
+Files outside Git are never deleted or overwritten - not by Pull, not by Force pull. An update that would write over such a file is refused until you move it away.
+
+**Schedules, webhooks and Update all never force.** When a copy has its own changes they skip it, write it to the history as *skipped* with the reason, and a scheduled Git sync reports it as needing attention. Open the stack and decide in **Update from Git**.
 
 ## Good to know
 
@@ -118,7 +142,12 @@ A Git stack with new commits on the remote shows a blue badge: click it to sync 
 | `Upload session expired - start over` | The upload was left too long | Upload again |
 | `A git URL is required (https://... or git@host:owner/repo.git for an SSH key)` | Empty or wrong repository URL | Paste the clone URL |
 | `With an SSH key, use the SSH clone URL (git@host:owner/repo.git)` | An HTTPS URL with an SSH key | Use the `git@...` URL |
-| `Not a fast-forward - your server checkout has diverged from the remote. ...` | Files were changed on the server | **Force pull...**, or fix it on the server |
+| `This copy has 1 commit the repository does not have - Pull can only move forward` | A commit was made on the server | Push that commit to the repository, or **Force pull...** (it stays in the backup branch) |
+| `Changed here and in the update: <files>` | Those files were edited on the server and the new commits change them too | Commit / move the change, or **Force pull...** (the change is kept as a patch, **Undo...** restores it) |
+| `The update adds files that exist here outside Git: <files> - move them away first` | The new commits add a file that already exists on the server outside Git | Move or rename that file, then update again |
+| `The checkout changed since the preview - preview again` | Something changed the copy after the window showed it | Close and open **Update from Git** again |
+| `The repository has no branch "<name>"` | A typo, or the branch was deleted | Check the branch name |
+| `This folder is not the top of its Git checkout ...` | The stack's folder is inside another repository | Connect the stack's own folder to Git, or adopt the right folder |
 | `Adopt-from-server needs a remote SSH server active (the compose files live on the server).` | Adopt on *Local* | Pick a remote server in **SERVERS ▾** |
 | `Remote deploy needs a remote SSH server active in the header.` | The server was switched meanwhile | Pick the server again |
 | `Switch to the server this project was deployed to, then update.` | Update from folder on another server | Pick that server |
