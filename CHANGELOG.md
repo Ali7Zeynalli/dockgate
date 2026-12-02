@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.83] - 2026-12-02
+
+### Added
+- **Folder and Git deploys on DockGate's own host go "On the server": `/opt/stacks/<name>`.** When `/opt/stacks` is mounted (see 2.93.82), a new local project's files land there - a folder upload is copied in, a Git deploy is cloned straight into it - and Compose runs there, so `./data` bind mounts are the real folders on the host. DockGate keeps only its record. Update from Git works on such a checkout, and **Delete... with files** removes that project folder (only one DockGate created, never the `/opt/stacks` folder itself or an adopted one).
+
+---
+
 ## [2.93.82] - 2026-12-02
 
 ### Added
