@@ -40,20 +40,33 @@ const API = {
     return this._gate(() => fetch(this.base + path, { credentials: 'same-origin' }), path);
   },
 
+  // A project kept in DockGate whose server copy was changed by hand answers 409 { mirrorDrift }: ask what to do
+  // (files-live.js) and send the same request again with { mirror: 'overwrite' | 'keep' }. Cancel keeps the error.
+  async _mirrorChoice(send, body, again) {
+    try { return await send(); }
+    catch (err) {
+      const d = err && err.data;
+      if (!(err.status === 409 && d && Array.isArray(d.mirrorDrift)) || (body && body.mirror) || !window.FilesLive) throw err;
+      const choice = await window.FilesLive.askDrift(d.mirrorDrift);
+      if (!choice) throw err;
+      return again({ ...(body || {}), mirror: choice });
+    }
+  },
+
   async post(path, body = {}) {
-    return this._gate(() => fetch(this.base + path, {
+    return this._mirrorChoice(() => this._gate(() => fetch(this.base + path, {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-    }), path);
+    }), path), body, (b) => this.post(path, b));
   },
 
   async put(path, body = {}) {
-    return this._gate(() => fetch(this.base + path, {
+    return this._mirrorChoice(() => this._gate(() => fetch(this.base + path, {
       method: 'PUT', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-    }), path);
+    }), path), body, (b) => this.put(path, b));
   },
 
   async del(path) {

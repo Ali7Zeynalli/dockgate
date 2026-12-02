@@ -116,3 +116,14 @@ test('move to the server: a failure before the records change - the new folder g
     assert.ok(lastUp && lastUp.startsWith(old + '|'), 'started again in the old folder');
   } finally { fs.rmSync(path.join(BIN, 'fail-on'), { force: true }); }
 });
+
+test('the projects list says where each project\'s files live and where they can move', async () => {
+  dockerService.listComposeProjects = async () => [];
+  inDockGate('fl1', { git: false });
+  const r = await request(app).get('/api/compose');
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  const fl = r.body.find(p => p.name === 'fl1').filesLive;
+  assert.deepStrictEqual({ ...fl }, { place: 'dockgate', remote: false, folder: managedDir('fl1'), move: 'server' });
+  const sh = r.body.find(p => p.name === 'shop').filesLive; // moved by the test above
+  assert.deepStrictEqual({ ...sh }, { place: 'server', remote: false, folder: path.join(STACKS, 'shop'), move: null });
+});

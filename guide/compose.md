@@ -61,11 +61,26 @@ Every new project asks where its files live:
 | Choice | Where | When |
 |---|---|---|
 | **On the server** (default) | An SSH server: `~/.dockgate/projects/<name>` or a folder you pick. DockGate's own host: **`/opt/stacks/<name>`** (or another folder inside `/opt/stacks`) | Almost always. The files sit next to where the project runs; Git, Compose and the **Files** tab work there, and they stay when DockGate is stopped |
-| **In DockGate** | DockGate's data folder (`./data/compose/<name>`), DockGate's own host only | Only for projects without relative bind mounts: a `./data:/data` there points at a folder the host does not see, so the service gets an **empty** folder |
+| **In DockGate** (this host) | DockGate's data folder (`./data/compose/<name>`) | Only for projects without relative bind mounts: a `./data:/data` there points at a folder the host does not see, so the service gets an **empty** folder |
+| **In DockGate, copied to the server** (SSH server) | DockGate keeps the files and Git; before every deploy the changed files are copied to the server folder, where Compose runs | You want DockGate to hold the project (and its Git checkout) while it runs on the server. Only the files and a `.dockgate-commit` marker go to the server - no `.git` |
 
 `/opt/stacks` has to be mounted into DockGate's container **at the same path** (`- /opt/stacks:/opt/stacks` in DockGate's `docker-compose.yml`, there by default since 2.93.82). Docker resolves `./data` with DockGate's path and the host mounts that path, so the path must be the same inside and outside. Without the mount the choice says so and new projects stay in DockGate. A folder is never overwritten: a non-empty folder is refused.
 
 Written in the editor or from a template on an SSH server, the compose file is written into the server's folder and started there - any SSH login works (before 2.93.84 such projects needed a key without a passphrase). **Delete... with files** removes the project folder DockGate made; an adopted folder or `/opt/stacks` itself is never removed.
+
+**Kept in DockGate, copied to the server.** Up, Restart, Rebuild, Pull and an image update first copy what changed (Down, logs and status copy nothing); Git updates pull in DockGate and then copy. Files the server made itself - data, a `.env` created there - are never touched. When a copied file was **changed by hand on the server** (a drift), the action stops and asks: **Overwrite** puts DockGate's version there, **Keep the server's version** copies those files into DockGate first, Cancel changes nothing. A webhook or a schedule never chooses: the run is skipped with the reason until you decide. Edit such a project in its **Files** tab; *Settings > Files live > Copy to the server now* copies without starting anything.
+
+### Move files
+
+*Settings > Files live > Move files...* moves a project's files to where they belong:
+
+| From | To | What happens |
+|---|---|---|
+| In DockGate (this host) | `/opt/stacks/<name>` | Stops the project, copies its files (with `.git`), copies the data its relative bind mounts left on the host (a throwaway `alpine` container, nothing overwritten), removes the old containers and starts it in the new folder. This repairs a `./data` mount that pointed at an empty folder |
+| On the server (SSH) | In DockGate, copied to the server | Copies the server folder's files (with `.git`) into DockGate, except the folders its bind mounts use - that data stays on the server. At most 5000 files / 200 MB. Nothing restarts |
+| In DockGate, copied to the server | On the server | Copies DockGate's files and `.git` to the server folder (asking first about a drift); Git runs on the server from then on. Nothing restarts |
+
+The old copy is kept aside in DockGate's folder (`.dockgate-moved-<time>`) until the project is deleted. If a move fails before DockGate switches folders, the new folder is removed and the project runs from the old one again. Adopted projects and multi-stack deploys do not move.
 
 When a deploy finishes, **Open the project** in its log window opens the project's page.
 

@@ -38,6 +38,13 @@ test('Files live is in the guide: search finds it on the Projects page', () => {
   assert.equal(r[0].anchor, 'files-live');
 });
 
+test('Move files is in the guide: search finds it on the Projects page', () => {
+  const r = H.search('move files old copy kept aside');
+  assert.ok(r.length);
+  assert.equal(r[0].doc, 'compose');
+  assert.equal(r[0].anchor, 'move-files');
+});
+
 test('a page by name only; no way out of the guide folder', () => {
   assert.match(H.doc('proxies').title, /Proxies/);
   for (const bad of ['../package', '..%2fserver', 'proxies.md', '', 'a/b']) assert.throws(() => H.doc(bad), /Not a guide page|not found/);

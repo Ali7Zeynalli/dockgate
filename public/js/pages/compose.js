@@ -414,6 +414,8 @@ Router.register('compose', async (content, params = {}) => {
     } else if (tab === 'settings') {
       body.innerHTML = UI.settings([
         { label: 'Compose file', desc: 'Edit docker-compose.yml and redeploy.', action: UI.btn('Edit YAML', `data-edit="${n}"`) },
+        ...(p.filesLive ? [{ label: 'Files live', desc: escapeHtml(window.FilesLive.describe(p.filesLive)),
+          action: [p.filesLive.place === 'dockgate' && p.filesLive.remote ? UI.btn('Copy to the server now', 'data-mirror-copy') : '', p.filesLive.move ? UI.btn('Move files...', 'data-move-files') : ''].join(' ') }] : []),
         ...(p.deploySource === 'folder' ? [{ label: 'New version from a folder', desc: 'Upload the folder again and rebuild.', action: UI.btn('Update from folder...', `data-update="${n}" data-rpath="${escapeHtml(wd)}" data-services="${escapeHtml((p.services || []).join(','))}"`) }] : []),
         { label: 'Git', desc: isGit ? `${escapeHtml(git.repoUrl || '')}, ${escapeHtml(git.branch || '')}` : 'Not connected.', action: isGit ? UI.btn('Update from Git...', `data-git-update="${n}"`) : UI.btn('Connect to Git...', `data-git-connect="${n}"`) },
         { label: 'Environment', desc: 'The env files of the folder (.env, .env.local, .env.production..., also in subfolders) and the values DockGate gives to its tasks and recipes.', action: wd ? UI.btn('Open...', `data-cp-env="${escapeHtml(wd)}"`) : '' },
@@ -424,6 +426,11 @@ Router.register('compose', async (content, params = {}) => {
       ]);
     }
     body.querySelectorAll('[data-cp-env]').forEach(b => b.onclick = () => Router.navigate('deploy', { tab: 'tasks', dir: b.dataset.cpEnv, view: 'env' }));
+    body.querySelector('[data-move-files]')?.addEventListener('click', () => window.FilesLive.openMove(name, p.filesLive, (jobId) => { openDeployLog(jobId, name); render(); }));
+    body.querySelector('[data-mirror-copy]')?.addEventListener('click', async () => {
+      try { const r = await API.post(`/compose/${enc}/mirror`, {}); showToast(`Copied to the server: ${r.uploaded} up, ${r.removed} removed${r.kept ? `, ${r.kept} taken from the server` : ''}`); }
+      catch (e) { showToast(e.message, 'error', 9000); }
+    });
     body.querySelectorAll('[data-cp-go]').forEach(b => b.onclick = () => Router.navigate('deploy', { tab: 'compose', project: name, ptab: b.dataset.cpGo }, { replace: true }));
     wireActions([], body);
   }

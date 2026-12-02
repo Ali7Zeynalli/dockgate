@@ -14,7 +14,7 @@ const fileManager = require('../file-manager');
 const sshKeys = require('../ssh-keys');
 const {
   COMPOSE_DIR, COMPOSE_FILENAMES, validateProjectName, managedDir, safeRelPath, findComposeFile, findComposeFiles,
-  readDeployMeta, writeDeployMeta, remoteProjectCtx, STACKS_DIR, stacksAvailable, localStacksFolder, projectFilesDir, mirrorOf,
+  readDeployMeta, writeDeployMeta, remoteProjectCtx, STACKS_DIR, stacksAvailable, localStacksFolder, projectFilesDir, mirrorOf, filesLiveOf,
 } = require('./compose-shared');
 const Mirror = require('../mirror');
 const { sshAdapter } = require('../mirror-ssh');
@@ -328,6 +328,9 @@ router.get('/', async (req, res) => {
         }
       }
     }
+
+    // Where each project's files live and where Move files can take them (Deploy Phase 2b)
+    for (const p of list) { if (validateProjectName(p.name)) p.filesLive = filesLiveOf(p.name); }
 
     res.json(list);
   } catch (err) { res.status(500).json({ error: err.message }); }

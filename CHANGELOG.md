@@ -2,6 +2,15 @@
 
 ---
 
+## [2.93.101] - 2026-12-03
+
+### Added
+- **Project page: Settings > Files live.** Says where the project's files are (on the server, on this host in `/opt/stacks`, in DockGate's data folder - with the bind-mount warning - or in DockGate copied to the server) with **Move files...** where a move is possible, and **Copy to the server now** for a project kept in DockGate.
+- **The "Changed on the server" choice.** Any action of a project kept in DockGate that meets a file changed by hand on the server shows the files and asks: Overwrite, Keep the server's version, or Cancel - then runs the same action again with that choice.
+- Guide: *Files live* covers the SSH-server choice, and a new *Move files* section.
+
+---
+
 ## [2.93.100] - 2026-12-03
 
 ### Fixed

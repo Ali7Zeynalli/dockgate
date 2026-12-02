@@ -99,6 +99,24 @@ function mirrorOf(project) {
   return { serverId: m.serverId, localDir, mirrorRoot: String(m.mirrorRoot) };
 }
 
+/**
+ * Where a project's files live, for the project page (Deploy Phase 2b): { place: 'server' | 'dockgate' | 'other',
+ * remote, folder, serverFolder?, move } - move: where Move files can take them ('server' / 'dockgate'), or null.
+ * null for a project DockGate does not keep (no record, no compose file in its folder).
+ */
+function filesLiveOf(project) {
+  const dm = readDeployMeta(project);
+  const mo = mirrorOf(project);
+  if (mo) return { place: 'dockgate', remote: true, folder: mo.localDir, serverFolder: mo.mirrorRoot, move: 'server' };
+  if (dm && dm.mode === 'remote') return { place: 'server', remote: true, folder: dm.remotePath, move: dm.source === 'adopt' ? null : 'dockgate' };
+  const mDir = managedDir(project);
+  const wd = dm && dm.workingDir ? path.resolve(dm.workingDir) : '';
+  if (wd && wd.startsWith(STACKS_DIR + path.sep)) return { place: 'server', remote: false, folder: wd, move: null };
+  if (wd && wd !== mDir) return { place: 'other', remote: false, folder: wd, move: null };
+  if (!findComposeFile(mDir)) return null;
+  return { place: 'dockgate', remote: false, folder: mDir, move: 'server' };
+}
+
 function writeDeployMeta(project, meta) {
   const d = managedDir(project);
   fs.mkdirSync(d, { recursive: true });
@@ -157,6 +175,6 @@ function isBinaryFile(abs, size) {
 
 module.exports = {
   COMPOSE_DIR, COMPOSE_FILENAMES, validateProjectName, managedDir, safeRelPath, STACKS_DIR, stacksAvailable, localStacksFolder, projectFilesDir, findComposeFile, findComposeFiles,
-  deployMetaPath, readDeployMeta, writeDeployMeta, remoteProjectCtx, safeRemoteProjectPath, mirrorOf,
+  deployMetaPath, readDeployMeta, writeDeployMeta, remoteProjectCtx, safeRemoteProjectPath, mirrorOf, filesLiveOf,
   isProtectedProjectFile, safeProjectFile, isBinaryFile,
 };
