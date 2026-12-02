@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.48] - 2026-12-02
+
+### Added
+- **API: one SSH key across servers** - `POST /api/fleet-users/keys/add` adds a public key to a user (or to the user DockGate connects as) on the chosen servers, never creating users; `POST /api/fleet-users/keys/find` finds a key by fingerprint or pasted public key on every server and user; `POST /api/fleet-users/keys/remove` removes it from the chosen places. Each server answers on its own (added / already there / no such user / removed / refused / locked / error). The single-server guards stay: DockGate's connection key and the last key with password login off are refused there. Writes are audited per server like Users & keys, so account alerts do not report them as changes outside DockGate.
+
+---
+
 ## [2.93.47] - 2026-12-02
 
 ### Added

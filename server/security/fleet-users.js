@@ -53,4 +53,87 @@ function readAll(rows, { isUnlocked }) {
   return mapLimit(rows, FLEET_CONCURRENCY, (row) => (isUnlocked(row.id) ? readOne(row) : Promise.resolve({ ...base(row), status: 'locked' })));
 }
 
-module.exports = { FLEET_CONCURRENCY, remoteServers, mapLimit, readAll, readOne };
+const FINGERPRINT_RE = /^SHA256:[A-Za-z0-9+/]{43}$/;
+
+/** A "SHA256:..." fingerprint, or the fingerprint of a pasted public key line; 400 otherwise. */
+function fingerprintOf(key) {
+  const text = String(key || '').trim();
+  if (FINGERPRINT_RE.test(text)) return text;
+  if (text.startsWith('SHA256:')) throw P.httpError(400, 'A fingerprint looks like SHA256: followed by 43 characters');
+  return P.assertPublicKey(text).fingerprint;
+}
+
+/** Ids -> rows, keeping the caller's order; an unknown or local id is a 400 (the UI only offers listed servers). */
+function rowsFor(ids) {
+  if (!Array.isArray(ids) || !ids.length || !ids.every(x => typeof x === 'string')) throw P.httpError(400, 'Choose at least one server');
+  const all = new Map(remoteServers().map(r => [r.id, r]));
+  return [...new Set(ids)].map(id => { const r = all.get(id); if (!r) throw P.httpError(400, `Unknown server: ${id}`); return r; });
+}
+
+const short = (e) => String((e && e.message) || e).trim().split('\n').slice(-2).join(' ');
+
+/**
+ * Add the public key `key` (parsed) to `user` on each of `rows` - or, with user null, to the user DockGate connects
+ * as on each server. Never creates a user. audit(row, details) is called once per server written to.
+ */
+function addKey(rows, { key, user, isUnlocked, audit }) {
+  return mapLimit(rows, FLEET_CONCURRENCY, async (row) => {
+    const name = user || row.username;
+    const r = { serverId: row.id, serverName: row.name || row.id, user: name };
+    if (!isUnlocked(row.id)) return { ...r, status: 'locked' };
+    const srv = await readOne(row);
+    if (srv.status !== 'ok') return { ...r, status: 'error', message: srv.error };
+    const u = srv.users.find(x => x.name === name);
+    if (!u) return { ...r, status: 'skipped', message: `no user ${name} on this server` };
+    if (u.keys.some(k => k.fingerprint === key.fingerprint)) return { ...r, status: 'already' };
+    try { await svc.runOrThrow(row, plans.addKeysPlan(name, [key]), `Add key for ${name}`); }
+    catch (e) { return { ...r, status: 'error', message: short(e) }; }
+    audit(row, { name, fingerprint: key.fingerprint, generated: false, fleet: true });
+    return { ...r, status: 'added' };
+  });
+}
+
+/** Where key `fingerprint` is on every readable server: one entry per server and user, with its refusal text. */
+async function findKey(rows, { fingerprint, isUnlocked }) {
+  const servers = await readAll(rows, { isUnlocked });
+  const found = [];
+  for (const srv of servers.filter(s => s.status === 'ok')) {
+    for (const u of srv.users) {
+      const k = u.keys.find(x => x.fingerprint === fingerprint);
+      if (k) found.push({ serverId: srv.id, serverName: srv.name, user: u.name, comment: k.comment || '', refused: svc.keyRemovalRefusal(srv, k) });
+    }
+  }
+  return { fingerprint, found, servers: servers.map(s => ({ id: s.id, name: s.name, status: s.status, ...(s.error ? { error: s.error } : {}) })) };
+}
+
+/**
+ * Remove key `fingerprint` from each target { serverId, user }. Targets on one server run one after another, each
+ * on a fresh read (the last-key guard must see the previous removal); servers run in parallel (FLEET_CONCURRENCY).
+ * audit(row, details) is called once per removal.
+ */
+async function removeKey(targets, { fingerprint, isUnlocked, audit }) {
+  const rows = rowsFor(targets.map(t => t.serverId));
+  const perServer = await mapLimit(rows, FLEET_CONCURRENCY, async (row) => {
+    const out = [];
+    for (const t of targets.filter(x => x.serverId === row.id)) {
+      const r = { serverId: row.id, serverName: row.name || row.id, user: t.user };
+      if (!isUnlocked(row.id)) { out.push({ ...r, status: 'locked' }); continue; }
+      try {
+        const st = svc.usersFromSections(row, P.sections(await runner.read(svc.cfgOf(row), plans.READ_USERS)));
+        const u = st.users.find(x => x.name === t.user);
+        const k = u && u.keys.find(x => x.fingerprint === fingerprint);
+        const refusal = k && svc.keyRemovalRefusal(st, k);
+        if (refusal) { out.push({ ...r, status: 'refused', message: refusal }); continue; }
+        await svc.removeUserKey(row, st, t.user, fingerprint); // 404 when the user or key is gone, 409 when the file changed
+        audit(row, { name: t.user, fingerprint, fleet: true });
+        out.push({ ...r, status: 'removed' });
+      } catch (e) {
+        out.push({ ...r, status: 'error', message: short(e) });
+      }
+    }
+    return out;
+  });
+  return perServer.flat();
+}
+
+module.exports = { FLEET_CONCURRENCY, remoteServers, mapLimit, readAll, readOne, fingerprintOf, rowsFor, addKey, findKey, removeKey };

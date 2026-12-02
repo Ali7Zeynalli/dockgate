@@ -24,6 +24,45 @@ function connectionKeyFingerprint(row) {
   } catch (e) { return null; } // best-effort: an unreadable key file means "unknown", the callers handle null
 }
 
+/** Run a plan and wait; a failed job becomes a 400 with the last lines of its error. */
+async function runOrThrow(row, plan, title) {
+  const job = await runner.runAndWait(cfgOf(row), plan, { title });
+  if (job.status !== 'done') throw P.httpError(400, String(job.error || 'Failed').trim().split('\n').slice(-3).join(' '));
+  return job;
+}
+
+/** Keys that can really log in, on accounts that are not locked (the last-key guards). */
+const loginKeyCount = (st) => st.users.filter(x => !x.locked).reduce((n, x) => n + x.keys.filter(y => P.keyCanLogIn(y)).length, 0);
+
+/** Why key k may not be removed from this server (usersState st), or null: DockGate's own key, or the last way in. */
+function keyRemovalRefusal(st, k) {
+  if (k.connectionKey) return 'DockGate uses this key to connect - it cannot be removed.';
+  // Keys that can really log in (not forced, DSA, tiny RSA or expired - P.keyCanLogIn)
+  const keysLeft = loginKeyCount(st) - (P.keyCanLogIn(k) ? 1 : 0);
+  if (!st.passwordAuth && keysLeft <= 0) return 'Password login is off and this is the last key - removing it would lock everyone out.';
+  return null;
+}
+
+/**
+ * Remove the key `fingerprint` from user `name` on this server. st: its usersFromSections, read just before.
+ * Throws httpError 404 (user / key gone), 400 (refused, or the write failed), 409 (the file changed since st).
+ * Also drops DockGate's record and private file when DockGate generated that key. The caller audits.
+ */
+async function removeUserKey(row, st, name, fingerprint) {
+  const u = st.users.find(x => x.name === name);
+  if (!u) throw P.httpError(404, 'User not found');
+  const k = u.keys.find(x => x.fingerprint === fingerprint);
+  if (!k) throw P.httpError(404, 'Key not found');
+  const refusal = keyRemovalRefusal(st, k);
+  if (refusal) throw P.httpError(400, refusal);
+  const current = await runner.read(cfgOf(row), plans.readKeysScript(name));
+  const { content, removed } = P.removeAuthorizedKey(current, fingerprint);
+  if (!removed) throw P.httpError(409, 'The key changed on the server - refresh and try again');
+  await runOrThrow(row, plans.writeKeysPlan(name, content), `Remove key from ${name}`);
+  const g = stmts.getGeneratedKey.get(row.id, name, fingerprint);
+  if (g) { removeKeyFile(g.key_path); stmts.deleteGeneratedKey.run(g.id); }
+}
+
 /** usersState of already-read sections, marked with DockGate's own user and keys (Users & keys, Servers > Users). */
 function usersFromSections(row, sec) {
   const st = P.usersState(sec);
@@ -119,4 +158,4 @@ function previousAdmin(oldUser, newUser) {
   return oldUser;
 }
 
-module.exports = { refreshConnections, generateKey, removeKeyFile, startDeployUser, previousAdmin, assertNoLeftoverSshRule, connectionKeyFingerprint, usersFromSections, cfgOf, absKey };
+module.exports = { refreshConnections, generateKey, removeKeyFile, startDeployUser, previousAdmin, assertNoLeftoverSshRule, connectionKeyFingerprint, usersFromSections, runOrThrow, loginKeyCount, keyRemovalRefusal, removeUserKey, cfgOf, absKey };
