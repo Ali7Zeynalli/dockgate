@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.53] - 2026-12-02
+
+### Fixed
+- **A hand-written SFTP block lost its arguments.** A `Match User` block written by hand with `ForceCommand internal-sftp -d /srv/up -u 0027` and the other three SFTP lines was read as DockGate's own SFTP rule, so the next SSH rule change rewrote it without `-d` / `-u`. Blocks are now compared line by line in full; such a block is kept exactly as written.
+
+---
+
 ## [2.93.52] - 2026-12-02
 
 ### Fixed
