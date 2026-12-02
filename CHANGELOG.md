@@ -2,6 +2,41 @@
 
 ---
 
+## [2.93.69] - 2026-12-02
+
+### Fixed
+- **Sync of a remote Git project with several stacks started only the first one, in the wrong folder.** Sync and Sync all ran one compose file in the repository's root folder instead of the deploy's stacks. They now start every stack of the deploy in its own folder, as the first deploy did.
+
+---
+
+## [2.93.68] - 2026-12-02
+
+### Fixed
+- **A multi-stack deploy could take over an existing project.** Each stack of a folder or Git deploy becomes a project with its own name, but only the first name was checked: a stack named like an existing project rewrote that project's record and recreated its containers from the new file. Every stack name is now checked (and two stacks can not share a name).
+
+---
+
+## [2.93.67] - 2026-12-02
+
+### Fixed
+- **Sync of a project connected to Git on this host could start it on another server.** For a project adopted or connected from a folder (and for Pull of a folder path), the Compose start read the server from the header at that moment; with another server in the header (or a switch during the pull) the containers started there. Local projects now always start on DockGate's own Docker.
+
+---
+
+## [2.93.66] - 2026-12-02
+
+### Fixed
+- **A Sync whose Compose start failed still counted as deployed** (since 2.93.61). The new commit was recorded before Compose ran, so the update badge disappeared and the scheduled sync never tried again while the old containers kept running. The commit is now recorded only after Compose started it (Sync, Sync all).
+
+---
+
+## [2.93.65] - 2026-12-02
+
+### Fixed
+- **Sync, webhook and scheduled sync failed for projects deployed with the branch field left empty** (since 2.93.61). DockGate then asked the repository for a branch named `main`, which fails for a repository whose default branch is `master` or another name. An empty branch now means the repository's default branch again.
+
+---
+
 ## [2.93.64] - 2026-12-02
 
 ### Fixed

@@ -118,21 +118,22 @@ const sh = (cwd, cmd) => execSync(cmd, { cwd, stdio: ['ignore', 'pipe', 'pipe'] 
 const G = 'git -c user.name=t -c user.email=t@t';
 
 /** A bare repo with one commit, a shallow clone of it as a local DockGate-managed Git project; returns helpers. */
-function managedGitProject(name) {
+function managedGitProject(name, { branch = 'main', metaBranch = branch } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-sync-'));
   const bare = path.join(root, 'r.git'), src = path.join(root, 'src');
   sh(root, `git init -q --bare ${bare} && git init -q ${src}`);
   fs.writeFileSync(path.join(src, 'docker-compose.yml'), YAML);
   fs.writeFileSync(path.join(src, 'app.txt'), 'v1\n');
-  sh(src, `${G} add -A && ${G} commit -qm one && git branch -M main && git push -q ${bare} main`);
+  sh(src, `${G} add -A && ${G} commit -qm one && git branch -M ${branch} && git push -q ${bare} ${branch}`);
+  sh(root, `git --git-dir=${bare} symbolic-ref HEAD refs/heads/${branch}`);
   const dir = path.join(COMPOSE_DIR, name);
-  sh(COMPOSE_DIR, `git clone -q --depth 1 --branch main file://${bare} ${dir}`);
+  sh(COMPOSE_DIR, `git clone -q --depth 1 file://${bare} ${dir}`);
   const c1 = sh(dir, 'git rev-parse HEAD');
-  fs.writeFileSync(path.join(dir, '.dockgate-git.json'), JSON.stringify({ repoUrl: `file://${bare}`, branch: 'main', serverId: 'local', deployMode: 'local', composeFile: 'docker-compose.yml', deployedCommit: c1 }));
+  fs.writeFileSync(path.join(dir, '.dockgate-git.json'), JSON.stringify({ repoUrl: `file://${bare}`, branch: metaBranch, serverId: 'local', deployMode: 'local', composeFile: 'docker-compose.yml', deployedCommit: c1 }));
   fs.writeFileSync(path.join(dir, '.dockgate-deploy.json'), JSON.stringify({ mode: 'local', serverId: 'local', workingDir: dir, composeFile: 'docker-compose.yml', source: 'git' }));
   fs.writeFileSync(path.join(dir, '.env'), 'SECRET=keep-me\n');
   fs.mkdirSync(path.join(dir, 'data')); fs.writeFileSync(path.join(dir, 'data', 'db.bin'), 'rows');
-  const push = (text) => { fs.writeFileSync(path.join(src, 'app.txt'), text); sh(src, `${G} commit -qam next && git push -q ${bare} main`); return sh(src, 'git rev-parse HEAD'); };
+  const push = (text) => { fs.writeFileSync(path.join(src, 'app.txt'), text); sh(src, `${G} commit -qam next && git push -q ${bare} ${branch}`); return sh(src, 'git rev-parse HEAD'); };
   return { dir, c1, push, head: () => sh(dir, 'git rev-parse HEAD') };
 }
 async function syncJob(name, body = {}) {
@@ -153,7 +154,10 @@ test('sync, local managed: the checkout moves to the new commit in place - .env 
   assert.strictEqual(fs.readFileSync(path.join(p.dir, '.env'), 'utf8'), 'SECRET=keep-me\n', '.env kept');
   assert.strictEqual(fs.readFileSync(path.join(p.dir, 'data', 'db.bin'), 'utf8'), 'rows', 'data kept');
   assert.strictEqual(fs.statSync(p.dir).ino, ino, 'the same folder, not a new clone');
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(p.dir, '.dockgate-git.json'), 'utf8')).deployedCommit, c2);
+  // Compose can not start here (no Docker in the test container): the deployed commit stays the old one, so the
+  // schedule tries again and the "update" badge stays until containers really run the new commit.
+  assert.strictEqual(job.status, 'error');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(p.dir, '.dockgate-git.json'), 'utf8')).deployedCommit, p.c1, 'not recorded as deployed');
   assert.match(job.log, /app\.txt/, 'the change is shown');
 });
 
@@ -223,6 +227,7 @@ test('sync all: a clean project is updated, a diverged one is skipped with the r
   assert.strictEqual(r.status, 200, JSON.stringify(r.body));
   const job = await waitJob(r.body.jobId);
   assert.strictEqual(clean.head(), c2, 'the clean one moved');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(clean.dir, '.dockgate-git.json'), 'utf8')).deployedCommit, clean.c1, 'compose failed here: not recorded as deployed');
   assert.strictEqual(div.head(), mine, 'the diverged one did not');
   assert.doesNotMatch(job.log, /reset --hard/);
   const step = job.steps.find(s => s.id === 'proj:all2');
@@ -276,4 +281,57 @@ test('remote server, project written in the editor (files in DockGate): Up / Res
     assert.strictEqual(r.remote, false, `DockGate's own folder: ${JSON.stringify(r)}`);
     assert.strictEqual(r.cwd, dir);
   } finally { dockerService.getComposeProject = orig; dockerService.setActiveServer('local'); }
+});
+
+// ---------------------------------------------------------------- final review fixes
+test('sync: a project deployed with the branch field left empty follows the repository\'s default branch (master)', async () => {
+  const p = managedGitProject('defbr1', { branch: 'master', metaBranch: '' });
+  const c2 = p.push('v2\n');
+  const job = await syncJob('defbr1');
+  assert.doesNotMatch(String(job.error || ''), /couldn't find remote ref/, job.log);
+  assert.strictEqual(p.head(), c2);
+});
+
+test('sync, connected local project: with a remote server in the header, Compose still runs on the local daemon', async () => {
+  const p = connectedGitProject('conn3');
+  p.push('v2\n');
+  dockerService.setActiveServer('srvb');
+  try {
+    const job = await syncJob('conn3');
+    assert.match(job.log, /docker compose/, `reached the compose step: ${job.log}`);
+    assert.doesNotMatch(String(job.error || ''), /key-based SSH server/, 'not sent to the remote server in the header');
+  } finally { dockerService.setActiveServer('local'); }
+});
+
+test('first deploy, several stacks: a stack named like an existing project is refused, that project untouched', async () => {
+  const other = project('taken1', { 'docker-compose.yml': YAML, 'data/keep.txt': 'precious', '.dockgate-deploy.json': JSON.stringify({ mode: 'local', serverId: 'local', workingDir: '/x', composeFile: 'docker-compose.yml', source: 'folder' }) });
+  const s = await request(app).post('/api/compose/deploy-folder-start').send({ project: 'multi1' });
+  assert.strictEqual(s.status, 200, JSON.stringify(s.body));
+  for (const f of ['a/docker-compose.yml', 'b/docker-compose.yml']) await request(app).post('/api/compose/deploy-folder-file').send({ uploadId: s.body.uploadId, path: f, b64: Buffer.from(YAML).toString('base64') });
+  const f = await request(app).post('/api/compose/deploy-folder-finish').send({ uploadId: s.body.uploadId, up: false, plan: { createNets: [], stacks: [{ name: 'multi1', composeFile: 'a/docker-compose.yml', services: [] }, { name: 'taken1', composeFile: 'b/docker-compose.yml', services: [] }] } });
+  assert.strictEqual(f.status, 409, JSON.stringify(f.body));
+  assert.match(f.body.error, /"taken1" already exists/);
+  assert.strictEqual(fs.readFileSync(path.join(other, 'data/keep.txt'), 'utf8'), 'precious');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(other, '.dockgate-deploy.json'), 'utf8')).workingDir, '/x', 'its record is not rewritten');
+});
+
+test('sync and sync all, remote Git project with several stacks: every stack is started in its own folder', async () => {
+  const root = '/home/deploy/.dockgate/projects/rp1';
+  project('rp1', {
+    '.dockgate-git.json': JSON.stringify({ repoUrl: 'https://example.invalid/r.git', branch: 'main', serverId: 'srvb', deployMode: 'remote', remotePath: root, composeFile: 'deploy/docker-compose.yml', deployedCommit: '', plan: { createNets: [], stacks: [{ name: 'rp1', composeFile: 'deploy/docker-compose.yml', services: [] }, { name: 'rp1-worker', composeFile: 'worker/compose.yml', services: [] }] } }),
+    '.dockgate-deploy.json': JSON.stringify({ mode: 'remote', serverId: 'srvb', remotePath: `${root}/deploy`, composeFile: 'docker-compose.yml', source: 'git' }),
+  });
+  remoteActive = true;
+  const calls = [];
+  const orig = remoteCompose.runComposeInRemoteDir;
+  remoteCompose.runComposeInRemoteDir = async (s, cwd, proj, args) => { calls.push(`${proj}@${cwd} ${args.slice(0, 2).join(' ')}`); return ''; };
+  dockerService.setActiveServer('srvb');
+  try {
+    await syncJob('rp1');
+    assert.deepStrictEqual(calls, [`rp1@${root}/deploy -f docker-compose.yml`, `rp1-worker@${root}/worker -f compose.yml`], 'Sync');
+    calls.length = 0;
+    const r = await request(app).post('/api/compose/git-sync-all').send({});
+    await waitJob(r.body.jobId);
+    assert.deepStrictEqual(calls.filter(c => c.startsWith('rp1')), [`rp1@${root}/deploy -f docker-compose.yml`, `rp1-worker@${root}/worker -f compose.yml`], 'Sync all');
+  } finally { remoteCompose.runComposeInRemoteDir = orig; dockerService.setActiveServer('local'); }
 });
