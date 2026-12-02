@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.93] - 2026-12-02
+
+### Added
+- **Mirror engine for projects kept in DockGate** (groundwork, not yet used by a page): compares DockGate's files, the files it copied last time and the server's files, copies only what changed, never touches files the server made itself, and refuses when a copied file was changed by hand on the server until you choose to overwrite it or keep the server's version.
+
+---
+
 ## [2.93.92] - 2026-12-02
 
 ### Changed

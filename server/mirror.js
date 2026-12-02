@@ -1,0 +1,156 @@
+'use strict';
+/**
+ * Deploy Phase 2b: a project kept "In DockGate" for an SSH server. DockGate's folder is the primary copy; before
+ * every deploy its files are pushed to the server folder. Three hash sets decide what happens to each file:
+ * DockGate's files now, the files DockGate pushed last time (the manifest), and the server's files now.
+ * A file the server changed by hand since the last push is a drift - never overwritten without a choice; files the
+ * server made itself (data, a .env created there) are never in the manifest and never touched.
+ * The server side goes through an adapter: { hashes(rels), put(rel, abs, mode), get(rel, abs), remove(rels), writeText(rel, text) }.
+ */
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const MANIFEST = '.dockgate-mirror.json';
+const COMMIT_FILE = '.dockgate-commit';
+const RECORD = /^\.dockgate-/; // DockGate's own top-level records (deploy / git / mirror records, moved-aside folders)
+
+const httpError = (message, statusCode, extra = {}) => Object.assign(new Error(message), { statusCode }, extra);
+const sha256 = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+
+/** A relative path the mirror may write: no absolute path, no "..", no newline / backslash (the SSH listing can not carry them). */
+function assertSafeRel(rel) {
+  const s = String(rel);
+  if (!s || s.startsWith('/') || s.split('/').some(p => p === '..' || p === '') || /[\n\r\\]/.test(s)) {
+    throw httpError(`The file name "${s.replace(/[\n\r]/g, '\\n')}" can not be copied to the server (a newline, a backslash or "..")`, 400);
+  }
+  return s;
+}
+
+/**
+ * The files of DockGate's copy: rel -> { sha, abs, mode }. Skips every .git folder, the top-level .dockgate-*
+ * records and symlinks (a link could point anywhere on DockGate's disk). A missing folder has no files.
+ */
+function localFiles(dir) {
+  const out = new Map();
+  const walk = (cur, rel) => {
+    let entries;
+    try { entries = fs.readdirSync(cur, { withFileTypes: true }); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
+    for (const ent of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const r = rel ? `${rel}/${ent.name}` : ent.name;
+      if (ent.name === '.git') continue;
+      if (!rel && RECORD.test(ent.name)) continue;
+      if (ent.isSymbolicLink()) continue;
+      const abs = path.join(cur, ent.name);
+      if (ent.isDirectory()) { walk(abs, r); continue; }
+      if (!ent.isFile()) continue;
+      assertSafeRel(r);
+      out.set(r, { sha: sha256(abs), abs, mode: fs.statSync(abs).mode & 0o777 });
+    }
+  };
+  walk(dir, '');
+  return out;
+}
+
+/**
+ * What a push does, from three objects rel -> sha (a missing key = no such file):
+ * local (DockGate now), pushed (the last push), server (the server now). Returns { upload, remove, drift }.
+ */
+function planMirror({ local, pushed, server }) {
+  const upload = [], remove = [], drift = [];
+  for (const rel of Object.keys(local).sort()) {
+    const l = local[rel], p = pushed[rel], s = server[rel];
+    if (s === l) continue; // already there
+    if (p === undefined) { if (s === undefined) upload.push(rel); else drift.push({ path: rel, kind: 'server-only' }); continue; }
+    if (s === undefined) drift.push({ path: rel, kind: 'deleted' });
+    else if (s === p) upload.push(rel);
+    else drift.push({ path: rel, kind: 'changed' });
+  }
+  for (const rel of Object.keys(pushed).sort()) {
+    if (rel in local) continue;
+    const s = server[rel];
+    if (s === undefined) continue; // gone on both sides
+    if (s === pushed[rel]) remove.push(rel); else drift.push({ path: rel, kind: 'changed' });
+  }
+  return { upload, remove, drift };
+}
+
+function readManifest(localDir) {
+  try { const m = JSON.parse(fs.readFileSync(path.join(localDir, MANIFEST), 'utf8')); return m && typeof m.files === 'object' && m.files ? m : { files: {} }; }
+  catch (e) { return { files: {} }; } // no push yet (or a damaged record): every server file counts as the server's own
+}
+function writeManifest(localDir, files) {
+  fs.writeFileSync(path.join(localDir, MANIFEST), JSON.stringify({ files, at: Date.now() }, null, 2));
+}
+
+const shas = (map) => Object.fromEntries([...map].map(([rel, f]) => [rel, f.sha]));
+
+async function current(adapter, localDir) {
+  const local = localFiles(localDir);
+  const pushed = readManifest(localDir).files;
+  const rels = [...new Set([...local.keys(), ...Object.keys(pushed)])];
+  rels.forEach(assertSafeRel);
+  const server = rels.length ? await adapter.hashes(rels) : {};
+  return { local, pushed, server, plan: planMirror({ local: shas(local), pushed, server }) };
+}
+
+/** The push plan without changing anything: { upload, remove, drift }. */
+async function checkMirror(adapter, localDir) { return (await current(adapter, localDir)).plan; }
+
+function driftMessage(drift) {
+  const list = drift.slice(0, 10).map(d => `${d.path} (${d.kind})`).join(', ') + (drift.length > 10 ? ` and ${drift.length - 10} more` : '');
+  return `The server copy was changed by hand since DockGate last copied it: ${list}. Choose: overwrite it with DockGate's version, or keep the server's version.`;
+}
+
+/**
+ * Push DockGate's copy (localDir) to the server through `adapter`. choice: undefined (a drift refuses with 409
+ * { mirrorDrift }), 'overwrite' (DockGate's version wins) or 'keep' (the server's version comes into DockGate).
+ * commit: written to the server's .dockgate-commit. Returns { uploaded, removed, kept, drift }.
+ */
+async function applyMirror(adapter, localDir, { choice, log = () => {}, commit = '' } = {}) {
+  if (choice !== undefined && choice !== null && choice !== 'overwrite' && choice !== 'keep') throw httpError('mirror must be "overwrite" or "keep"', 400);
+  const { local, plan } = await current(adapter, localDir);
+  if (plan.drift.length && !choice) throw httpError(driftMessage(plan.drift), 409, { mirrorDrift: plan.drift });
+  const upload = [...plan.upload], remove = [...plan.remove];
+  let kept = 0;
+  for (const d of plan.drift) {
+    if (choice === 'overwrite') { if (local.has(d.path)) upload.push(d.path); else remove.push(d.path); continue; }
+    const abs = path.join(localDir, d.path);
+    if (d.kind === 'deleted') fs.rmSync(abs, { force: true });
+    else await adapter.get(d.path, abs);
+    kept++;
+  }
+  for (const rel of upload) { const f = local.get(rel); await adapter.put(rel, f.abs, f.mode); }
+  if (remove.length) await adapter.remove(remove);
+  await adapter.writeText(COMMIT_FILE, commit ? `${commit}\n` : '');
+  writeManifest(localDir, shas(localFiles(localDir)));
+  if (upload.length || remove.length || kept) log(`Copied to the server: ${upload.length} file(s) up, ${remove.length} removed${kept ? `, ${kept} taken from the server` : ''}\n`);
+  return { uploaded: upload.length, removed: remove.length, kept, drift: plan.drift };
+}
+
+/** The adapter over a local folder (tests; the same contract the SSH adapter keeps). */
+function fsAdapter(root) {
+  const at = (rel) => path.join(root, assertSafeRel(rel));
+  return {
+    async hashes(rels) {
+      const out = {};
+      for (const rel of rels) { try { if (fs.lstatSync(at(rel)).isFile()) out[rel] = sha256(at(rel)); } catch (e) { /* no such file on this side */ } }
+      return out;
+    },
+    async put(rel, abs, mode) { fs.mkdirSync(path.dirname(at(rel)), { recursive: true }); fs.copyFileSync(abs, at(rel)); if (mode) fs.chmodSync(at(rel), mode); },
+    async get(rel, abs) { fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.copyFileSync(at(rel), abs); },
+    async remove(rels) { for (const rel of rels) fs.rmSync(at(rel), { force: true }); },
+    async writeText(rel, text) { fs.mkdirSync(root, { recursive: true }); fs.writeFileSync(at(rel), text); },
+  };
+}
+
+const locks = new Set();
+/** One push per server folder at a time (two would interleave uploads and both write the manifest). */
+function lockMirror(key) {
+  if (locks.has(key)) throw httpError('DockGate is copying this project to the server already - wait for it to finish', 409, { busy: true });
+  locks.add(key);
+  let released = false;
+  return () => { if (!released) { released = true; locks.delete(key); } };
+}
+
+module.exports = { MANIFEST, COMMIT_FILE, localFiles, planMirror, checkMirror, applyMirror, fsAdapter, lockMirror, assertSafeRel, readManifest, writeManifest };
