@@ -1319,6 +1319,17 @@ router.post('/deploy-folder-finish', async (req, res) => {
 
     let composeFile;
     if (plan && Array.isArray(plan.stacks) && plan.stacks.length) {
+      // Each stack becomes a project of its own name: on a first deploy none of them may take over an existing
+      // project (its record, its containers, later its folder on Delete) - the start only checked u.project.
+      const names = plan.stacks.map(s => String((s && s.name) || ''));
+      if (new Set(names).size !== names.length) throw Object.assign(new Error('Two stacks have the same name - give each one its own name'), { statusCode: 400 });
+      if (!(u.deploy && u.deploy.update)) {
+        for (const n of names.filter(x => x !== u.project && validateProjectName(x))) {
+          if (await dockerService.getComposeProject(n).then(p => p.total > 0).catch(() => false)) throw Object.assign(new Error(`A project named "${n}" already exists - give this stack another name`), { statusCode: 409, projectExists: true });
+          const taken = existingProject(n);
+          if (taken) throw existingProjectError(n, taken);
+        }
+      }
       // Multi-stack PLAN: validate each selected stack's compose file (exists in staging + parses).
       for (const s of plan.stacks) {
         if (!validateProjectName(s.name || '')) throw Object.assign(new Error(`Invalid stack name "${s.name}" (a-z, 0-9, _, -)`), { statusCode: 400 });

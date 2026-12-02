@@ -302,3 +302,15 @@ test('sync, connected local project: with a remote server in the header, Compose
     assert.doesNotMatch(String(job.error || ''), /key-based SSH server/, 'not sent to the remote server in the header');
   } finally { dockerService.setActiveServer('local'); }
 });
+
+test('first deploy, several stacks: a stack named like an existing project is refused, that project untouched', async () => {
+  const other = project('taken1', { 'docker-compose.yml': YAML, 'data/keep.txt': 'precious', '.dockgate-deploy.json': JSON.stringify({ mode: 'local', serverId: 'local', workingDir: '/x', composeFile: 'docker-compose.yml', source: 'folder' }) });
+  const s = await request(app).post('/api/compose/deploy-folder-start').send({ project: 'multi1' });
+  assert.strictEqual(s.status, 200, JSON.stringify(s.body));
+  for (const f of ['a/docker-compose.yml', 'b/docker-compose.yml']) await request(app).post('/api/compose/deploy-folder-file').send({ uploadId: s.body.uploadId, path: f, b64: Buffer.from(YAML).toString('base64') });
+  const f = await request(app).post('/api/compose/deploy-folder-finish').send({ uploadId: s.body.uploadId, up: false, plan: { createNets: [], stacks: [{ name: 'multi1', composeFile: 'a/docker-compose.yml', services: [] }, { name: 'taken1', composeFile: 'b/docker-compose.yml', services: [] }] } });
+  assert.strictEqual(f.status, 409, JSON.stringify(f.body));
+  assert.match(f.body.error, /"taken1" already exists/);
+  assert.strictEqual(fs.readFileSync(path.join(other, 'data/keep.txt'), 'utf8'), 'precious');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(other, '.dockgate-deploy.json'), 'utf8')).workingDir, '/x', 'its record is not rewritten');
+});

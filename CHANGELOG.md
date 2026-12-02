@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.68] - 2026-12-02
+
+### Fixed
+- **A multi-stack deploy could take over an existing project.** Each stack of a folder or Git deploy becomes a project with its own name, but only the first name was checked: a stack named like an existing project rewrote that project's record and recreated its containers from the new file. Every stack name is now checked (and two stacks can not share a name).
+
+---
+
 ## [2.93.67] - 2026-12-02
 
 ### Fixed
