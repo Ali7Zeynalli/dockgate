@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.103] - 2026-12-03
+
+### Security
+- **Copying a project kept in DockGate to its server no longer goes through symbolic links on the server.** A container could replace a copied file (or its folder) with a link to, for example, `/etc/passwd`; "Overwrite" then wrote through the link and "Keep" read the linked file into DockGate. Such a file is now refused with its name, whatever the choice. A file DockGate can not read on the server is reported as an error instead of being treated as missing, and an answer from the server that was cut short is an error too.
+
+---
+
 ## [2.93.102] - 2026-12-03
 
 ### Fixed
