@@ -382,10 +382,11 @@ function accessPlan({ id, content, test, portChange, verify }) {
   });
   if (verify && verify.length) {
     const putBack = `if {{S}}test -f ${prev}; then {{S}}mv -f ${prev} ${DROPIN}; else {{S}}rm -f ${DROPIN}; fi; [ -f ${lprev} ] && {{S}}mv -f ${lprev} ${LEGACY}`;
-    const checks = verify.map(({ user, password, denied }) => {
+    const checks = verify.map(({ user, password, denied, sftp }) => {
       if (!P.validExistingUsername(user)) throw P.httpError(400, 'Invalid username in SSH rules');
       const conds = [];
       if (typeof password === 'boolean') conds.push(`echo "$T" | grep -qx 'passwordauthentication ${password ? 'yes' : 'no'}'`);
+      if (sftp) conds.push(`echo "$T" | grep -qx 'forcecommand internal-sftp'`);
       const inDeny = `echo "$T" | grep -i '^denyusers ' | tr ' ' '\\n' | grep -qx ${user}`;
       conds.push(denied ? inDeny : `! { ${inDeny}; }`);
       return `T=$({{S}}sshd -T -C user=${user},host=dockgate,addr=127.0.0.1 2>/dev/null); { ${conds.join(' && ')}; } || { ${putBack}; echo "SSH rule check failed for ${user} - nothing was applied"; exit 1; }`;

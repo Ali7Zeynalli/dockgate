@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.41] - 2026-12-02
+
+### Added
+- **SSH login: SFTP only.** A user can be limited to file transfer over SFTP (no shell, no tunnels, no terminal) - in Edit > SSH login and through `POST .../users/:name/ssh` with mode `sftp`. It is applied like the other SSH rules (checked with sshd, 120 s rollback); refused for the user DockGate connects as and for the last admin, and an SFTP-only admin no longer counts as one who can administer the server.
+
+---
+
 ## [2.93.40] - 2026-12-02
 
 ### Fixed

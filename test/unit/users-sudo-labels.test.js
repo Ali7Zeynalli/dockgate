@@ -80,3 +80,8 @@ test('keys: badges for source, end date, forwarding and weak keys', () => {
   assert.deepEqual(keyBadges({ opts: { from: null, expiryTime: '202612020930', noForwarding: false } }, today), ['until 2026-12-01'], 'with a time: the day before');
   assert.deepEqual(keyBadges({}, today), []);
 });
+
+test('users: SFTP-only login text', () => {
+  const { sshLoginText } = load();
+  assert.equal(sshLoginText({ sshLogin: 'sftp', sshRule: 'sftp' }), 'SFTP only (rule)');
+});

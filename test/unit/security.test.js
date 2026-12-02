@@ -845,3 +845,15 @@ test('sessions: ending one re-checks on the server that the pid is still that us
   for (const bad of [0, 1, -5, 1.5, '12;rm', 'abc']) assert.throws(() => plans.endSessionPlan(bad, 'bob', 'pts/0'), e => e.statusCode === 400, String(bad));
   assert.throws(() => plans.endSessionPlan(1234, 'bob', 'pts/0;id'), e => e.statusCode === 400);
 });
+
+// ---------------------------------------------------------------- phase 7: sftp-only rule
+test('sftp rule: the Match block DockGate writes, read back; a hand-written ForceCommand block is kept', () => {
+  const conf = P.buildAccessConf({ userRules: { sam: 'sftp' } });
+  assert.equal(conf.slice(conf.indexOf('Match User sam')), ['Match User sam', '    ForceCommand internal-sftp', '    AllowTcpForwarding no', '    X11Forwarding no', '    PermitTTY no', ''].join('\n'));
+  assert.deepEqual(P.parseAccessConf(conf).userRules, { sam: 'sftp' });
+  const hand = P.parseAccessConf('Match User bob\n    ForceCommand /usr/local/bin/backup\n');
+  assert.deepEqual(hand.userRules, {});
+  assert.match(P.buildAccessConf(hand), /^Match User bob\n {4}ForceCommand \/usr\/local\/bin\/backup$/m, 'kept as written');
+  const plan = plans.accessPlan({ id: 'x9', content: conf, test: { username: 'deploy' }, verify: [{ user: 'sam', password: null, denied: false, sftp: true }] });
+  assert.match(plan.steps.find(s => /effective SSH rules/.test(s.label)).cmd, /grep -qx 'forcecommand internal-sftp'/);
+});

@@ -237,7 +237,7 @@ const loginKeyCount = (st) => st.users.filter(x => !x.locked).reduce((n, x) => n
 const findUser = (st, name) => { const u = st.users.find(x => x.name === name); if (!u) throw P.httpError(404, 'User not found'); return u; };
 // People who can still administer the server: full sudo (limited sudo, e.g. docker only, does not count),
 // not locked and not blocked from SSH.
-const activeSudoers = (st) => st.users.filter(x => x.uid !== 0 && x.sudo && x.sudoMode !== 'limited' && !x.locked && x.sshRule !== 'blocked');
+const activeSudoers = (st) => st.users.filter(x => x.uid !== 0 && x.sudo && x.sudoMode !== 'limited' && !x.locked && x.sshRule !== 'blocked' && x.sshRule !== 'sftp'); // SFTP only: no shell
 /** True when u is the only person left who can administer the server (then lock / delete / sudo off are refused). */
 const isLastAdmin = (st, u) => { const admins = activeSudoers(st); return admins.length <= 1 && admins.includes(u); };
 async function runOrThrow(row, plan, title) {
@@ -548,7 +548,7 @@ router.delete('/:id/users/:name/password', send(async (req) => {
 // SSH login per user: null = server default, 'keys' = keys only, 'password' = keys and password, 'blocked'.
 // Written into DockGate's sshd drop-in (DenyUsers / Match User), checked with sshd -T for this user and
 // DockGate's own, then applied with the 120 s rollback and a new login as DockGate's user.
-const SSH_MODES = [null, 'keys', 'password', 'blocked'];
+const SSH_MODES = [null, 'keys', 'password', 'blocked', 'sftp'];
 const PER_USER_SSH_MIN = [8, 2]; // Match blocks in a drop-in checked on OpenSSH 8.2 and 9.2
 const sshAtLeast = (v, [maj, min]) => { const m = /^(\d+)\.(\d+)/.exec(String(v || '')); return !!m && (Number(m[1]) > maj || (Number(m[1]) === maj && Number(m[2]) >= min)); };
 
@@ -557,7 +557,7 @@ router.post('/:id/users/:name/ssh', send(async (req) => {
   const name = req.params.name;
   if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
   const mode = (req.body || {}).mode === undefined ? null : req.body.mode;
-  if (!SSH_MODES.includes(mode)) throw P.httpError(400, 'SSH login must be default, keys, password or blocked');
+  if (!SSH_MODES.includes(mode)) throw P.httpError(400, 'SSH login must be default, keys, password, blocked or sftp');
   requireConfirm(req.body);
   const sec = await readState(row, `${plans.READ_ACCESS}; ${plans.READ_USERS}`);
   const state = P.accessState(sec);
@@ -571,20 +571,20 @@ router.post('/:id/users/:name/ssh', send(async (req) => {
   if (!orphan) {
     const u = findUser(st, name);
     if (u.uid === 0) throw P.httpError(400, 'Use the root login setting for root');
-    if (u.isConnection && mode === 'blocked') throw P.httpError(400, 'DockGate connects as this user - it cannot be blocked.');
+    if (u.isConnection && (mode === 'blocked' || mode === 'sftp')) throw P.httpError(400, `DockGate connects as this user - it cannot be ${mode === 'sftp' ? 'limited to SFTP' : 'blocked'}.`);
     if (u.isConnection && mode === 'keys' && !row.key_path) throw P.httpError(400, 'DockGate logs in as this user with a password - create a deploy user (SSH key) first.');
     if (mode === 'keys' && !u.keys.some(k => !k.forced)) throw P.httpError(400, `${name} has no SSH key to log in with - add one first.`);
-    if (mode === 'blocked' && isLastAdmin(st, u)) throw P.httpError(400, 'This is the last admin who can log in over SSH - blocking it would leave nobody who can administer the server.');
+    if ((mode === 'blocked' || mode === 'sftp') && isLastAdmin(st, u)) throw P.httpError(400, 'This is the last admin who can log in over SSH - this would leave nobody who can administer the server.');
   }
   // Rules only for users still on the server (a rule for a missing user is harmless, so it is dropped here).
   const listed = new Set(st.users.map(x => x.name));
   const userRules = Object.fromEntries(Object.entries(current).filter(([n]) => listed.has(n) && n !== name));
   if (mode) userRules[name] = mode;
   const content = P.buildAccessConf({ ...state.dropin, userRules });
-  const verify = [{ user: name, password: mode === 'keys' ? false : mode === 'password' ? true : null, denied: mode === 'blocked' }];
+  const verify = [{ user: name, password: mode === 'keys' ? false : mode === 'password' ? true : null, denied: mode === 'blocked', sftp: mode === 'sftp' }];
   if (row.username !== name && P.validExistingUsername(row.username)) verify.push({ user: row.username, password: null, denied: false });
   const plan = plans.accessPlan({ id: newId(), content, test: { port: row.port || 22, username: row.username }, verify });
-  const label = { keys: 'keys only', password: 'keys and password', blocked: 'blocked' }[mode] || 'the server default';
+  const label = { keys: 'keys only', password: 'keys and password', blocked: 'blocked', sftp: 'SFTP only' }[mode] || 'the server default';
   const jobId = runner.startPlan(cfgOf(row), plan, {
     title: `SSH login for ${name}`,
     successText: `SSH login for ${name}: ${label}.`,

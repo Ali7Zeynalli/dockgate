@@ -814,3 +814,26 @@ test('review7: a DSA key does not count as the last login key; 409 when the key 
   r = await request(app).put('/api/servers/srv/users/bob/keys/options').send({ fingerprint: fpA, from: ['192.168.1.10/24'] });
   assert.strictEqual(r.status, 400, 'checked before reading the server');
 });
+
+// ---- phase 7: sftp-only rule
+test('sftp rule: set for bob (verified), refused for DockGate\'s own user, shown in the users list', async () => {
+  fixture = SSH_FIXTURE();
+  let r = await setSsh('bob', 'sftp');
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.match(dropinOf(started.at(-1)), /^Match User bob\n {4}ForceCommand internal-sftp$/m);
+  assert.match(started.at(-1).steps.find(s => /effective SSH rules/.test(s.label)).cmd, /user=bob,[^;]*; \{ echo "\$T" \| grep -qx 'forcecommand internal-sftp'/);
+  r = await setSsh('deploy', 'sftp');
+  assert.strictEqual(r.status, 400); assert.match(r.body.error, /DockGate connects as this user/);
+  fixture = SSH_FIXTURE({ dropin: 'PasswordAuthentication yes\nMatch User bob\n    ForceCommand internal-sftp\n    AllowTcpForwarding no\n    X11Forwarding no\n    PermitTTY no\n' });
+  r = await request(app).get('/api/servers/srv/users');
+  assert.strictEqual(r.body.users.find(u => u.name === 'bob').sshLogin, 'sftp');
+});
+
+test('sftp rule: the last admin cannot be limited to SFTP, and an SFTP-only admin does not count as one', async () => {
+  fixture = SSH_FIXTURE({ admins: 'alice' });
+  let r = await setSsh('alice', 'sftp');
+  assert.strictEqual(r.status, 400); assert.match(r.body.error, /last admin/);
+  fixture = SSH_FIXTURE({ admins: 'alice,bob', dropin: 'PasswordAuthentication yes\nMatch User alice\n    ForceCommand internal-sftp\n    AllowTcpForwarding no\n    X11Forwarding no\n    PermitTTY no\n' });
+  r = await request(app).put('/api/servers/srv/users/bob').send({ locked: true });
+  assert.strictEqual(r.status, 400, 'alice is SFTP only - bob is the last admin'); assert.match(r.body.error, /last active sudo user/);
+});

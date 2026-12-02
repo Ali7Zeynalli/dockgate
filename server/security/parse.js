@@ -140,7 +140,9 @@ function parseAccessConf(text) {
     if (!block) return;
     const mu = /^Match\s+User\s+(\S+)$/.exec(block.head);
     const pw = block.lines.find(([k]) => k === 'PasswordAuthentication');
+    const asText = block.lines.map(([k, v]) => `${k} ${v}`).join('\n');
     if (mu && validExistingUsername(mu[1]) && pw && block.lines.every(([k]) => MANAGED_MATCH_KEYS.has(k))) s.userRules[mu[1]] = pw[1] === 'yes' ? 'password' : 'keys';
+    else if (mu && validExistingUsername(mu[1]) && asText === SFTP_BLOCK.join('\n')) s.userRules[mu[1]] = 'sftp'; // exactly DockGate's block
     else s.keptBlocks.push([block.head, ...block.lines.map(([, , raw]) => `    ${raw}`)].join('\n'));
     block = null;
   };
@@ -191,7 +193,9 @@ function buildAccessConf(s) {
   return lines.join('\n') + '\n';
 }
 
-const USER_RULE_MODES = ['keys', 'password', 'blocked'];
+const USER_RULE_MODES = ['keys', 'password', 'blocked', 'sftp'];
+// "SFTP only": files over SFTP, no shell, no tunnels, no terminal (checked on a real Debian 12 sshd).
+const SFTP_BLOCK = ['ForceCommand internal-sftp', 'AllowTcpForwarding no', 'X11Forwarding no', 'PermitTTY no'];
 /**
  * Per-user SSH rules, always last in the file: one global DenyUsers line (Blocked), then a Match User block
  * per Keys only / Keys and password user. A Match block ends with the file (checked on OpenSSH 8.2 and 9.2),
@@ -202,13 +206,14 @@ function userRuleLines(rules, keptDeny = [], keptBlocks = []) {
   const entries = Object.entries(rules || {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   for (const [name, mode] of entries) {
     if (!validExistingUsername(name)) throw httpError(400, 'Invalid username in SSH rules');
-    if (!USER_RULE_MODES.includes(mode)) throw httpError(400, 'SSH login must be keys, password or blocked');
+    if (!USER_RULE_MODES.includes(mode)) throw httpError(400, 'SSH login must be keys, password, blocked or sftp');
   }
   const out = [];
   const denied = [...entries.filter(([, m]) => m === 'blocked').map(([n]) => n), ...(keptDeny || [])];
   if (denied.length) out.push(`DenyUsers ${denied.join(' ')}`);
   for (const [name, mode] of entries) {
     if (mode === 'blocked') continue;
+    if (mode === 'sftp') { out.push(`Match User ${name}`, ...SFTP_BLOCK.map(l => `    ${l}`)); continue; }
     const v = mode === 'password' ? 'yes' : 'no';
     out.push(`Match User ${name}`, `    PasswordAuthentication ${v}`, `    KbdInteractiveAuthentication ${v}`);
   }

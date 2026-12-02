@@ -329,7 +329,7 @@ function sudoSourceText(s) {
   return /cloud-init/.test(file) ? 'cloud-init' : file;
 }
 const sudoSourcesLine = (u) => (u.sudoSources || []).map(sudoSourceText).join(', ');
-const SSH_LOGIN_TEXT = { blocked: 'Blocked', keys: 'Keys only', password: 'Keys and password' };
+const SSH_LOGIN_TEXT = { blocked: 'Blocked', keys: 'Keys only', password: 'Keys and password', sftp: 'SFTP only' };
 /** SSH login cell text (server: parse.usersState sshLogin / sshRule); "(rule)" = set for this user. */
 function sshLoginText(u) { return `${SSH_LOGIN_TEXT[u.sshLogin] || 'Keys only'}${u.sshRule ? ' (rule)' : ''}`; }
 const sshLoginCell = (u) => {
@@ -673,7 +673,7 @@ function openUserPerms(serverId, u, reload, perUserSsh) {
       <span class="ui-help">Only start, stop and restart of exactly these. ssh, fail2ban, the firewall, targets (reboot, rescue) and templates (name@) are refused.</span></div>
     <div class="settings-row" style="padding:8px 0"><div><div class="settings-row-label">Docker</div><div class="settings-row-desc">docker group - root-equivalent: anyone in it can become root</div></div><div class="toggle ${u.docker ? 'active' : ''}" id="up-docker" role="switch" tabindex="0"></div></div>
     <div class="settings-row" style="padding:8px 0"><div><div class="settings-row-label">Read logs</div><div class="settings-row-desc">adm and systemd-journal groups: /var/log and journalctl, read only, no sudo. The logs hold every user's sudo commands and failed logins (sometimes a mistyped password).</div></div><div class="toggle ${u.logs ? 'active' : ''}" id="up-logs" role="switch" tabindex="0"></div></div>
-    <div class="ui-field" style="margin-top:8px"><span class="ui-label">SSH login</span><div class="ui-seg">${[['', 'Server default'], ['keys', 'Keys only'], ['password', 'Keys and password'], ['blocked', 'Blocked']].map(([k, l]) => `<button type="button" data-ssh="${k}" aria-pressed="${(u.sshRule || '') === k}"${perUserSsh ? '' : ' disabled'}>${l}</button>`).join('')}</div>
+    <div class="ui-field" style="margin-top:8px"><span class="ui-label">SSH login</span><div class="ui-seg">${[['', 'Server default'], ['keys', 'Keys only'], ['password', 'Keys and password'], ['sftp', 'SFTP only'], ['blocked', 'Blocked']].map(([k, l]) => `<button type="button" data-ssh="${k}" aria-pressed="${(u.sshRule || '') === k}"${perUserSsh ? '' : ' disabled'}>${l}</button>`).join('')}</div>
       <span class="ui-help">${perUserSsh ? `Now: ${escapeHtml(sshLoginText(u))}. A change is tested with a new login and rolled back after 120 s if it fails.` : 'Needs OpenSSH 8.2 or newer on this server.'}</span></div>
     <div data-err style="margin-top:10px"></div>`, []);
   const ov = m.overlay;
