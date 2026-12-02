@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.31] - 2026-12-02
+
+### Added
+- **Users & keys: open sessions and activity.** A new *Open SSH sessions* table shows who is logged in now (terminal, address, for how long) with **End** (never DockGate's own connection). Each user has **Activity...**: SSH logins (logged in with a key or password, wrong password, key refused, no such user) and sudo commands of the last 30 days, when each key was last used, and **End all sessions...**.
+
+---
+
 ## [2.93.30] - 2026-12-02
 
 ### Added
