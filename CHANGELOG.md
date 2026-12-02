@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.90] - 2026-12-02
+
+### Fixed
+- **A project folder could be chosen inside another project's folder, or outside `/opt/stacks` through a symlink.** Deleting the outer project with its files then removed the inner one too, and a symlink under `/opt/stacks` could point the files anywhere on the host. A chosen folder inside or around another project's folder is now refused with that project's name, and the folder must really be inside `/opt/stacks` after following symlinks.
+
+---
+
 ## [2.93.89] - 2026-12-02
 
 ### Fixed

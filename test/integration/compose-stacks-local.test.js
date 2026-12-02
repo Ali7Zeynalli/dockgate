@@ -214,3 +214,14 @@ test('a failed Git clone "On the server" leaves a folder it did not make (an emp
   assert.strictEqual(r2.status, 400);
   assert.ok(!fs.existsSync(path.join(STACKS, 'gfail2')), 'a folder this deploy made is removed again');
 });
+
+test('a chosen folder may not sit inside (or around) another project\'s folder, nor leave the stacks folder through a symlink', async () => {
+  const { placeFor } = require('../../server/routes/compose');
+  assert.ok(fs.existsSync(path.join(STACKS, 'gshop')), 'gshop was deployed above');
+  await assert.rejects(placeFor({ place: 'server', folder: path.join(STACKS, 'gshop', 'new') }, null, 'inner'), e => e.statusCode === 409 && /gshop/.test(e.message));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-outside-'));
+  fs.symlinkSync(outside, path.join(STACKS, 'escape'));
+  await assert.rejects(placeFor({ place: 'server', folder: path.join(STACKS, 'escape', 'proj') }, null, 'proj'), e => e.statusCode === 400 && /inside/.test(e.message));
+  const ok = await placeFor({ place: 'server', folder: path.join(STACKS, 'teams', 'web') }, null, 'web');
+  assert.strictEqual(ok.folder, path.join(STACKS, 'teams', 'web'));
+});

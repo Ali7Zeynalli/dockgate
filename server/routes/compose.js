@@ -70,6 +70,22 @@ const STACKS_MISSING = `"On the server" for this host needs the folder ${STACKS_
  * 'dockgate' = DockGate's own folder. Remote: 'server' = ~/.dockgate/projects/<name> or a chosen absolute folder;
  * 'dockgate' (a mirror) comes in Phase 2b. Folders must be missing or empty.
  */
+/** A project recorded in STACKS_DIR whose folder contains `folder` or lies inside it, or null. */
+function stacksProjectAround(folder) {
+  let names = [];
+  try { names = fs.readdirSync(COMPOSE_DIR); } catch (e) { return null; }
+  for (const name of names) {
+    if (!validateProjectName(name)) continue;
+    const m = readDeployMeta(name);
+    if (!m || m.mode !== 'local' || !m.workingDir) continue;
+    const dir = path.resolve(m.workingDir);
+    if (!dir.startsWith(STACKS_DIR + path.sep)) continue;
+    if (folder === dir || folder.startsWith(dir + path.sep)) return { name, dir, inside: true };
+    if (dir.startsWith(folder + path.sep)) return { name, dir, inside: false };
+  }
+  return null;
+}
+
 async function placeFor(target, server, name) {
   const t = target || {};
   if (server) {
@@ -90,6 +106,14 @@ async function placeFor(target, server, name) {
     folder = path.resolve(f);
     if (!folder.startsWith(STACKS_DIR + path.sep)) throw Object.assign(new Error(`The folder must be inside ${STACKS_DIR} (the folder this host shares with DockGate)`), { statusCode: 400 });
   }
+  // no way out through a symlink: the nearest existing folder must really be inside STACKS_DIR
+  let probe = folder;
+  while (!fs.existsSync(probe) && probe !== STACKS_DIR) probe = path.dirname(probe);
+  const realStacks = fs.realpathSync(STACKS_DIR), realProbe = fs.realpathSync(probe);
+  if (realProbe !== realStacks && !realProbe.startsWith(realStacks + path.sep)) throw Object.assign(new Error(`The folder must be inside ${STACKS_DIR} - ${probe} leads somewhere else`), { statusCode: 400 });
+  // not inside (or around) another project's folder: deleting one would remove the other
+  const other = stacksProjectAround(folder);
+  if (other) throw Object.assign(new Error(`${folder} is ${other.inside ? 'inside' : 'around'} the folder of project "${other.name}" (${other.dir}) - pick a folder of its own`), { statusCode: 409 });
   assertLocalFolderFree(folder);
   return { place: 'server', remote: false, folder };
 }
