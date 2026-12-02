@@ -79,6 +79,7 @@ app.use('/api/cleanup', require('./routes/cleanup'));
 app.use('/api/servers', require('./routes/servers'));
 app.use('/api/firewall-lists', require('./routes/ip-lists')); // IP lists used as firewall port sources
 app.use('/api/fleet-bans', require('./routes/fleet-bans')); // honeypot bans shared with every server
+app.use('/api/fleet-users', require('./routes/fleet-users')); // Servers > Users: users and SSH keys on every server
 app.use('/api/servers', require('./routes/firewall')); // Firewall: inbound/outbound rules, defaults, Docker isolation
 app.use('/api/servers', require('./routes/security')); // Access & SSH, Users, Firewall, deploy user, reboot
 app.use('/api/servers', require('./routes/cron')); // Server Console > Cron

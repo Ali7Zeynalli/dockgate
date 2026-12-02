@@ -24,6 +24,21 @@ function connectionKeyFingerprint(row) {
   } catch (e) { return null; } // best-effort: an unreadable key file means "unknown", the callers handle null
 }
 
+/** usersState of already-read sections, marked with DockGate's own user and keys (Users & keys, Servers > Users). */
+function usersFromSections(row, sec) {
+  const st = P.usersState(sec);
+  const gen = stmts.getGeneratedKeys.all(row.id);
+  const connFp = connectionKeyFingerprint(row);
+  for (const u of st.users) {
+    u.isConnection = u.name === row.username;
+    for (const k of u.keys) {
+      k.dockgate = !!gen.find(x => x.username === u.name && x.fingerprint === k.fingerprint);
+      k.connectionKey = u.isConnection && !!connFp && k.fingerprint === connFp;
+    }
+  }
+  return st;
+}
+
 // After DockGate's own connection changes (user / key / port): drop pooled connections, restart the
 // event monitor and, if this is the active server, rebuild the Docker client.
 function refreshConnections(serverId) {
@@ -104,4 +119,4 @@ function previousAdmin(oldUser, newUser) {
   return oldUser;
 }
 
-module.exports = { refreshConnections, generateKey, removeKeyFile, startDeployUser, previousAdmin, assertNoLeftoverSshRule, connectionKeyFingerprint, cfgOf, absKey };
+module.exports = { refreshConnections, generateKey, removeKeyFile, startDeployUser, previousAdmin, assertNoLeftoverSshRule, connectionKeyFingerprint, usersFromSections, cfgOf, absKey };

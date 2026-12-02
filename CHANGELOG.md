@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.47] - 2026-12-02
+
+### Added
+- **API: users on every server** - `GET /api/fleet-users` reads the users (role inputs, lock state, SSH keys) of every remote server, at most 4 at a time. A server with an access password that this session has not typed is not read and shows as `locked`; a server that cannot be reached shows its error while the others still answer.
+
+---
+
 ## [2.93.46] - 2026-12-02
 
 ### Fixed

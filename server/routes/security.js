@@ -213,24 +213,10 @@ router.post('/:id/deploy-user', send(async (req) => {
 }));
 
 // ---------------------------------------------------------------- users
-const { connectionKeyFingerprint } = require('../security/service'); // also used by the users watcher
+const { usersFromSections } = require('../security/service'); // also used by the users watcher and Servers > Users
 
 async function usersOf(row) {
   return usersFromSections(row, await readState(row, plans.READ_USERS));
-}
-/** usersState of already-read sections, marked with DockGate's own user and keys. */
-function usersFromSections(row, sec) {
-  const st = P.usersState(sec);
-  const gen = stmts.getGeneratedKeys.all(row.id);
-  const connFp = connectionKeyFingerprint(row);
-  for (const u of st.users) {
-    u.isConnection = u.name === row.username;
-    for (const k of u.keys) {
-      k.dockgate = !!gen.find(x => x.username === u.name && x.fingerprint === k.fingerprint);
-      k.connectionKey = u.isConnection && !!connFp && k.fingerprint === connFp;
-    }
-  }
-  return st;
 }
 /** Keys that can really log in, on accounts that are not locked (the last-key guards). */
 const loginKeyCount = (st) => st.users.filter(x => !x.locked).reduce((n, x) => n + x.keys.filter(y => P.keyCanLogIn(y)).length, 0);
