@@ -78,39 +78,65 @@ const READ_USERS = [
   `${HUMAN_USERS} | awk -F: '{print $1":"$6}' | while IFS=: read -r u h; do echo "@@keys $u"; {{S}}cat "$h/.ssh/authorized_keys" 2>/dev/null; done`,
 ].join('; ');
 
-/** Open SSH sessions (security/activity parseSessions). user:32 - ps cuts user names to 8 characters otherwise. */
-const READ_SESSIONS = 'echo @@ps; ps -eo pid=,user:32=,etimes=,args= 2>/dev/null; echo @@who; who 2>/dev/null';
-
 /**
- * SSH login and sudo lines of the last 30 days (security/activity parseAuthEvents / parseSudoEvents): journald
- * when it holds anything, else /var/log/auth.log and /var/log/secure. Each source capped at 2000 lines.
- * @@src = journal | file | none.
+ * Open SSH sessions (security/activity parseSessions). user:32 - ps cuts user names to 8 characters otherwise;
+ * {{S}} - with /proc mounted hidepid a non-root user sees only its own processes.
  */
-const READ_ACTIVITY = [
-  'if command -v journalctl >/dev/null 2>&1 && [ -n "$({{S}}journalctl -q -n 1 --no-pager 2>/dev/null)" ]; then',
-  "echo @@src; echo journal; echo @@auth; {{S}}journalctl -q _COMM=sshd _COMM=sshd-session --since '30 days ago' -o short-iso --no-pager 2>/dev/null | grep -E 'Accepted |Failed |Invalid user ' | tail -n 2000;",
-  "echo @@sudo; {{S}}journalctl -q _COMM=sudo --since '30 days ago' -o short-iso --no-pager 2>/dev/null | grep 'COMMAND=' | tail -n 2000;",
-  'else F=""; for f in /var/log/auth.log /var/log/secure; do {{S}}test -r "$f" && F="$F $f"; done;',
-  'if [ -n "$F" ]; then echo @@src; echo file; echo @@auth; {{S}}grep -hE \'sshd(-session)?\\[[0-9]+\\]: (Accepted|Failed|Invalid user)\' $F 2>/dev/null | tail -n 2000;',
-  "echo @@sudo; {{S}}grep -h 'sudo.*COMMAND=' $F 2>/dev/null | tail -n 2000;",
-  'else echo @@src; echo none; fi; fi',
-].join(' ');
+const READ_SESSIONS = 'echo @@ps; {{S}}ps -eo pid=,user:32=,etimes=,args= 2>/dev/null; echo @@who; who 2>/dev/null';
 
+const ACTIVITY_LINES = 2000;
 /**
- * End one SSH session: on the server, the pid must still be <user>'s sshd session process (it could have ended
- * and the number been reused) - then SIGHUP closes that connection. Throws 400 on a bad pid.
+ * One user's SSH login and sudo lines of the last 30 days (security/activity parsers), filtered to that user
+ * on the server BEFORE the cap (DockGate's own logins and brute force would fill it otherwise).
+ * Files when rsyslog writes them (rotated and .gz ones too, oldest first - journald may keep only this boot,
+ * e.g. RHEL), else journald: root-run sshd only (_UID=0, so a renamed program cannot pose as sshd), newest
+ * first, stopping at the cap. @@src = file | journal | none; @@tz = the server's UTC offset for syslog times.
  */
-function endSessionPlan(pid, user) {
-  if (!Number.isInteger(pid) || pid <= 1) throw P.httpError(400, 'Invalid session');
-  if (!P.validExistingUsername(user)) throw P.httpError(400, 'Invalid username');
-  const u = user.replace(/\./g, '\\.');
-  return { steps: [{ label: `End ${user}'s session ${pid}`, cmd: `T=$(ps -o user:32=,args= -p ${pid} 2>/dev/null); echo "$T" | grep -Eq '^[[:space:]]*${u}[[:space:]]+sshd(-session)?: ${u}@' || { echo "the session is gone or changed"; exit 1; }; {{S}}kill -HUP ${pid}` }] };
+function readActivityScript(name) {
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
+  const u = name.replace(/\./g, '\\.');
+  const login = `grep -E 'sshd(-session)?\\[[0-9]+\\]: (Accepted [^ ]+ for |Failed [^ ]+ for (invalid user )?|Invalid user )${u} from '`;
+  const sudo = `grep -E 'sudo(\\[[0-9]+\\])?: +${u} : '`;
+  const files = `{{S}}sh -c 'for f in $(ls -1tr /var/log/auth.log* /var/log/secure* 2>/dev/null); do case "$f" in *.gz) zcat "$f";; *) cat "$f";; esac; done' 2>/dev/null`;
+  return [
+    'echo @@tz; date +%z;',
+    'if {{S}}test -e /var/log/auth.log || {{S}}test -e /var/log/secure; then', // Debian has no secure, RHEL no auth.log
+    `echo @@src; echo file; echo @@auth; ${files} | ${login} | tail -n ${ACTIVITY_LINES}; echo @@sudo; ${files} | ${sudo} | tail -n ${ACTIVITY_LINES};`,
+    'elif command -v journalctl >/dev/null 2>&1 && [ -n "$({{S}}journalctl -q -n 1 --no-pager 2>/dev/null)" ]; then',
+    `echo @@src; echo journal; echo @@auth; {{S}}journalctl -q -r _COMM=sshd _COMM=sshd-session _UID=0 --since '30 days ago' -o short-iso --no-pager 2>/dev/null | ${login} | head -n ${ACTIVITY_LINES};`,
+    `echo @@sudo; {{S}}journalctl -q -r _COMM=sudo --since '30 days ago' -o short-iso --no-pager 2>/dev/null | ${sudo} | head -n ${ACTIVITY_LINES};`,
+    'else echo @@src; echo none; fi',
+  ].join(' ');
 }
 
-/** End every session and process of a user (SSH, tmux, jobs) - e.g. after narrowing its sudo. Checked after. */
-const endAllSessionsPlan = (user) => ({
-  steps: [{ label: `End every session and process of ${user}`, cmd: `{{S}}pkill -KILL -u ${user} 2>/dev/null; sleep 1; if pgrep -u ${user} >/dev/null 2>&1; then echo "some processes of ${user} are still running"; exit 1; fi; true` }],
-});
+/**
+ * End one SSH session: on the server, the pid must still be <user>'s sshd session process on that terminal (it
+ * could have ended and the number been reused) - then SIGHUP closes the connection. Throws 400 on bad input.
+ */
+function endSessionPlan(pid, user, tty) {
+  if (!Number.isInteger(pid) || pid <= 1) throw P.httpError(400, 'Invalid session');
+  if (!P.validExistingUsername(user)) throw P.httpError(400, 'Invalid username');
+  if (!/^[A-Za-z0-9/]{1,32}$/.test(String(tty))) throw P.httpError(400, 'Invalid terminal');
+  const u = user.replace(/\./g, '\\.');
+  return { steps: [{ label: `End ${user}'s session on ${tty}`, cmd: `T=$({{S}}ps -o user:32=,args= -p ${pid} 2>/dev/null); echo "$T" | grep -Eq '^[[:space:]]*${u}[[:space:]]+sshd(-session)?: ${u}@${tty}(,|$)' || { echo "the session is gone or changed"; exit 1; }; {{S}}kill -HUP ${pid}` }] };
+}
+
+/**
+ * End every login session of a user: logind's (shells, tmux started in them) and each sshd session. Services
+ * and containers that run as the same uid are left alone (pkill -u would kill them). Checked after.
+ */
+function endAllSessionsPlan(user) {
+  if (!P.validExistingUsername(user)) throw P.httpError(400, 'Invalid username');
+  const sessions = `{{S}}ps -eo pid=,user:32=,args= 2>/dev/null | awk -v u=${user} '$2==u && $3 ~ /^sshd(-session)?:$/ {print $1}'`;
+  return {
+    steps: [{
+      label: `End every session of ${user}`,
+      cmd: `if command -v loginctl >/dev/null 2>&1 && loginctl show-user ${user} >/dev/null 2>&1; then {{S}}loginctl terminate-user ${user}; fi; ` +
+        `for p in $(${sessions}); do {{S}}kill -HUP "$p"; done; sleep 1; ` +
+        `[ -n "$(${sessions})" ] && { echo "a session of ${user} is still open"; exit 1; }; true`,
+    }],
+  };
+}
 
 /** Only DockGate's sshd drop-in (per-user SSH rules) - e.g. before creating a user. */
 const READ_DROPIN = `echo @@dropin; {{S}}cat ${DROPIN} 2>/dev/null`;
@@ -640,7 +666,7 @@ const REBOOT = `{{S}}sh -c ${shq('nohup sh -c "sleep 2; systemctl reboot 2>/dev/
 
 module.exports = {
   readFilesScript, fail2banWritePlan,
-  DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_DROPIN, READ_SESSIONS, READ_ACTIVITY, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
+  DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_DROPIN, READ_SESSIONS, readActivityScript, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
   accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan, accountPlan, shellPlan, renamePlan, sudoLevelPlan, logsAccessPlan, serviceUnits, SUDO_LEVELS, endSessionPlan, endAllSessionsPlan,
   isolationPlan, exposeCmd, deleteRulesCmd, addRuleCmd, REBOOT, b64, shq,
 };

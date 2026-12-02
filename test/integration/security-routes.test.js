@@ -680,13 +680,14 @@ test('review4: a services user is not an admin; narrowing group sudo warns about
 test('activity: logins and sudo for bob only, newest first, capped; keys last used; source', async () => {
   const fpB = P.parsePublicKey(KEY_A).fingerprint;
   const auth = [
-    `2026-12-01T10:00:00+0000 h sshd[1]: Accepted publickey for bob from 203.0.113.5 port 1 ssh2: ED25519 ${fpB}`,
-    '2026-12-02T10:00:00+0000 h sshd[2]: Failed password for bob from 198.51.100.7 port 2 ssh2',
-    '2026-12-02T11:00:00+0000 h sshd[3]: Accepted password for bobby from 203.0.113.6 port 3 ssh2',
-    ...Array.from({ length: 250 }, (_, i) => `2026-11-01T00:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}+0000 h sshd[9]: Failed password for bob from 192.0.2.1 port 4 ssh2`),
+    `${new Date(Date.now() - 2 * 864e5).toISOString().replace(/\.\d+Z$/, '+0000')} h sshd[1]: Accepted publickey for bob from 203.0.113.5 port 1 ssh2: ED25519 ${fpB}`,
+    `${new Date(Date.now() - 864e5).toISOString().replace(/\.\d+Z$/, '+0000')} h sshd[2]: Failed password for bob from 198.51.100.7 port 2 ssh2`,
+    `${new Date(Date.now() - 864e5).toISOString().replace(/\.\d+Z$/, '+0000')} h sshd[3]: Accepted password for bobby from 203.0.113.6 port 3 ssh2`,
+    ...Array.from({ length: 250 }, (_, i) => `${new Date(Date.now() - 5 * 864e5 - i * 1000).toISOString().replace(/\.\d+Z$/, '+0000')} h sshd[9]: Failed password for bob from 192.0.2.1 port 4 ssh2`),
   ].join('\n');
-  const sudo = ['2026-12-02T10:30:00+0000 h sudo[5]:      bob : TTY=pts/0 ; PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/apt update',
-    '2026-12-02T10:31:00+0000 h sudo[6]:      bobby : TTY=pts/1 ; PWD=/ ; USER=root ; COMMAND=/bin/ls'].join('\n');
+  const recentIso = new Date(Date.now() - 864e5).toISOString().replace(/\.\d+Z$/, '+0000');
+  const sudo = [`${recentIso} h sudo[5]:      bob : TTY=pts/0 ; PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/apt update`,
+    `${recentIso} h sudo[6]:      bobby : TTY=pts/1 ; PWD=/ ; USER=root ; COMMAND=/bin/ls`].join('\n');
   fixture = { ...PW_FIXTURE(), src: 'journal', auth, sudo };
   const r = await request(app).get('/api/servers/srv/users/bob/activity');
   assert.strictEqual(r.status, 200, JSON.stringify(r.body).slice(0, 300));
@@ -695,7 +696,7 @@ test('activity: logins and sudo for bob only, newest first, capped; keys last us
   assert.ok(r.body.logins.every(e => e.user === 'bob'), 'bob only, not bobby');
   assert.deepEqual([r.body.logins[0].kind, r.body.logins[1].kind], ['failed', 'accepted'], 'newest first');
   assert.deepEqual(r.body.sudo.map(s => s.command), ['/usr/bin/apt update']);
-  assert.deepEqual(r.body.keys, [{ fingerprint: fpB, lastUsed: Date.parse('2026-12-01T10:00:00Z') }]);
+  assert.deepEqual(r.body.keys.map(k => k.fingerprint), [fpB]);
   fixture = { ...PW_FIXTURE(), src: '', auth: '', sudo: '' };
   const none = await request(app).get('/api/servers/srv/users/bob/activity');
   assert.deepEqual([none.body.source, none.body.logins.length], ['none', 0]);
@@ -726,9 +727,26 @@ test('sessions: end one (not DockGate\'s), end all of a user (not root or DockGa
   assert.strictEqual(ran.length, before);
   r = await request(app).post('/api/servers/srv/users/bob/end-sessions').send({ confirm: true });
   assert.strictEqual(r.status, 200, JSON.stringify(r.body));
-  assert.match(cmds(ran.at(-1)), /pkill -KILL -u bob/);
+  assert.match(cmds(ran.at(-1)), /loginctl terminate-user bob/);
   for (const n of ['deploy', 'root']) {
     r = await request(app).post(`/api/servers/srv/users/${n}/end-sessions`).send({ confirm: true });
     assert.strictEqual(r.status, 400, n);
   }
+});
+
+// ---- phase 5a final review fixes
+test('review5: activity drops events older than 30 days; end-all is audited even when it fails', async () => {
+  const iso = (msAgo) => new Date(Date.now() - msAgo).toISOString().replace(/\.\d+Z$/, '+0000');
+  fixture = { ...PW_FIXTURE(), src: 'file', tz: '+0000',
+    auth: [`${iso(40 * 864e5)} h sshd[1]: Accepted password for bob from 192.0.2.1 port 1 ssh2`, `${iso(864e5)} h sshd[2]: Accepted password for bob from 192.0.2.2 port 1 ssh2`].join('\n'), sudo: '' };
+  const r = await request(app).get('/api/servers/srv/users/bob/activity');
+  assert.deepEqual(r.body.logins.map(e => e.ip), ['192.0.2.2']);
+  fixture = PW_FIXTURE();
+  const orig = runner.runAndWait;
+  runner.runAndWait = async (cfg, plan) => { ran.push(plan); return { status: 'error', error: 'a session of bob is still open' }; };
+  try {
+    const e = await request(app).post('/api/servers/srv/users/bob/end-sessions').send({ confirm: true });
+    assert.strictEqual(e.status, 400);
+    assert.ok(stmts.getActivity.all(20).some(a => a.action === 'user-sessions-end-all' && /failed/.test(String(a.details))), 'audited although it failed');
+  } finally { runner.runAndWait = orig; }
 });

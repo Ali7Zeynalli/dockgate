@@ -348,7 +348,7 @@ function sinceText(seconds) {
 }
 /** What one SSH login event means (server: security/activity parseAuthEvents). */
 function loginResultText(e) {
-  if (e.kind === 'invalid') return 'No such user';
+  if (e.kind === 'invalid') return 'Refused (not allowed or unknown user)'; // sshd says "invalid user" for blocked ones too
   if (e.kind === 'accepted') return e.method === 'publickey' ? 'Logged in with a key' : 'Logged in with a password';
   return e.method === 'publickey' ? 'Key refused' : 'Wrong password';
 }
@@ -361,15 +361,15 @@ async function renderSessions(serverId, el) {
   try { r = await API.get(`/servers/${serverId}/users/sessions`); } catch (e) { el.innerHTML = `<div class="ui-sub">Could not read the open sessions: ${escapeHtml(e.message)}</div>`; return; }
   el.innerHTML = `${UI.header('Open SSH sessions', 'Logged in now. End closes that connection at once.')}
     ${UI.table([{ label: 'User' }, { label: 'Terminal' }, { label: 'From' }, { label: 'Open for' }, { label: '', align: 'right' }], r.sessions.map(s => ({ cells: [
-      `<b>${escapeHtml(s.user)}</b>${s.dockgate ? ' ' + UI.pill('info', 'DockGate') : ''}`, `<span class="td-mono">${escapeHtml(s.tty)}</span>`,
+      `<b>${escapeHtml(s.user)}</b>${s.dockgate ? ' ' + UI.pill('info', 'DockGate\'s user, no terminal') : ''}`, `<span class="td-mono">${escapeHtml(s.tty)}</span>`,
       `<span class="td-mono">${escapeHtml(s.ip || '-')}</span>`, escapeHtml(sinceText(s.seconds)),
-      UI.btn('End', `data-endses="${s.pid}" ${s.dockgate ? 'disabled title="DockGate\'s own connection"' : ''}`, 'btn-danger'),
+      UI.btn('End', `data-endses="${s.pid}" ${s.dockgate ? 'disabled title="May be DockGate\'s own connection"' : ''}`, 'btn-danger'),
     ] })), { minWidth: 560, empty: 'Nobody is logged in over SSH.' })}`;
   el.querySelectorAll('[data-endses]').forEach(b => b.addEventListener('click', () => {
     const s = r.sessions.find(x => String(x.pid) === b.dataset.endses);
     secConfirm({
       title: `End ${s.user}'s session`, danger: true, confirmLabel: 'End session',
-      change: `The SSH session on <span class="td-mono">${escapeHtml(s.tty)}</span>${s.ip ? ` from ${escapeHtml(s.ip)}` : ''} is closed now; what runs in it stops.`,
+      change: `The SSH session on <span class="td-mono">${escapeHtml(s.tty)}</span>${s.ip ? ` from ${escapeHtml(s.ip)}` : ''} is closed now. Background jobs started with tmux or nohup keep running - use End all sessions in Activity for those.`,
       protects: 'DockGate checks on the server that it is still that session first, and never ends its own connection.',
       undo: 'The user can log in again (Lock the account to stop that).',
       onConfirm: async () => { try { await API.post(`/servers/${serverId}/users/sessions/${s.pid}/end`, { confirm: true }); showToast('Session ended'); } catch (e) { showToast(e.message, 'error', 8000); } renderSessions(serverId, el); },
@@ -386,18 +386,18 @@ async function openUserActivity(serverId, u, reload) {
   catch (e) { body.innerHTML = `<div class="insight-card danger">${escapeHtml(e.message)}</div>`; return; }
   const src = { journal: 'the system journal', file: '/var/log/auth.log or /var/log/secure', none: 'nothing - this server keeps no SSH or sudo log DockGate can read' }[a.source] || a.source;
   const keyName = (fp) => { const k = u.keys.find(x => x.fingerprint === fp); return k ? (k.comment || k.type) : fp; };
-  body.innerHTML = `<div class="ui-sub" style="margin-bottom:8px">Last 30 days, newest first, from ${escapeHtml(src)}. Shown here only - DockGate does not store it.</div>
+  body.innerHTML = `<div class="ui-sub" style="margin-bottom:8px">Newest first, up to 30 days back${a.logins.length || a.sudo.length ? ` (oldest shown: ${escapeHtml(timeText(Math.min(...[...a.logins, ...a.sudo].map(e => e.time).filter(Boolean))))})` : ''}, from ${escapeHtml(src)}. A busy log may reach less far back. Shown here only - DockGate does not store it.</div>
     ${a.keys.length ? `<div class="ui-sub" style="margin-bottom:8px">Keys last used: ${a.keys.map(k => `${escapeHtml(keyName(k.fingerprint))} ${escapeHtml(timeText(k.lastUsed))}`).join('; ')}</div>` : ''}
     ${UI.header('SSH logins', '')}
-    ${UI.table([{ label: 'When' }, { label: 'Result' }, { label: 'From' }], a.logins.map(e => ({ cells: [escapeHtml(timeText(e.time)), e.kind === 'accepted' ? UI.pill('ok', loginResultText(e)) : UI.pill('warn', loginResultText(e)), `<span class="td-mono">${escapeHtml(e.ip || '-')}</span>`] })), { minWidth: 420, empty: 'No SSH logins in the last 30 days.' })}
+    ${UI.table([{ label: 'When' }, { label: 'Result' }, { label: 'From' }, { label: 'Key' }], a.logins.map(e => ({ cells: [escapeHtml(timeText(e.time)), e.kind === 'accepted' ? UI.pill('ok', loginResultText(e)) : UI.pill('warn', loginResultText(e)), `<span class="td-mono">${escapeHtml(e.ip || '-')}</span>`, e.fingerprint ? escapeHtml(keyName(e.fingerprint)) : '<span class="ui-sub">-</span>'] })), { minWidth: 480, empty: 'No SSH logins found.' })}
     ${UI.header('sudo commands', '')}
-    ${UI.table([{ label: 'When' }, { label: 'As' }, { label: 'Command' }], a.sudo.map(e => ({ cells: [escapeHtml(timeText(e.time)), escapeHtml(e.runAs), `<span class="td-mono" style="overflow-wrap:anywhere">${escapeHtml(e.command)}</span>${e.failed ? ' ' + UI.pill('bad', 'refused') : ''}`] })), { minWidth: 420, empty: 'No sudo commands in the last 30 days.' })}
+    ${UI.table([{ label: 'When' }, { label: 'As' }, { label: 'Command' }], a.sudo.map(e => ({ cells: [escapeHtml(timeText(e.time)), escapeHtml(e.runAs), `<span class="td-mono" style="overflow-wrap:anywhere">${escapeHtml(e.command)}</span>${e.failed ? ' ' + UI.pill('bad', 'refused') : ''}`] })), { minWidth: 420, empty: 'No sudo commands found.' })}
     ${u.uid !== 0 && !u.isConnection ? `<div style="margin-top:12px">${UI.btn('End all sessions...', 'data-endall', 'btn-danger')}</div>` : ''}`;
   body.querySelector('[data-endall]')?.addEventListener('click', () => {
     m.close();
     secConfirm({
       title: `End every session of ${u.name}`, danger: true, confirmLabel: 'End all',
-      change: `Every SSH session and process of <b>${escapeHtml(u.name)}</b> stops now (shells, tmux, its own jobs). Use it after narrowing sudo: open sessions keep group sudo until they end.`,
+      change: `Every login session of <b>${escapeHtml(u.name)}</b> ends now: its SSH connections and what runs in them (shells, tmux started there). Services and containers that run as the same user are left alone. Use it after narrowing sudo: open sessions keep group sudo until they end.`,
       protects: 'Refused for root and for the user DockGate connects as.',
       undo: 'The user can log in again (Lock the account to stop that).',
       onConfirm: async () => { try { await API.post(`/servers/${serverId}/users/${encodeURIComponent(u.name)}/end-sessions`, { confirm: true }); showToast(`Every session of ${u.name} ended`); } catch (e) { showToast(e.message, 'error', 8000); } reload(); },

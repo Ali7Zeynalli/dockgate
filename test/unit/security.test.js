@@ -815,21 +815,33 @@ test('review4: logs access fails clearly when the user did not get / lose the gr
 });
 
 // ---------------------------------------------------------------- phase 5a: activity
-test('activity: read scripts - full user names in ps, journald first, files as fallback, 30 days, capped', () => {
-  assert.match(plans.READ_SESSIONS, /echo @@ps; ps -eo pid=,user:32=,etimes=,args= 2>\/dev\/null; echo @@who; who 2>\/dev\/null/);
-  const a = plans.READ_ACTIVITY;
-  assert.match(a, /journalctl -q _COMM=sshd _COMM=sshd-session --since '30 days ago' -o short-iso --no-pager/);
-  assert.match(a, /journalctl -q _COMM=sudo --since '30 days ago' -o short-iso --no-pager/);
-  assert.match(a, /\/var\/log\/auth\.log \/var\/log\/secure/);
-  assert.equal((a.match(/tail -n 2000/g) || []).length, 4, 'every source capped');
-  assert.match(a, /echo @@src; echo none/);
+test('activity: read scripts - per-user filter before the cap, rotated files first, journal newest-first, server time zone', () => {
+  assert.match(plans.READ_SESSIONS, /echo @@ps; \{\{S\}\}ps -eo pid=,user:32=,etimes=,args= 2>\/dev\/null; echo @@who; who 2>\/dev\/null/);
+  const a = plans.readActivityScript('ali.z');
+  assert.match(a, /echo @@tz; date \+%z/);
+  assert.match(a, /ls -1tr \/var\/log\/auth\.log\* \/var\/log\/secure\*/, 'rotated files too, oldest first');
+  assert.match(a, /\*\.gz\) zcat/);
+  assert.match(a, /if \{\{S\}\}test -e \/var\/log\/auth\.log \|\| \{\{S\}\}test -e \/var\/log\/secure; then/, 'either file is enough (Debian has no secure, RHEL no auth.log)');
+  assert.match(a, /grep -E 'sshd\(-session\)\?\\\[\[0-9\]\+\\\]: \(Accepted \[\^ \]\+ for \|Failed \[\^ \]\+ for \(invalid user \)\?\|Invalid user \)ali\\\.z from '/, 'only this user, before the cap');
+  assert.match(a, /grep -E 'sudo\(\\\[\[0-9\]\+\\\]\)\?: \+ali\\\.z : '/);
+  assert.match(a, /journalctl -q -r _COMM=sshd _COMM=sshd-session _UID=0 --since '30 days ago' -o short-iso --no-pager/, 'root-run sshd only, newest first');
+  assert.match(a, /\| head -n 2000/);
+  assert.throws(() => plans.readActivityScript('a b'), e => e.statusCode === 400);
+});
+
+test('review5: ending sessions - tty re-checked; end-all closes sessions (logind / sshd), not every process of the uid', () => {
+  assert.match(plans.endSessionPlan(1234, 'bob', 'pts/0').steps[0].cmd, /sshd\(-session\)\?: bob@pts\/0\(,\|\$\)/);
+  const all = plans.endAllSessionsPlan('bob').steps[0].cmd;
+  assert.doesNotMatch(all, /pkill -KILL -u/);
+  assert.match(all, /loginctl terminate-user bob/);
+  assert.match(all, /kill -HUP/);
+  assert.match(all, /a session of bob is still open/);
+  assert.throws(() => plans.endAllSessionsPlan('a b'), e => e.statusCode === 400);
 });
 
 test('sessions: ending one re-checks on the server that the pid is still that user\'s session', () => {
-  const c = plans.endSessionPlan(1234, 'ali.z').steps[0].cmd;
-  assert.match(c, /T=\$\(ps -o user:32=,args= -p 1234 2>\/dev\/null\); echo "\$T" \| grep -Eq '\^\[\[:space:\]\]\*ali\\\.z\[\[:space:\]\]\+sshd\(-session\)\?: ali\\\.z@' \|\| \{ echo "the session is gone or changed"; exit 1; \}; \{\{S\}\}kill -HUP 1234/);
-  for (const bad of [0, 1, -5, 1.5, '12;rm', 'abc']) assert.throws(() => plans.endSessionPlan(bad, 'bob'), e => e.statusCode === 400, String(bad));
-  const all = plans.endAllSessionsPlan('bob').steps[0].cmd;
-  assert.match(all, /\{\{S\}\}pkill -KILL -u bob/);
-  assert.match(all, /pgrep -u bob >\/dev\/null 2>&1; then echo "some processes of bob are still running"; exit 1; fi/);
+  const c = plans.endSessionPlan(1234, 'ali.z', 'pts/0').steps[0].cmd;
+  assert.match(c, /T=\$\(\{\{S\}\}ps -o user:32=,args= -p 1234 2>\/dev\/null\); echo "\$T" \| grep -Eq '\^\[\[:space:\]\]\*ali\\\.z\[\[:space:\]\]\+sshd\(-session\)\?: ali\\\.z@pts\/0\(,\|\$\)' \|\| \{ echo "the session is gone or changed"; exit 1; \}; \{\{S\}\}kill -HUP 1234/);
+  for (const bad of [0, 1, -5, 1.5, '12;rm', 'abc']) assert.throws(() => plans.endSessionPlan(bad, 'bob', 'pts/0'), e => e.statusCode === 400, String(bad));
+  assert.throws(() => plans.endSessionPlan(1234, 'bob', 'pts/0;id'), e => e.statusCode === 400);
 });

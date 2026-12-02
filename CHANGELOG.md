@@ -2,6 +2,16 @@
 
 ---
 
+## [2.93.32] - 2026-12-02
+
+### Fixed
+- **A login attempt could forge a login in Activity**: a user name such as `Accepted password for bob from 6.6.6.6 port 1` made sshd log a line DockGate read as bob logging in. Only whole sshd messages from sshd itself are read now (root-run sshd in journald), and names with spaces are dropped.
+- **Activity did not reach 30 days back**: the line cap was spent on every user (and on DockGate's own logins and brute force) before keeping the chosen one, journald was used even where it only keeps the current boot, and only the current auth.log was read. Lines are now filtered to the user on the server first; rsyslog files are preferred, rotated and `.gz` ones included; events older than 30 days are dropped; syslog times use the server's time zone; the dialog shows how far back it really reaches.
+- **End all sessions killed every process of the user**, including containers and services running as that uid, then reported a failure and left no audit entry. It now ends login sessions only (logind and the SSH sessions), leaves services and containers alone, and is always audited.
+- Activity: a refused login is "Refused (not allowed or unknown user)" (blocked users look like unknown ones to sshd) and counted once; logins show the key used. Sessions: read with sudo, the terminal is re-checked before ending, multiplexed titles are read, and DockGate's possible own connection is labelled as such.
+
+---
+
 ## [2.93.31] - 2026-12-02
 
 ### Added

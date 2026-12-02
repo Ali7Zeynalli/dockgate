@@ -68,5 +68,5 @@ test('users: how long a session is open, and what a login event means', () => {
   assert.equal(loginResultText({ kind: 'accepted', method: 'keyboard-interactive' }), 'Logged in with a password');
   assert.equal(loginResultText({ kind: 'failed', method: 'password' }), 'Wrong password');
   assert.equal(loginResultText({ kind: 'failed', method: 'publickey' }), 'Key refused');
-  assert.equal(loginResultText({ kind: 'invalid', method: null }), 'No such user');
+  assert.equal(loginResultText({ kind: 'invalid', method: null }), 'Refused (not allowed or unknown user)', 'sshd says "invalid user" for blocked users too');
 });
