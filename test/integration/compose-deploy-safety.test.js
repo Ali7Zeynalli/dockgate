@@ -118,21 +118,22 @@ const sh = (cwd, cmd) => execSync(cmd, { cwd, stdio: ['ignore', 'pipe', 'pipe'] 
 const G = 'git -c user.name=t -c user.email=t@t';
 
 /** A bare repo with one commit, a shallow clone of it as a local DockGate-managed Git project; returns helpers. */
-function managedGitProject(name) {
+function managedGitProject(name, { branch = 'main', metaBranch = branch } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-sync-'));
   const bare = path.join(root, 'r.git'), src = path.join(root, 'src');
   sh(root, `git init -q --bare ${bare} && git init -q ${src}`);
   fs.writeFileSync(path.join(src, 'docker-compose.yml'), YAML);
   fs.writeFileSync(path.join(src, 'app.txt'), 'v1\n');
-  sh(src, `${G} add -A && ${G} commit -qm one && git branch -M main && git push -q ${bare} main`);
+  sh(src, `${G} add -A && ${G} commit -qm one && git branch -M ${branch} && git push -q ${bare} ${branch}`);
+  sh(root, `git --git-dir=${bare} symbolic-ref HEAD refs/heads/${branch}`);
   const dir = path.join(COMPOSE_DIR, name);
-  sh(COMPOSE_DIR, `git clone -q --depth 1 --branch main file://${bare} ${dir}`);
+  sh(COMPOSE_DIR, `git clone -q --depth 1 file://${bare} ${dir}`);
   const c1 = sh(dir, 'git rev-parse HEAD');
-  fs.writeFileSync(path.join(dir, '.dockgate-git.json'), JSON.stringify({ repoUrl: `file://${bare}`, branch: 'main', serverId: 'local', deployMode: 'local', composeFile: 'docker-compose.yml', deployedCommit: c1 }));
+  fs.writeFileSync(path.join(dir, '.dockgate-git.json'), JSON.stringify({ repoUrl: `file://${bare}`, branch: metaBranch, serverId: 'local', deployMode: 'local', composeFile: 'docker-compose.yml', deployedCommit: c1 }));
   fs.writeFileSync(path.join(dir, '.dockgate-deploy.json'), JSON.stringify({ mode: 'local', serverId: 'local', workingDir: dir, composeFile: 'docker-compose.yml', source: 'git' }));
   fs.writeFileSync(path.join(dir, '.env'), 'SECRET=keep-me\n');
   fs.mkdirSync(path.join(dir, 'data')); fs.writeFileSync(path.join(dir, 'data', 'db.bin'), 'rows');
-  const push = (text) => { fs.writeFileSync(path.join(src, 'app.txt'), text); sh(src, `${G} commit -qam next && git push -q ${bare} main`); return sh(src, 'git rev-parse HEAD'); };
+  const push = (text) => { fs.writeFileSync(path.join(src, 'app.txt'), text); sh(src, `${G} commit -qam next && git push -q ${bare} ${branch}`); return sh(src, 'git rev-parse HEAD'); };
   return { dir, c1, push, head: () => sh(dir, 'git rev-parse HEAD') };
 }
 async function syncJob(name, body = {}) {
@@ -276,4 +277,13 @@ test('remote server, project written in the editor (files in DockGate): Up / Res
     assert.strictEqual(r.remote, false, `DockGate's own folder: ${JSON.stringify(r)}`);
     assert.strictEqual(r.cwd, dir);
   } finally { dockerService.getComposeProject = orig; dockerService.setActiveServer('local'); }
+});
+
+// ---------------------------------------------------------------- final review fixes
+test('sync: a project deployed with the branch field left empty follows the repository\'s default branch (master)', async () => {
+  const p = managedGitProject('defbr1', { branch: 'master', metaBranch: '' });
+  const c2 = p.push('v2\n');
+  const job = await syncJob('defbr1');
+  assert.doesNotMatch(String(job.error || ''), /couldn't find remote ref/, job.log);
+  assert.strictEqual(p.head(), c2);
 });

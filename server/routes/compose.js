@@ -2225,7 +2225,7 @@ async function resolveProjectGitContextRaw(project) {
       workingDir,
       subdir: relSub,
       composeFile,
-      branch: gm.branch || 'main',
+      branch: gm.branch || '', // empty = the repository's default branch (the deploy form's field is optional)
       keyId: gm.keyId || '',
       token: gm.token || '',
       repoUrl: gm.repoUrl || '',

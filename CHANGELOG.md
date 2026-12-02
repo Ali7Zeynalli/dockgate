@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.65] - 2026-12-02
+
+### Fixed
+- **Sync, webhook and scheduled sync failed for projects deployed with the branch field left empty** (since 2.93.61). DockGate then asked the repository for a branch named `main`, which fails for a repository whose default branch is `master` or another name. An empty branch now means the repository's default branch again.
+
+---
+
 ## [2.93.64] - 2026-12-02
 
 ### Fixed
