@@ -174,3 +174,80 @@ test('Update from folder is refused for a project kept in DockGate (its files ar
   const r = await request(app).post('/api/compose/deploy-folder-start').send({ project: 'mupd', update: true });
   assert.strictEqual(r.status, 400); assert.match(r.body.error, /Files/);
 });
+
+// ---------------------------------------------------------------- Task 5: Git updates of a project kept in DockGate
+async function deployMirroredGit(name) {
+  const repo = bareRepo();
+  await new Promise(r => setTimeout(r, 20));
+  const prep = await request(app).post('/api/compose/deploy-git-prepare').send({ project: name, repoUrl: repo.url(), target: { mode: 'remote', place: 'dockgate' } });
+  assert.strictEqual(prep.status, 200, JSON.stringify(prep.body));
+  const fin = await request(app).post('/api/compose/deploy-folder-finish').send({ uploadId: prep.body.uploadId, up: true });
+  assert.strictEqual((await waitJob(fin.body.jobId)).status, 'done');
+  return { repo, remote: `/home/deploy/.dockgate/projects/${name}`, head: () => git(managedDir(name), 'rev-parse', 'HEAD') };
+}
+
+test('Git, kept in DockGate: Update from Git pulls DockGate\'s checkout, copies the new file to the server, starts it there', async () => {
+  dockerService.setActiveServer('srvm');
+  const p = await deployMirroredGit('mg5');
+  const c2 = p.repo.push('app.txt', 'v2\n');
+  composeCalls.length = 0;
+  const pv = await request(app).post('/api/compose/mg5/git/preview').send({});
+  assert.strictEqual(pv.status, 200, JSON.stringify(pv.body));
+  const up = await request(app).post('/api/compose/mg5/git/update').send({ previewId: pv.body.previewId, mode: 'pull', redeploy: true });
+  assert.strictEqual(up.status, 200, JSON.stringify(up.body));
+  const job = await waitJob(up.body.jobId);
+  assert.strictEqual(job.status, 'done', job.log);
+  assert.strictEqual(p.head(), c2);
+  assert.strictEqual(fs.readFileSync(path.join(serverDir(p.remote), 'app.txt'), 'utf8'), 'v2\n');
+  assert.strictEqual(fs.readFileSync(path.join(serverDir(p.remote), '.dockgate-commit'), 'utf8').trim(), c2);
+  assert.deepStrictEqual(composeCalls.map(c => [c.cwd, /up -d --build/.test(c.args)]), [[p.remote, true]]);
+  const h = await request(app).get('/api/compose/mg5/git/history');
+  assert.strictEqual(h.body.updates[0].server_id, 'srvm');
+  // Sync (the button) the same way: the record keeps the project kept in DockGate
+  p.repo.push('app.txt', 'v3\n');
+  const s = await request(app).post('/api/compose/mg5/git-sync').send({});
+  assert.strictEqual(s.status, 200, JSON.stringify(s.body));
+  assert.strictEqual((await waitJob(s.body.jobId)).status, 'done');
+  assert.strictEqual(fs.readFileSync(path.join(serverDir(p.remote), 'app.txt'), 'utf8'), 'v3\n');
+  const meta = JSON.parse(fs.readFileSync(path.join(managedDir('mg5'), '.dockgate-deploy.json'), 'utf8'));
+  assert.deepStrictEqual([meta.primary, meta.remotePath, meta.mirrorRoot], ['dockgate', p.remote, p.remote]);
+});
+
+test('Git, kept in DockGate: a change made by hand on the server - Update and Sync answer 409 before the checkout moves; a scheduled sync is skipped', async () => {
+  dockerService.setActiveServer('srvm');
+  const p = await deployMirroredGit('mg6');
+  const c1 = p.head();
+  fs.writeFileSync(path.join(serverDir(p.remote), 'docker-compose.yml'), 'services: {} # by hand\n');
+  p.repo.push('app.txt', 'new\n');
+  const pv = await request(app).post('/api/compose/mg6/git/preview').send({});
+  const up = await request(app).post('/api/compose/mg6/git/update').send({ previewId: pv.body.previewId, mode: 'pull', redeploy: true });
+  assert.strictEqual(up.status, 409, JSON.stringify(up.body));
+  assert.deepStrictEqual(up.body.mirrorDrift, [{ path: 'docker-compose.yml', kind: 'changed' }]);
+  const s = await request(app).post('/api/compose/mg6/git-sync').send({});
+  assert.strictEqual(s.status, 409, JSON.stringify(s.body));
+  assert.strictEqual(p.head(), c1, 'DockGate\'s checkout did not move');
+  const out = await composeRoutes.scheduledGitSync('srvm', ['mg6']);
+  assert.strictEqual(out[0].status, 'skipped', JSON.stringify(out));
+  assert.match(out[0].message, /changed by hand/);
+  assert.strictEqual(p.head(), c1);
+  assert.match(fs.readFileSync(path.join(serverDir(p.remote), 'docker-compose.yml'), 'utf8'), /by hand/, 'the server\'s change stays');
+  // the user chooses: overwrite - the update goes on
+  const pv2 = await request(app).post('/api/compose/mg6/git/preview').send({});
+  const up2 = await request(app).post('/api/compose/mg6/git/update').send({ previewId: pv2.body.previewId, mode: 'pull', redeploy: true, mirror: 'overwrite' });
+  assert.strictEqual((await waitJob(up2.body.jobId)).status, 'done');
+  assert.doesNotMatch(fs.readFileSync(path.join(serverDir(p.remote), 'docker-compose.yml'), 'utf8'), /by hand/);
+});
+
+test('kept in DockGate: Redeploy a version from the history writes it into DockGate\'s copy, which Up copies to the server', async () => {
+  dockerService.setActiveServer('srvm');
+  const p = mirrored('mhist');
+  await waitJob((await request(app).post('/api/compose/mhist/up').send({})).body.jobId);
+  const id = stmts.insertComposeDeploy.run({ project: 'mhist', server_id: 'srvm', kind: 'editor', source: 'editor', git_commit: null, status: 'done', error: null,
+    files: JSON.stringify({ 'docker-compose.yml': 'services:\n  web:\n    image: httpd\n' }), files_hash: 'x', source_ip: null, started_at: Date.now(), finished_at: Date.now(), details: null }).lastInsertRowid;
+  const r = await request(app).post(`/api/compose/mhist/deploys/${id}/redeploy`).send({});
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  const job = await waitJob(r.body.jobId);
+  assert.strictEqual(job.status, 'done', job.log);
+  assert.match(fs.readFileSync(path.join(p.dir, 'docker-compose.yml'), 'utf8'), /httpd/, 'DockGate\'s copy has that version');
+  assert.match(fs.readFileSync(path.join(p.there, 'docker-compose.yml'), 'utf8'), /httpd/, 'and the server got it');
+});

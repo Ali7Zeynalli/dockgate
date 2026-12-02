@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.97] - 2026-12-03
+
+### Added
+- **Git updates of a project kept in DockGate run on DockGate's checkout.** Update from Git, Sync, Undo, the webhook and the schedule pull in DockGate, copy the changed files to the server folder and start the project there; the history, holds and locks stay with the SSH server. When a file on the server was changed by hand, a button-started update asks first (overwrite / keep the server's version) before DockGate's checkout moves, and a webhook or scheduled run is skipped with the reason. *Redeploy* of a version from the deploy history writes it into DockGate's copy.
+
+---
+
 ## [2.93.96] - 2026-12-03
 
 ### Added
