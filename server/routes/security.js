@@ -330,6 +330,36 @@ router.get('/:id/users/sessions', send(async (req) => {
   return { sessions: ACT.parseSessions(sec.ps, sec.who).map(s => ({ ...s, dockgate: s.user === row.username && s.tty === 'notty' })) };
 }));
 
+// End one SSH session (never DockGate's own connection). The pid is looked up again now and re-checked on
+// the server in the same command.
+router.post('/:id/users/sessions/:pid/end', send(async (req) => {
+  const row = loadServer(req);
+  const pid = /^\d+$/.test(req.params.pid) ? Number(req.params.pid) : NaN;
+  if (!Number.isInteger(pid) || pid <= 1) throw P.httpError(400, 'Invalid session');
+  requireConfirm(req.body);
+  const sec = await readState(row, plans.READ_SESSIONS);
+  const s = ACT.parseSessions(sec.ps, sec.who).find(x => x.pid === pid);
+  if (!s) throw P.httpError(404, 'That session is not open any more');
+  if (s.user === row.username && s.tty === 'notty') throw P.httpError(400, 'This is DockGate\'s own connection - it cannot be ended here.');
+  await runOrThrow(row, plans.endSessionPlan(pid, s.user), `End a session of ${s.user}`);
+  audit(req, row, 'user-session-end', { user: s.user, tty: s.tty, pid });
+  return { success: true };
+}));
+
+// End every session and process of a user - refused for root and the user DockGate connects as.
+router.post('/:id/users/:name/end-sessions', send(async (req) => {
+  const row = loadServer(req);
+  const name = req.params.name;
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
+  requireConfirm(req.body);
+  const u = findUser(await usersOf(row), name);
+  if (u.uid === 0) throw P.httpError(400, 'root\'s processes cannot all be ended');
+  if (u.isConnection) throw P.httpError(400, 'DockGate connects as this user - its sessions cannot all be ended.');
+  await runOrThrow(row, plans.endAllSessionsPlan(name), `End every session of ${name}`);
+  audit(req, row, 'user-sessions-end-all', { name });
+  return { success: true };
+}));
+
 // One user's SSH logins and sudo commands of the last 30 days (newest first, capped) and when each key
 // fingerprint last logged in. Shown to the admin only - nothing of it is logged or stored.
 router.get('/:id/users/:name/activity', send(async (req) => {

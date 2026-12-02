@@ -96,6 +96,22 @@ const READ_ACTIVITY = [
   'else echo @@src; echo none; fi; fi',
 ].join(' ');
 
+/**
+ * End one SSH session: on the server, the pid must still be <user>'s sshd session process (it could have ended
+ * and the number been reused) - then SIGHUP closes that connection. Throws 400 on a bad pid.
+ */
+function endSessionPlan(pid, user) {
+  if (!Number.isInteger(pid) || pid <= 1) throw P.httpError(400, 'Invalid session');
+  if (!P.validExistingUsername(user)) throw P.httpError(400, 'Invalid username');
+  const u = user.replace(/\./g, '\\.');
+  return { steps: [{ label: `End ${user}'s session ${pid}`, cmd: `T=$(ps -o user:32=,args= -p ${pid} 2>/dev/null); echo "$T" | grep -Eq '^[[:space:]]*${u}[[:space:]]+sshd(-session)?: ${u}@' || { echo "the session is gone or changed"; exit 1; }; {{S}}kill -HUP ${pid}` }] };
+}
+
+/** End every session and process of a user (SSH, tmux, jobs) - e.g. after narrowing its sudo. Checked after. */
+const endAllSessionsPlan = (user) => ({
+  steps: [{ label: `End every session and process of ${user}`, cmd: `{{S}}pkill -KILL -u ${user} 2>/dev/null; sleep 1; if pgrep -u ${user} >/dev/null 2>&1; then echo "some processes of ${user} are still running"; exit 1; fi; true` }],
+});
+
 /** Only DockGate's sshd drop-in (per-user SSH rules) - e.g. before creating a user. */
 const READ_DROPIN = `echo @@dropin; {{S}}cat ${DROPIN} 2>/dev/null`;
 
@@ -625,7 +641,7 @@ const REBOOT = `{{S}}sh -c ${shq('nohup sh -c "sleep 2; systemctl reboot 2>/dev/
 module.exports = {
   readFilesScript, fail2banWritePlan,
   DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_DROPIN, READ_SESSIONS, READ_ACTIVITY, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
-  accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan, accountPlan, shellPlan, renamePlan, sudoLevelPlan, logsAccessPlan, serviceUnits, SUDO_LEVELS,
+  accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan, accountPlan, shellPlan, renamePlan, sudoLevelPlan, logsAccessPlan, serviceUnits, SUDO_LEVELS, endSessionPlan, endAllSessionsPlan,
   isolationPlan, exposeCmd, deleteRulesCmd, addRuleCmd, REBOOT, b64, shq,
 };
 

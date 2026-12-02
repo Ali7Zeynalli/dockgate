@@ -710,3 +710,25 @@ test('sessions: open SSH sessions, DockGate\'s own marked', async () => {
     { pid: 1300, user: 'deploy', tty: 'notty', seconds: 12, ip: null, dockgate: true },
   ]);
 });
+
+test('sessions: end one (not DockGate\'s), end all of a user (not root or DockGate\'s)', async () => {
+  const SES = { ...PW_FIXTURE(), ps: '  1234 bob        345 sshd: bob@pts/0\n  1300 deploy      12 sshd: deploy@notty', who: '' };
+  fixture = SES;
+  let r = await request(app).post('/api/servers/srv/users/sessions/1234/end').send({ confirm: true });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.match(cmds(ran.at(-1)), /kill -HUP 1234/);
+  const before = ran.length;
+  assert.strictEqual((await request(app).post('/api/servers/srv/users/sessions/1234/end').send({})).status, 409, 'needs confirmation');
+  r = await request(app).post('/api/servers/srv/users/sessions/1300/end').send({ confirm: true });
+  assert.strictEqual(r.status, 400); assert.match(r.body.error, /DockGate's own connection/);
+  assert.strictEqual((await request(app).post('/api/servers/srv/users/sessions/999/end').send({ confirm: true })).status, 404);
+  assert.strictEqual((await request(app).post('/api/servers/srv/users/sessions/abc/end').send({ confirm: true })).status, 400);
+  assert.strictEqual(ran.length, before);
+  r = await request(app).post('/api/servers/srv/users/bob/end-sessions').send({ confirm: true });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.match(cmds(ran.at(-1)), /pkill -KILL -u bob/);
+  for (const n of ['deploy', 'root']) {
+    r = await request(app).post(`/api/servers/srv/users/${n}/end-sessions`).send({ confirm: true });
+    assert.strictEqual(r.status, 400, n);
+  }
+});

@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.30] - 2026-12-02
+
+### Added
+- **API: end SSH sessions** - `POST /api/servers/:id/users/sessions/:pid/end` closes one session (checked on the server to still be that user's SSH session; DockGate's own connection is refused) and `POST .../users/:name/end-sessions` ends every session and process of a user (refused for root and the user DockGate connects as) - for example after narrowing its sudo, whose open sessions would otherwise keep group sudo.
+
+---
+
 ## [2.93.29] - 2026-12-02
 
 ### Added

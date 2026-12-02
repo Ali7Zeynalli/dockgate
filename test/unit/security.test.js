@@ -824,3 +824,12 @@ test('activity: read scripts - full user names in ps, journald first, files as f
   assert.equal((a.match(/tail -n 2000/g) || []).length, 4, 'every source capped');
   assert.match(a, /echo @@src; echo none/);
 });
+
+test('sessions: ending one re-checks on the server that the pid is still that user\'s session', () => {
+  const c = plans.endSessionPlan(1234, 'ali.z').steps[0].cmd;
+  assert.match(c, /T=\$\(ps -o user:32=,args= -p 1234 2>\/dev\/null\); echo "\$T" \| grep -Eq '\^\[\[:space:\]\]\*ali\\\.z\[\[:space:\]\]\+sshd\(-session\)\?: ali\\\.z@' \|\| \{ echo "the session is gone or changed"; exit 1; \}; \{\{S\}\}kill -HUP 1234/);
+  for (const bad of [0, 1, -5, 1.5, '12;rm', 'abc']) assert.throws(() => plans.endSessionPlan(bad, 'bob'), e => e.statusCode === 400, String(bad));
+  const all = plans.endAllSessionsPlan('bob').steps[0].cmd;
+  assert.match(all, /\{\{S\}\}pkill -KILL -u bob/);
+  assert.match(all, /pgrep -u bob >\/dev\/null 2>&1; then echo "some processes of bob are still running"; exit 1; fi/);
+});
