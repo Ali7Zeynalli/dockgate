@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.28] - 2026-12-02
+
+### Added
+- Groundwork for user activity: DockGate reads SSH logins (accepted, failed, invalid user, with the key used), sudo commands and open SSH sessions from journald, rsyslog or classic syslog lines and `ps` / `who`.
+
+---
+
 ## [2.93.27] - 2026-12-02
 
 ### Fixed
