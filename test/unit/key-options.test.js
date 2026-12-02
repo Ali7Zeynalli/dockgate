@@ -43,3 +43,24 @@ test('weak keys: a DSA key can be removed by its fingerprint', () => {
   assert.equal(removed, 1);
   assert.ok(content.includes(ED) && !content.includes('ssh-dss'));
 });
+
+test('setKeyOptions: only that key\'s options change; command, no-pty and the comment stay', () => {
+  const body = ED.split(' ').slice(0, 2).join(' ');
+  const fp = P.parsePublicKey(ED).fingerprint;
+  const other = valid('ed25519', { comment: 'other' });
+  const file = `command="echo a,b",no-pty ${body} my laptop\n${other}\n`;
+  let r = P.setKeyOptions(file, fp, { from: ['203.0.113.5', '10.0.0.0/8'] });
+  assert.equal(r.changed, 1);
+  assert.equal(r.content.split('\n')[0], `command="echo a,b",no-pty,from="203.0.113.5,10.0.0.0/8" ${body} my laptop`);
+  assert.equal(r.content.split('\n')[1], other, 'the other key is untouched');
+  r = P.setKeyOptions(r.content, fp, { expiresDay: '20270201', noForwarding: true });
+  assert.match(r.content.split('\n')[0], /^command="echo a,b",no-pty,from="203\.0\.113\.5,10\.0\.0\.0\/8",expiry-time="20270201",no-port-forwarding,no-agent-forwarding,no-X11-forwarding /);
+  r = P.setKeyOptions(r.content, fp, { from: null, noForwarding: false });
+  assert.equal(r.content.split('\n')[0], `command="echo a,b",no-pty,expiry-time="20270201" ${body} my laptop`);
+  r = P.setKeyOptions(r.content, fp, { expiresDay: null });
+  assert.equal(r.content.split('\n')[0], `command="echo a,b",no-pty ${body} my laptop`);
+  assert.equal(P.setKeyOptions(`${body}\n${body} copy\n`, fp, { noForwarding: true }).changed, 2, 'the same key twice: both');
+  assert.equal(P.setKeyOptions(file, 'SHA256:none', { noForwarding: true }).changed, 0);
+  assert.throws(() => P.setKeyOptions(file, fp, { from: ['1.2.3.4"; rm'] }), e => e.statusCode === 400);
+  assert.throws(() => P.setKeyOptions(file, fp, { expiresDay: '2027-02-01' }), e => e.statusCode === 400);
+});

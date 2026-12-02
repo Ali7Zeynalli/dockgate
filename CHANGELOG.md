@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.38] - 2026-12-02
+
+### Added
+- **API: SSH key options** - `PUT /api/servers/:id/users/:name/keys/options` with `{ fingerprint, from, expires, noForwarding }`: the IP addresses / CIDR ranges a key may log in from, the last day it works (OpenSSH 8.2+) and no port / agent / X11 forwarding. Only that key's line changes; its other options and comment stay. Refused: a source or end date on the key DockGate logs in with, and on the last key while password login is off.
+
+---
+
 ## [2.93.37] - 2026-12-02
 
 ### Added

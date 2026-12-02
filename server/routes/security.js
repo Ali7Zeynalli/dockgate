@@ -634,6 +634,45 @@ router.delete('/:id/users/:name/keys', send(async (req) => {
   return { success: true };
 }));
 
+// Key options: where a key may log in from (from=), until when (expiry-time=, OpenSSH 8.2+) and no forwarding.
+// A field left out is unchanged, null removes it. The key's other options and comment stay.
+router.put('/:id/users/:name/keys/options', send(async (req) => {
+  const row = loadServer(req);
+  const name = req.params.name;
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
+  const body = req.body || {};
+  const fingerprint = String(body.fingerprint || '');
+  const change = {};
+  if ('from' in body) {
+    if (body.from !== null && !(Array.isArray(body.from) && body.from.every(x => typeof x === 'string'))) throw P.httpError(400, 'Allowed from: a list of IP addresses or CIDR ranges');
+    change.from = body.from === null ? null : body.from.map(x => x.trim()).filter(Boolean);
+  }
+  // the dialog asks for the last day the key works; expiry-time is the first day it does not
+  if ('expires' in body) change.expiresDay = body.expires === null ? null : new Date(Date.parse(`${P.assertExpiryDate(body.expires)}T00:00:00Z`) + 86400000).toISOString().slice(0, 10).replace(/-/g, '');
+  if ('noForwarding' in body) {
+    if (typeof body.noForwarding !== 'boolean') throw P.httpError(400, 'noForwarding must be true or false');
+    change.noForwarding = body.noForwarding;
+  }
+  if (!Object.keys(change).length) return { success: true, unchanged: true };
+  const st = await usersOf(row);
+  const u = findUser(st, name);
+  const k = u.keys.find(x => x.fingerprint === fingerprint);
+  if (!k) throw P.httpError(404, 'Key not found');
+  const limits = (change.from && change.from.length) || change.expiresDay;
+  if (limits && k.connectionKey) throw P.httpError(400, 'DockGate logs in with this key - a source or end date could lock DockGate out.');
+  if (change.expiresDay && !st.perUserSsh) throw P.httpError(400, 'A key end date needs OpenSSH 8.2 or newer on this server.');
+  if (limits && !st.passwordAuth && !k.forced) {
+    const loginKeys = st.users.filter(x => !x.locked).reduce((n, x) => n + x.keys.filter(y => !y.forced).length, 0);
+    if (loginKeys <= 1) throw P.httpError(400, 'Password login is off and this is the last key - limiting it could lock everyone out.');
+  }
+  const current = await runner.read(cfgOf(row), plans.readKeysScript(name));
+  const { content, changed } = P.setKeyOptions(current, fingerprint, change);
+  if (!changed) throw P.httpError(409, 'The key changed on the server - refresh and try again');
+  await runOrThrow(row, plans.writeKeysPlan(name, content), `Key options for ${name}`);
+  audit(req, row, 'user-key-options', { name, fingerprint, ...change });
+  return { success: true };
+}));
+
 // Download a private key DockGate generated - re-check the admin password (it grants server access).
 router.post('/:id/users/:name/keys/private', send((req) => {
   const row = loadServer(req);

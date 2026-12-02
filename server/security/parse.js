@@ -334,6 +334,38 @@ function removeAuthorizedKey(text, fingerprint) {
   return { content: kept.join('\n').replace(/\n*$/, '\n'), removed };
 }
 
+const FORWARDING_OPTS = ['no-port-forwarding', 'no-agent-forwarding', 'no-X11-forwarding'];
+/**
+ * Change the options of every line holding the key with this fingerprint; other options (command=, no-pty ...),
+ * the comment and every other line stay as they are. change: { from: [ip|cidr]|null, expiresDay: 'YYYYMMDD'|null,
+ * noForwarding: bool } - a missing field is left alone, null removes it. Throws 400 on a bad value.
+ * Returns { content, changed } (lines changed).
+ */
+function setKeyOptions(content, fingerprint, change = {}) {
+  const { from, expiresDay, noForwarding } = change;
+  if (from !== undefined && from !== null) {
+    if (!Array.isArray(from) || !from.length || from.length > 20 || !from.every(x => isIpOrCidr(String(x)))) throw httpError(400, 'Allowed from: 1-20 IP addresses or CIDR ranges');
+  }
+  if (expiresDay !== undefined && expiresDay !== null && !/^\d{8}$/.test(String(expiresDay))) throw httpError(400, 'Key end date: YYYYMMDD');
+  let changed = 0;
+  const lines = String(content || '').split('\n').map((line) => {
+    const t = line.trim();
+    if (!t || t.startsWith('#')) return line;
+    const k = parsePublicKey(t) || parseDssLine(t);
+    if (!k || k.fingerprint !== fingerprint) return line;
+    const at = t.indexOf(k.b64);
+    const typeAt = t.lastIndexOf(k.type, at);
+    let tokens = splitKeyOptions(k.options ? t.slice(0, typeAt).trim() : '');
+    const drop = (names) => { tokens = tokens.filter(x => !names.includes(optName(x))); };
+    if (from !== undefined) { drop(['from']); if (from) tokens.push(`from="${from.join(',')}"`); }
+    if (expiresDay !== undefined) { drop(['expiry-time']); if (expiresDay) tokens.push(`expiry-time="${expiresDay}"`); }
+    if (noForwarding !== undefined) { drop(NO_FORWARDING); if (noForwarding) tokens.push(...FORWARDING_OPTS); }
+    changed++;
+    return `${tokens.length ? `${tokens.join(',')} ` : ''}${t.slice(typeAt)}`;
+  });
+  return { content: lines.join('\n'), changed };
+}
+
 /**
  * `sudo -l -U <user>` output per user, each block headed "## <user>" (READ_USERS @@sudol).
  * Returns Map name -> { allowed, mode }: mode 'nopasswd' (all commands, no password), 'password' (all
@@ -719,7 +751,7 @@ module.exports = {
   httpError, validUsername, validExistingUsername, dockgateSudoersName, assertNewUsername, assertPassword, assertExpiryDate, parseSudoList, parseSudoSources, parsePublicKey, assertPublicKey, keyFingerprint,
   validPort, assertPort, assertProto, assertSource,
   sections, parseSshdT, parseAccessConf, buildAccessConf, accessState, ROOT_LOGIN_VALUES,
-  parseAuthorizedKeys, splitKeyOptions, keyOptionsOf, removeAuthorizedKey, usersState,
+  parseAuthorizedKeys, splitKeyOptions, keyOptionsOf, removeAuthorizedKey, setKeyOptions, usersState,
   validHost, parseChronyConf,
   parseUfwNumbered, ruleTarget, targetCovers, parseFirewalld, FWD_ZONE_RE, FWD_SERVICE_RE, parseSs, parseDockerPorts, computePorts, ruleNumbersFor, isLoopback,
 };
