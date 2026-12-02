@@ -750,3 +750,67 @@ test('review5: activity drops events older than 30 days; end-all is audited even
     assert.ok(stmts.getActivity.all(20).some(a => a.action === 'user-sessions-end-all' && /failed/.test(String(a.details))), 'audited although it failed');
   } finally { runner.runAndWait = orig; }
 });
+
+// ---- phase 6: key options
+test('key options: from / until / no forwarding on bob\'s key; guards', async () => {
+  const fpA = P.parsePublicKey(KEY_A).fingerprint;
+  const origRead = runner.read;
+  let file = `${KEY_A}\n`;
+  runner.read = async (cfg, script) => (script.includes('@@') ? origRead(cfg, script) : file); // readKeysScript has no sections
+  const put = (name, body) => request(app).put(`/api/servers/srv/users/${name}/keys/options`).send(body);
+  try {
+    fixture = SSH_FIXTURE();
+    let r = await put('bob', { fingerprint: fpA, from: ['203.0.113.0/24'], expires: '2099-01-31', noForwarding: true });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    const written = Buffer.from(/echo (\S+) \| base64 -d/.exec(cmds(ran.at(-1)))[1], 'base64').toString();
+    assert.match(written, /^from="203\.0\.113\.0\/24",expiry-time="20990201",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 /m);
+    const before = ran.length;
+    for (const [name, body, code, re, fx] of [
+      ['bob', { fingerprint: fpA, from: ['not-an-ip'] }, 400, /address/],
+      ['bob', { fingerprint: fpA, expires: '2020-01-01' }, 400, /after today/],
+      ['bob', { fingerprint: 'SHA256:nope', noForwarding: true }, 404, /Key not found/],
+      ['bob', { fingerprint: fpA, expires: '2099-01-31' }, 400, /OpenSSH 8\.2/, SSH_FIXTURE({ sshver: 'OpenSSH_8.1p1' })],
+      ['bob', { fingerprint: fpA, from: ['203.0.113.0/24'] }, 400, /last key/, { ...SSH_FIXTURE(), sshd: 'passwordauthentication no', keys: ['', '@@keys bob', KEY_A].join('\n') }],
+    ]) {
+      fixture = fx || SSH_FIXTURE();
+      r = await put(name, body);
+      assert.strictEqual(r.status, code, `${JSON.stringify(body)} -> ${r.status} ${JSON.stringify(r.body)}`);
+      assert.match(r.body.error, re);
+    }
+    // DockGate's own key: no source or end date (it would lock DockGate out); no forwarding is fine
+    const { generateKey } = require('../../server/security/service');
+    const gen = generateKey('srv', 'deploy');
+    stmts.setServerConnection.run('deploy', gen.privatePath, 'srv');
+    fixture = { ...SSH_FIXTURE(), keys: ['', '@@keys deploy', gen.pub.line, '@@keys bob', KEY_A].join('\n') };
+    file = `${gen.pub.line}\n`;
+    r = await put('deploy', { fingerprint: gen.pub.fingerprint, from: ['203.0.113.0/24'] });
+    assert.strictEqual(r.status, 400); assert.match(r.body.error, /DockGate logs in with this key/);
+    assert.strictEqual(ran.length, before);
+    r = await put('deploy', { fingerprint: gen.pub.fingerprint, noForwarding: true });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    stmts.setServerConnection.run('deploy', null, 'srv');
+  } finally { runner.read = origRead; }
+});
+
+// ---- phase 6 final review fixes
+test('review7: a DSA key does not count as the last login key; 409 when the key is gone', async () => {
+  const crypto = require('crypto');
+  const mp = (b) => { const x = b[0] & 0x80 ? Buffer.concat([Buffer.from([0]), b]) : b; const l = Buffer.alloc(4); l.writeUInt32BE(x.length); return Buffer.concat([l, x]); };
+  const st = (s) => { const b = Buffer.from(s); const l = Buffer.alloc(4); l.writeUInt32BE(b.length); return Buffer.concat([l, b]); };
+  const dsa = `ssh-dss ${Buffer.concat([st('ssh-dss'), mp(crypto.randomBytes(128)), mp(crypto.randomBytes(20)), mp(crypto.randomBytes(128)), mp(crypto.randomBytes(128))]).toString('base64')} old`;
+  const fpA = P.parsePublicKey(KEY_A).fingerprint;
+  fixture = { ...SSH_FIXTURE(), sshd: 'passwordauthentication no', keys: ['', '@@keys bob', KEY_A, dsa].join('\n') };
+  let r = await request(app).delete(`/api/servers/srv/users/bob/keys?fingerprint=${encodeURIComponent(fpA)}`);
+  assert.strictEqual(r.status, 400, JSON.stringify(r.body)); assert.match(r.body.error, /last key/);
+  r = await request(app).put('/api/servers/srv/users/bob/keys/options').send({ fingerprint: fpA, from: ['203.0.113.0/24'] });
+  assert.strictEqual(r.status, 400); assert.match(r.body.error, /last key/);
+  fixture = SSH_FIXTURE();
+  const origRead = runner.read;
+  runner.read = async (cfg, script) => (script.includes('@@') ? origRead(cfg, script) : ''); // the file no longer has the key
+  try {
+    r = await request(app).put('/api/servers/srv/users/bob/keys/options').send({ fingerprint: fpA, noForwarding: true });
+    assert.strictEqual(r.status, 409, JSON.stringify(r.body));
+  } finally { runner.read = origRead; }
+  r = await request(app).put('/api/servers/srv/users/bob/keys/options').send({ fingerprint: fpA, from: ['192.168.1.10/24'] });
+  assert.strictEqual(r.status, 400, 'checked before reading the server');
+});

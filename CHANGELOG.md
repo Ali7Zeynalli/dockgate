@@ -2,6 +2,37 @@
 
 ---
 
+## [2.93.40] - 2026-12-02
+
+### Fixed
+- **Saving key options removed a partial forwarding limit**: a key with only `no-port-forwarding` lost it on any save. The dialog now sends only the fields you changed, so a limit or a `from=` with host names that you did not touch stays as it is.
+- **An allowed-from range like `192.168.1.10/24` locked the key out from everywhere** (sshd refuses the whole key when one entry has host bits). Such entries and invalid addresses are refused; write the network, e.g. `192.168.1.0/24`.
+- **DSA keys (now listed) counted as a way to log in**, so the last real key could be removed or limited while password login was off. The last-key checks count only keys that can log in: not DSA, not RSA under 1024 bits, not expired, not forced-command. DSA keys are not part of the account-alert picture either.
+- Key options: the key is found by position (a copy of its base64 inside an option no longer confuses it), `restrict` is read correctly and turning forwarding on for a `restrict` key is refused, only `\"` counts as an escape inside quotes (as in OpenSSH), the user name in the dialog title is escaped, and the end date says it ends at midnight server time.
+
+---
+
+## [2.93.39] - 2026-12-02
+
+### Added
+- **Users & keys: key options and weak keys.** Each key in a user's Keys dialog has **Options...** - allowed from (IP addresses / CIDR ranges), last day it works, no forwarding - and badges for them; weak (DSA, RSA under 2048 bits) and expired keys are marked there and in the SSH keys table.
+
+---
+
+## [2.93.38] - 2026-12-02
+
+### Added
+- **API: SSH key options** - `PUT /api/servers/:id/users/:name/keys/options` with `{ fingerprint, from, expires, noForwarding }`: the IP addresses / CIDR ranges a key may log in from, the last day it works (OpenSSH 8.2+) and no port / agent / X11 forwarding. Only that key's line changes; its other options and comment stay. Refused: a source or end date on the key DockGate logs in with, and on the last key while password login is off.
+
+---
+
+## [2.93.37] - 2026-12-02
+
+### Added
+- **Weak SSH keys are flagged**: DSA keys (which were not shown at all and can now be seen and removed) and RSA keys under 2048 bits. Groundwork for key options: DockGate reads each key's `from=`, `expiry-time=`, forwarding and `command=` options.
+
+---
+
 ## [2.93.36] - 2026-12-02
 
 ### Fixed

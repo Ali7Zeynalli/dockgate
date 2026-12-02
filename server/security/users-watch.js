@@ -81,7 +81,8 @@ async function checkServer(row, opts = {}) {
   for (const u of P.usersState(sec).users) {
     // a key file that could not be read keeps the last known keys (not "all removed")
     if (sec[`keyerr ${u.name}`] !== undefined) { cur[u.name] = prevUsers && prevUsers[u.name] ? prevUsers[u.name] : []; continue; }
-    cur[u.name] = u.keys.filter(k => !(k.forced && GIT_HOSTING_CMD.test(k.forcedCommand || ''))).map(k => k.fingerprint).sort();
+    // DSA keys cannot log in on today's OpenSSH (and were not listed before) - left out like git-hosting keys
+    cur[u.name] = u.keys.filter(k => k.type !== 'ssh-dss' && !(k.forced && GIT_HOSTING_CMD.test(k.forcedCommand || ''))).map(k => k.fingerprint).sort();
   }
   const asRoot = row.username === 'root';
   const ownFp = asRoot && row.key_path ? (opts.ownFingerprint !== undefined ? opts.ownFingerprint : svc.connectionKeyFingerprint(row)) : null;
