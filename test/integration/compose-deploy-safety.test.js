@@ -244,3 +244,36 @@ test('sync all / pull all with another server in the header do not touch this ho
     }
   } finally { dockerService.setActiveServer('local'); }
 });
+
+// ---------------------------------------------------------------- task 5: the two suspected bugs
+test('remote Git deploy: the plan\'s absolute compose path (what the scan returns) runs Compose in the clone folder', async () => {
+  remoteActive = true;
+  const composeCalls = [];
+  const orig = remoteCompose.runComposeInRemoteDir;
+  remoteCompose.runComposeInRemoteDir = async (s, cwd, proj, args) => { composeCalls.push({ cwd, args }); return ''; };
+  try {
+    const prep = await request(app).post('/api/compose/deploy-git-prepare').send({ project: 'web3', repoUrl: 'https://example.invalid/r.git', target: { mode: 'remote' } });
+    assert.strictEqual(prep.status, 200, JSON.stringify(prep.body));
+    const root = '/home/deploy/.dockgate/projects/web3';
+    const fin = await request(app).post('/api/compose/deploy-folder-finish').send({ uploadId: prep.body.uploadId, up: true, plan: { createNets: [], stacks: [{ name: 'web3', composeFile: `${root}/docker-compose.yml`, services: [], build: false }] } });
+    assert.strictEqual(fin.status, 200, JSON.stringify(fin.body));
+    const job = await waitJob(fin.body.jobId);
+    assert.ok(composeCalls.length, `compose ran: ${job.log}`);
+    assert.strictEqual(composeCalls[0].cwd, root, 'in the clone folder, not a nested copy of its path');
+    assert.deepStrictEqual(composeCalls[0].args.slice(0, 2), ['-f', 'docker-compose.yml']);
+  } finally { remoteCompose.runComposeInRemoteDir = orig; }
+});
+
+test('remote server, project written in the editor (files in DockGate): Up / Restart run from DockGate\'s folder, not cd over SSH', async () => {
+  const dir = project('ed1', { 'docker-compose.yml': YAML });
+  const orig = dockerService.getComposeProject;
+  dockerService.getComposeProject = async () => ({ total: 1, running: 1, configFiles: path.join(dir, 'docker-compose.yml'), workingDir: dir });
+  dockerService.setActiveServer('srvb');
+  remoteActive = true;
+  try {
+    const { composeHelpers } = require('../../server/routes/compose');
+    const r = await composeHelpers.resolveComposeFiles('ed1');
+    assert.strictEqual(r.remote, false, `DockGate's own folder: ${JSON.stringify(r)}`);
+    assert.strictEqual(r.cwd, dir);
+  } finally { dockerService.getComposeProject = orig; dockerService.setActiveServer('local'); }
+});

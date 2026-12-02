@@ -2,6 +2,14 @@
 
 ---
 
+## [2.93.64] - 2026-12-02
+
+### Fixed
+- **A remote Git deploy started Compose in a wrong folder.** The compose file found in the clone was sent with its full path, and DockGate ran Compose in `<clone>/<clone path>` (a folder that does not exist). It now runs in the clone folder.
+- **Up / Restart of a project written in the editor (or from a template) on a remote server went to a wrong folder.** Such a project keeps its files in DockGate, but these actions tried to `cd` into DockGate's folder path on the server. They now run from DockGate's folder, as the first deploy did.
+
+---
+
 ## [2.93.63] - 2026-12-02
 
 ### Fixed

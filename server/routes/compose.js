@@ -343,7 +343,11 @@ async function resolveComposeFilesBase(project) {
   if (cfg.length && wd) {
     const normd = cfg.map(f => norm(f, wd));
     if (!isSafeHostPath(wd) || !normd.every(n => isSafeHostPath(n.abs))) return { files: [], reason: 'The compose file path in the container labels is not safe to operate on.' };
-    return { files: normd.map(n => n.file), cwd: normd[0].cwd, server: server || null, remote: !isLocal, source: 'docker label' };
+    // A project written in the editor / from a template on a remote server keeps its files in DockGate (it was
+    // started with DOCKER_HOST=ssh), so its label points at DockGate's own folder: run it from there, not cd over SSH.
+    const inDockGate = path.resolve(wd) === mDir || path.resolve(wd).startsWith(mDir + path.sep);
+    const remote = !isLocal && !(inDockGate && fs.existsSync(wd));
+    return { files: normd.map(n => n.file), cwd: normd[0].cwd, server: remote ? (server || null) : null, remote, source: 'docker label' };
   }
   // 4) filesystem discovery (LOCAL only - can't fs-scan an unknown remote path here)
   if (isLocal) {
@@ -1320,7 +1324,17 @@ router.post('/deploy-folder-finish', async (req, res) => {
         if (!validateProjectName(s.name || '')) throw Object.assign(new Error(`Invalid stack name "${s.name}" (a-z, 0-9, _, -)`), { statusCode: 400 });
         const rel = safeRelPath(s.composeFile || '');
         if (u.remoteReady) {
-          s.composeFile = rel || path.posix.basename(s.composeFile || 'docker-compose.yml');
+          // The remote scan gives absolute paths inside the clone (absFile); keep them relative to the clone folder -
+          // safeRelPath alone only drops the leading "/" and the job then ran in <clone>/<clone path> (Deploy Phase 0).
+          const root = String(u.deploy.remotePath || '').replace(/\/+$/, '');
+          const raw = String(s.composeFile || '');
+          if (path.posix.isAbsolute(raw)) {
+            const inClone = root && raw.startsWith(root + '/') ? path.posix.relative(root, raw) : '';
+            if (!inClone || inClone.split('/').includes('..')) throw Object.assign(new Error(`The compose file ${raw} is not inside the cloned folder ${root}`), { statusCode: 400 });
+            s.composeFile = inClone;
+          } else {
+            s.composeFile = rel || path.posix.basename(raw || 'docker-compose.yml');
+          }
         } else {
           const abs = path.join(u.dir, rel);
           if (!rel || !(abs === u.dir || abs.startsWith(u.dir + path.sep)) || !fs.existsSync(abs)) throw Object.assign(new Error(`Compose file not found in upload: ${s.composeFile}`), { statusCode: 400 });
