@@ -154,7 +154,10 @@ test('sync, local managed: the checkout moves to the new commit in place - .env 
   assert.strictEqual(fs.readFileSync(path.join(p.dir, '.env'), 'utf8'), 'SECRET=keep-me\n', '.env kept');
   assert.strictEqual(fs.readFileSync(path.join(p.dir, 'data', 'db.bin'), 'utf8'), 'rows', 'data kept');
   assert.strictEqual(fs.statSync(p.dir).ino, ino, 'the same folder, not a new clone');
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(p.dir, '.dockgate-git.json'), 'utf8')).deployedCommit, c2);
+  // Compose can not start here (no Docker in the test container): the deployed commit stays the old one, so the
+  // schedule tries again and the "update" badge stays until containers really run the new commit.
+  assert.strictEqual(job.status, 'error');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(p.dir, '.dockgate-git.json'), 'utf8')).deployedCommit, p.c1, 'not recorded as deployed');
   assert.match(job.log, /app\.txt/, 'the change is shown');
 });
 
@@ -224,6 +227,7 @@ test('sync all: a clean project is updated, a diverged one is skipped with the r
   assert.strictEqual(r.status, 200, JSON.stringify(r.body));
   const job = await waitJob(r.body.jobId);
   assert.strictEqual(clean.head(), c2, 'the clean one moved');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(clean.dir, '.dockgate-git.json'), 'utf8')).deployedCommit, clean.c1, 'compose failed here: not recorded as deployed');
   assert.strictEqual(div.head(), mine, 'the diverged one did not');
   assert.doesNotMatch(job.log, /reset --hard/);
   const step = job.steps.find(s => s.id === 'proj:all2');

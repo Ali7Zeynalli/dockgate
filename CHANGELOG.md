@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.66] - 2026-12-02
+
+### Fixed
+- **A Sync whose Compose start failed still counted as deployed** (since 2.93.61). The new commit was recorded before Compose ran, so the update badge disappeared and the scheduled sync never tried again while the old containers kept running. The commit is now recorded only after Compose started it (Sync, Sync all).
+
+---
+
 ## [2.93.65] - 2026-12-02
 
 ### Fixed
