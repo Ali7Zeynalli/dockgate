@@ -1764,14 +1764,18 @@ router.post('/deploy-git-prepare', async (req, res) => {
     const pl = await placeFor(target, null, project);
     if (pl.place === 'server') {
       fs.mkdirSync(path.dirname(pl.folder), { recursive: true });
+      // claim the folder: made here (removed again on failure), or an empty one that was there (left as it is)
+      let madeHere = false;
+      try { fs.mkdirSync(pl.folder); madeHere = true; } catch (e) { if (e.code !== 'EEXIST') throw e; assertLocalFolderFree(pl.folder); }
+      const giveBack = () => { if (madeHere) fs.rmSync(pl.folder, { recursive: true, force: true }); };
       const cloneArgs = ['clone', '--depth', '1'];
       if (branch) cloneArgs.push('--branch', branch);
       cloneArgs.push(keyId ? repoUrl : gitUrlWithToken(repoUrl, token), pl.folder);
       try { await gitWithKey(keyId, cloneArgs); }
-      catch (e) { fs.rmSync(pl.folder, { recursive: true, force: true }); return res.status(400).json({ error: 'git clone failed: ' + redactToken(e.stderr || e.message, token) }); }
+      catch (e) { giveBack(); return res.status(400).json({ error: 'git clone failed: ' + redactToken(e.stderr || e.message, token) }); }
       // The folder is the project's own (its services may mount it): no access token in its .git/config. DockGate
       // keeps the token in its record and gives it to each fetch (gitSourceFor).
-      if (token && !keyId) { try { await gitRun(['-C', pl.folder, 'remote', 'set-url', 'origin', repoUrl]); } catch (e) { fs.rmSync(pl.folder, { recursive: true, force: true }); return res.status(500).json({ error: 'Could not take the access token out of the checkout - nothing was kept' }); } }
+      if (token && !keyId) { try { await gitRun(['-C', pl.folder, 'remote', 'set-url', 'origin', repoUrl]); } catch (e) { giveBack(); return res.status(500).json({ error: 'Could not take the access token out of the checkout' }); } }
       const files = findComposeFiles(pl.folder);
       const scanned = [];
       for (const f of files) scanned.push(await scanComposeFile(pl.folder, f));

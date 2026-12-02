@@ -203,3 +203,14 @@ test('a Git deploy with an access token "On the server": the token is not writte
     assert.ok(pv.previewId, `fetching still works with the token DockGate keeps: ${JSON.stringify(pv)}`);
   } finally { tls.close(); }
 });
+
+test('a failed Git clone "On the server" leaves a folder it did not make (an empty one made by hand) where it was', async () => {
+  await ready;
+  const mine = path.join(STACKS, 'gfail'); fs.mkdirSync(mine);
+  const r = await request(app).post(api('deploy-git-prepare')).send({ project: 'gfail', repoUrl: `${base}/missing.git` });
+  assert.strictEqual(r.status, 400, JSON.stringify(r.body));
+  assert.ok(fs.existsSync(mine), 'the folder made by hand is still there');
+  const r2 = await request(app).post(api('deploy-git-prepare')).send({ project: 'gfail2', repoUrl: `${base}/missing.git` });
+  assert.strictEqual(r2.status, 400);
+  assert.ok(!fs.existsSync(path.join(STACKS, 'gfail2')), 'a folder this deploy made is removed again');
+});

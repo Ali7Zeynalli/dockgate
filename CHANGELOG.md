@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.89] - 2026-12-02
+
+### Fixed
+- **A failed Git deploy "On the server" could delete a folder DockGate did not make.** When the clone failed (a wrong URL, no access), DockGate removed the target folder even when it had been there before (an empty folder made by hand, or one another deploy had just claimed). It now removes only a folder this deploy created.
+
+---
+
 ## [2.93.88] - 2026-12-02
 
 ### Fixed
