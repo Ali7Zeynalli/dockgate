@@ -2,6 +2,74 @@
 
 ---
 
+## [2.93.101] - 2026-12-03
+
+### Added
+- **Project page: Settings > Files live.** Says where the project's files are (on the server, on this host in `/opt/stacks`, in DockGate's data folder - with the bind-mount warning - or in DockGate copied to the server) with **Move files...** where a move is possible, and **Copy to the server now** for a project kept in DockGate.
+- **The "Changed on the server" choice.** Any action of a project kept in DockGate that meets a file changed by hand on the server shows the files and asks: Overwrite, Keep the server's version, or Cancel - then runs the same action again with that choice.
+- Guide: *Files live* covers the SSH-server choice, and a new *Move files* section.
+
+---
+
+## [2.93.100] - 2026-12-03
+
+### Fixed
+- **Move files to `/opt/stacks` copied none of the host data.** The copy used busybox `cp -a -n`, which skips a whole folder that already exists in the target - and the target folder always exists. The data of the bind mounts is now merged with `tar`: files DockGate already copied are left as they are, folders are merged with their owner and mode (a database folder stays its database user's), even when the repository has the same folder (`data/.gitkeep`).
+
+---
+
+## [2.93.99] - 2026-12-03
+
+### Added
+- **Move files for SSH server projects, both ways.** *On the server -> In DockGate* copies the server folder's files (with `.git`) into DockGate, except the folders its bind mounts use - that data stays on the server and is never copied back; at most 5000 files / 200 MB, otherwise the biggest folders are named. *In DockGate -> On the server* copies DockGate's files and `.git` to the server folder (asking first when a file there was changed by hand), takes an access token out of the server's `.git/config`, and from then on Git runs on the server. Neither direction restarts the project; DockGate's old copy is kept aside until the project is deleted. Adopted projects and multi-stack deploys do not move.
+
+---
+
+## [2.93.98] - 2026-12-03
+
+### Added
+- **Move files: a project on this host kept in DockGate's data folder moves to `/opt/stacks/<name>`** (`POST /api/compose/<project>/move { to: "server" }`, the page button follows). A relative bind mount such as `./data` of such a project pointed at a folder only the host saw; the move stops the project, copies its files (with `.git`, without DockGate's records), copies the host data of those bind mounts with a throwaway `alpine` container (existing files are never overwritten), removes the old containers, points DockGate at the new folder and starts it there. The old files are kept aside in DockGate's folder until the project is deleted; a failure before the switch removes the new folder and starts the project again from the old one.
+
+---
+
+## [2.93.97] - 2026-12-03
+
+### Added
+- **Git updates of a project kept in DockGate run on DockGate's checkout.** Update from Git, Sync, Undo, the webhook and the schedule pull in DockGate, copy the changed files to the server folder and start the project there; the history, holds and locks stay with the SSH server. When a file on the server was changed by hand, a button-started update asks first (overwrite / keep the server's version) before DockGate's checkout moves, and a webhook or scheduled run is skipped with the reason. *Redeploy* of a version from the deploy history writes it into DockGate's copy.
+
+---
+
+## [2.93.96] - 2026-12-03
+
+### Added
+- **New projects on an SSH server can be kept "In DockGate".** Git, folder upload, the compose editor and app templates offer *Files live: On the server* (the default) or *In DockGate, copied to the server*. In DockGate, the Git clone and the files stay in DockGate and only the files (no `.git`) plus a `.dockgate-commit` marker go to the server folder, where Compose runs - so relative bind mounts and `.env` files resolve on the server.
+
+### Changed
+- *Update from folder* is refused for a project kept in DockGate - its files are changed in the Files tab instead. A Git deploy to an SSH server now checks the chosen server folder like the other new-project flows (absolute path, no `..`).
+
+---
+
+## [2.93.95] - 2026-12-03
+
+### Added
+- **Projects kept in DockGate for an SSH server are copied to the server before Compose reads their files.** Up, Restart, Rebuild, Pull, Build and an image update first copy the changed files to the server folder (Down, logs and status copy nothing). When a copied file was changed by hand on the server, the action stops with the list of files and waits for a choice: overwrite the server's copy, or keep the server's version (it comes into DockGate). The Files tab and the compose editor of such a project edit DockGate's copy. `GET /api/compose/<project>/mirror` shows what the next deploy copies; `POST` copies without starting anything.
+
+---
+
+## [2.93.94] - 2026-12-02
+
+### Added
+- **The mirror's SSH side** (groundwork): file hashes on the server come from one `sha256sum` call per 200 names (only files DockGate knows - data folders are never read), and changed files go over one SFTP session with their mode bits, so scripts stay executable.
+
+---
+
+## [2.93.93] - 2026-12-02
+
+### Added
+- **Mirror engine for projects kept in DockGate** (groundwork, not yet used by a page): compares DockGate's files, the files it copied last time and the server's files, copies only what changed, never touches files the server made itself, and refuses when a copied file was changed by hand on the server until you choose to overwrite it or keep the server's version.
+
+---
+
 ## [2.93.92] - 2026-12-02
 
 ### Changed

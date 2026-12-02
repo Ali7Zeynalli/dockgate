@@ -30,11 +30,20 @@ test('files live: this host without /opt/stacks - On the server is offered but o
   assert.equal(s.disabled, true); assert.match(s.help, /\/opt\/stacks:\/opt\/stacks/);
 });
 
-test('files live: an SSH server - no choice to make, the note says the files live on the server', () => {
+test('files live: an SSH server - On the server (default, its folder named) or In DockGate (copied to the server before each deploy)', () => {
   const { view } = load();
-  const v = view({ remote: true, default: 'server', server: { available: true, folder: '~/.dockgate/projects' }, dockgate: { available: false, reason: 'later' } }, 'api');
-  assert.equal(v.choice, false); assert.equal(v.selected, 'server');
-  assert.match(v.note, /~\/\.dockgate\/projects\/api/);
+  const v = view({ remote: true, default: 'server', server: { available: true, folder: '~/.dockgate/projects' }, dockgate: { available: true } }, 'api');
+  assert.equal(v.choice, true); assert.equal(v.selected, 'server'); assert.equal(v.remote, true);
+  const s = Array.from(v.options).find(o => o.value === 'server');
+  assert.match(s.label, /~\/\.dockgate\/projects\/api/);
+  const d = Array.from(v.options).find(o => o.value === 'dockgate');
+  assert.equal(d.disabled, false); assert.match(d.help, /copies them to the server before every deploy/);
+});
+
+test('files live: an SSH server request part - the place only (the form\'s server folder field gives the folder)', () => {
+  const { remoteTarget } = load();
+  assert.deepEqual({ ...remoteTarget('dockgate') }, { place: 'dockgate' });
+  assert.deepEqual({ ...remoteTarget('server') }, { place: 'server' });
 });
 
 test('files live: the request part - the chosen place, a folder only when it differs from the default', () => {

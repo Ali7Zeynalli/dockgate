@@ -57,15 +57,17 @@ test('places: a chosen local folder must be inside the stacks folder and empty',
   await assert.rejects(composeRoutes.placeFor({ place: 'server', folder: path.join(STACKS, 'busy') }, null, 'busy'), e => e.statusCode === 409 && /not empty/.test(e.message));
 });
 
-test('places: an SSH server - On the server in ~/.dockgate/projects/<name> by default; In DockGate comes with the mirror (2b)', async () => {
+test('places: an SSH server - On the server in ~/.dockgate/projects/<name> by default; In DockGate keeps the files here and copies them there', async () => {
   remoteActive = true;
   const server = remoteCompose.getActiveRemoteServer();
   const r = await request(app).get('/api/compose/places');
   assert.strictEqual(r.body.remote, true); assert.strictEqual(r.body.server.available, true); assert.strictEqual(r.body.default, 'server');
-  assert.strictEqual(r.body.dockgate.available, false);
+  assert.strictEqual(r.body.dockgate.available, true);
   const p = await composeRoutes.placeFor({ mode: 'remote' }, server, 'api');
   assert.deepStrictEqual({ ...p }, { place: 'server', remote: true, folder: '/home/deploy/.dockgate/projects/api' });
-  await assert.rejects(composeRoutes.placeFor({ place: 'dockgate' }, server, 'api'), e => e.statusCode === 400);
+  const d = await composeRoutes.placeFor({ mode: 'remote', place: 'dockgate' }, server, 'api');
+  assert.deepStrictEqual({ ...d }, { place: 'dockgate', remote: true, folder: '/home/deploy/.dockgate/projects/api', localDir: path.join(process.env.DATA_DIR, 'compose', 'api') });
+  await assert.rejects(composeRoutes.placeFor({ place: 'elsewhere' }, server, 'api'), e => e.statusCode === 400);
   await assert.rejects(composeRoutes.placeFor({ place: 'server', folder: '/srv/../etc' }, server, 'api'), e => e.statusCode === 400);
   remoteActive = false;
 });

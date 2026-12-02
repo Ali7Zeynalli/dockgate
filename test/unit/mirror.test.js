@@ -1,0 +1,107 @@
+'use strict';
+// Deploy Phase 2b: the mirror engine (server/mirror.js) - DockGate's copy of a project pushed to a server folder.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const M = require('../../server/mirror');
+
+const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
+const write = (root, rel, text, mode) => { const f = path.join(root, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); if (mode) fs.chmodSync(f, mode); };
+const read = (root, rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+const has = (root, rel) => fs.existsSync(path.join(root, rel));
+
+test('planMirror: new files go up, the same file stays, a server file never pushed is a drift', () => {
+  const p = M.planMirror({ local: { a: '1', b: '2', c: '3' }, pushed: {}, server: { b: '2', c: '9' } });
+  assert.deepEqual(p.upload, ['a']);
+  assert.deepEqual(p.remove, []);
+  assert.deepEqual(p.drift, [{ path: 'c', kind: 'server-only' }]);
+});
+
+test('planMirror: a pushed file - changed here goes up; deleted or changed on the server is a drift', () => {
+  const p = M.planMirror({ local: { a: '2', b: '1', c: '1' }, pushed: { a: '1', b: '1', c: '1' }, server: { a: '1', c: '7' } });
+  assert.deepEqual(p.upload, ['a']);
+  assert.deepEqual(p.drift, [{ path: 'b', kind: 'deleted' }, { path: 'c', kind: 'changed' }]);
+});
+
+test('planMirror: a file deleted here is removed only when the server has the pushed version', () => {
+  const p = M.planMirror({ local: {}, pushed: { a: '1', b: '1', c: '1' }, server: { a: '1', c: '5' } });
+  assert.deepEqual(p.remove, ['a']);
+  assert.deepEqual(p.drift, [{ path: 'c', kind: 'changed' }]);
+  assert.deepEqual(p.upload, []);
+});
+
+test('localFiles: skips .git anywhere, top-level .dockgate-* records and symlinks; a name with a newline is refused', () => {
+  const d = tmp('mirror-lf-');
+  write(d, 'docker-compose.yml', 'x'); write(d, '.git/config', 'x'); write(d, 'sub/.git/HEAD', 'x');
+  write(d, '.dockgate-git.json', '{}'); write(d, 'sub/.dockgate-note', 'kept: not top-level');
+  fs.symlinkSync('/etc/passwd', path.join(d, 'link'));
+  const names = [...M.localFiles(d).keys()].sort();
+  assert.deepEqual(names, ['docker-compose.yml', 'sub/.dockgate-note']);
+  write(d, 'bad\nname', 'x');
+  assert.throws(() => M.localFiles(d), e => e.statusCode === 400);
+});
+
+test('applyMirror: the first push copies the files, not .git or the records, and writes .dockgate-commit', async () => {
+  const here = tmp('mirror-here-'), there = tmp('mirror-there-');
+  write(here, 'docker-compose.yml', 'services: {}'); write(here, 'app/run.sh', '#!/bin/sh', 0o755);
+  write(here, '.git/HEAD', 'ref'); write(here, '.dockgate-deploy.json', '{}');
+  const r = await M.applyMirror(M.fsAdapter(there), here, { commit: 'abc123' });
+  assert.equal(r.uploaded, 2);
+  assert.equal(read(there, 'docker-compose.yml'), 'services: {}');
+  assert.equal(fs.statSync(path.join(there, 'app/run.sh')).mode & 0o777, 0o755);
+  assert.equal(has(there, '.git'), false); assert.equal(has(there, '.dockgate-deploy.json'), false);
+  assert.equal(read(there, '.dockgate-commit').trim(), 'abc123');
+  assert.ok(has(here, M.MANIFEST));
+});
+
+test('applyMirror: only changed files go up; files the server made (data) are never touched', async () => {
+  const here = tmp('mirror-here-'), there = tmp('mirror-there-');
+  write(here, 'a.txt', '1'); write(here, 'b.txt', '1');
+  await M.applyMirror(M.fsAdapter(there), here, {});
+  write(there, 'data/db.sqlite', 'server data');
+  write(here, 'a.txt', '2');
+  const r = await M.applyMirror(M.fsAdapter(there), here, {});
+  assert.equal(r.uploaded, 1); assert.equal(read(there, 'a.txt'), '2');
+  assert.equal(read(there, 'data/db.sqlite'), 'server data');
+  fs.rmSync(path.join(here, 'b.txt'));
+  const r2 = await M.applyMirror(M.fsAdapter(there), here, {});
+  assert.equal(r2.removed, 1); assert.equal(has(there, 'b.txt'), false);
+  assert.equal(read(there, 'data/db.sqlite'), 'server data');
+});
+
+test('applyMirror: a server edit is a drift (409) - overwrite sends DockGate\'s version, keep takes the server\'s', async () => {
+  const here = tmp('mirror-here-'), there = tmp('mirror-there-');
+  write(here, 'conf.ini', 'dockgate');
+  await M.applyMirror(M.fsAdapter(there), here, {});
+  write(there, 'conf.ini', 'by hand');
+  await assert.rejects(M.applyMirror(M.fsAdapter(there), here, {}), e => e.statusCode === 409 && e.mirrorDrift.length === 1 && e.mirrorDrift[0].path === 'conf.ini' && e.mirrorDrift[0].kind === 'changed');
+  assert.equal(read(there, 'conf.ini'), 'by hand'); // nothing changed by a refusal
+  const k = await M.applyMirror(M.fsAdapter(there), here, { choice: 'keep' });
+  assert.equal(k.kept, 1); assert.equal(read(here, 'conf.ini'), 'by hand');
+  write(there, 'conf.ini', 'by hand again');
+  await M.applyMirror(M.fsAdapter(there), here, { choice: 'overwrite' });
+  assert.equal(read(there, 'conf.ini'), 'by hand');
+  // in step again: no drift, nothing to do
+  const c = await M.checkMirror(M.fsAdapter(there), here);
+  assert.deepEqual([c.upload.length, c.remove.length, c.drift.length], [0, 0, 0]);
+});
+
+test('applyMirror: a server folder deleted by hand - every pushed file is a drift; overwrite pushes all again', async () => {
+  const here = tmp('mirror-here-'), there = tmp('mirror-there-');
+  write(here, 'a', '1'); write(here, 'b', '2');
+  await M.applyMirror(M.fsAdapter(there), here, {});
+  fs.rmSync(there, { recursive: true, force: true });
+  const c = await M.checkMirror(M.fsAdapter(there), here);
+  assert.deepEqual(c.drift.map(d => d.kind), ['deleted', 'deleted']);
+  const r = await M.applyMirror(M.fsAdapter(there), here, { choice: 'overwrite' });
+  assert.equal(r.uploaded, 2); assert.equal(read(there, 'b'), '2');
+});
+
+test('lockMirror: one push per folder at a time', () => {
+  const release = M.lockMirror('srv:/x');
+  assert.throws(() => M.lockMirror('srv:/x'), e => e.statusCode === 409);
+  release();
+  M.lockMirror('srv:/x')();
+});

@@ -1,0 +1,129 @@
+// Deploy Phase 2b: Move files - a local project kept in DockGate's data folder moves to STACKS_DIR/<name>, where its
+// relative bind mounts (./data) are real host folders. The docker CLI is a fake on PATH that records every call.
+const os = require('node:os');
+const fs = require('node:fs');
+const path = require('node:path');
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dockgate-move-test-'));
+const STACKS = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dg-mstacks-')), 'stacks');
+fs.mkdirSync(STACKS);
+process.env.STACKS_DIR = STACKS;
+const BIN = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-fakebin-'));
+const LOG = path.join(BIN, 'calls.log');
+fs.writeFileSync(path.join(BIN, 'docker'), `#!/bin/sh\necho "$PWD|$*" >> ${LOG}\nif [ -f ${BIN}/fail-on ] && echo "$*" | grep -q "$(cat ${BIN}/fail-on)"; then echo "boom: $(cat ${BIN}/fail-on)" >&2; exit 1; fi\nexit 0\n`, { mode: 0o755 });
+process.env.PATH = `${BIN}:${process.env.PATH}`;
+
+const { test } = require('node:test');
+const assert = require('node:assert');
+const express = require('express');
+const request = require('supertest');
+const dockerService = require('../../server/docker');
+const { managedDir, writeDeployMeta } = require('../../server/routes/compose-shared');
+const PM = require('../../server/project-move');
+
+let running = true;
+dockerService.getComposeProject = async () => (running ? { total: 1, running: 1 } : { total: 0 });
+const app = express();
+app.use(express.json());
+app.use('/api/compose', require('../../server/routes/compose'));
+
+const calls = () => (fs.existsSync(LOG) ? fs.readFileSync(LOG, 'utf8').trim().split('\n').filter(Boolean) : []);
+const clearCalls = () => fs.rmSync(LOG, { force: true });
+async function waitJob(id) {
+  for (let i = 0; i < 200; i++) {
+    const r = await request(app).get('/api/compose/deploy-job/' + id);
+    if (r.body.status !== 'running') return r.body;
+    await new Promise(res => setTimeout(res, 25));
+  }
+  throw new Error('job did not finish');
+}
+/** A local project kept in DockGate's folder (compose file, a script, .git, records). */
+function inDockGate(name, { git = true } = {}) {
+  const dir = managedDir(name);
+  fs.mkdirSync(path.join(dir, 'app'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docker-compose.yml'), 'services:\n  web:\n    image: nginx\n    volumes: ["./data:/data"]\n');
+  fs.writeFileSync(path.join(dir, 'app', 'run.sh'), '#!/bin/sh\n', { mode: 0o755 });
+  if (git) { fs.mkdirSync(path.join(dir, '.git')); fs.writeFileSync(path.join(dir, '.git', 'HEAD'), 'ref: refs/heads/main\n'); }
+  writeDeployMeta(name, { mode: 'local', serverId: 'local', workingDir: dir, composeFile: 'docker-compose.yml', source: 'folder' });
+  if (git) fs.writeFileSync(path.join(dir, '.dockgate-git.json'), JSON.stringify({ repoUrl: 'https://example.invalid/r.git', token: 'SECRET', serverId: 'local' }));
+  return dir;
+}
+
+test('hostDataCopyArgs: the old folder read-only, merged into the new one by tar - files already there are skipped (busybox cp -n skipped whole folders), records removed', () => {
+  assert.deepStrictEqual(PM.hostDataCopyArgs('/app/data/compose/shop', '/opt/stacks/shop'), [
+    'run', '--rm', '--mount', 'type=bind,source=/app/data/compose/shop,target=/from,readonly',
+    '--mount', 'type=bind,source=/opt/stacks/shop,target=/to', 'alpine', 'sh', '-c',
+    'cd /to && find . ! -type d > /tmp/skip && tar -C /from -X /tmp/skip -cf - . | tar -C /to -xpf - && rm -rf /to/.dockgate-*']);
+});
+
+test('movableEntries: everything but the top-level .dockgate-* records and moved-aside folders', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-me-'));
+  for (const n of ['a.yml', '.git', '.env', '.dockgate-deploy.json', '.dockgate-moved-1']) fs.writeFileSync(path.join(d, n), 'x');
+  assert.deepStrictEqual(PM.movableEntries(d).sort(), ['.env', '.git', 'a.yml']);
+});
+
+test('move to the server: stop, copy (with .git, not the records), host data, down, records, up - old files set aside', async () => {
+  running = true;
+  const old = inDockGate('shop');
+  clearCalls();
+  const r = await request(app).post('/api/compose/shop/move').send({ to: 'server' });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  const job = await waitJob(r.body.jobId);
+  assert.strictEqual(job.status, 'done', job.log);
+  const now = path.join(STACKS, 'shop');
+  assert.ok(fs.existsSync(path.join(now, 'docker-compose.yml')));
+  assert.ok(fs.existsSync(path.join(now, '.git', 'HEAD')));
+  assert.strictEqual(fs.statSync(path.join(now, 'app', 'run.sh')).mode & 0o777, 0o755);
+  assert.ok(!fs.existsSync(path.join(now, '.dockgate-git.json')), 'the token record stays in DockGate');
+  const dm = JSON.parse(fs.readFileSync(path.join(old, '.dockgate-deploy.json'), 'utf8'));
+  assert.deepStrictEqual([dm.workingDir, dm.createdFolder], [now, true]);
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(old, '.dockgate-git.json'), 'utf8')).localDir, now);
+  assert.ok(!fs.existsSync(path.join(old, 'docker-compose.yml')), 'the old files are set aside');
+  assert.ok(fs.readdirSync(old).some(n => n.startsWith('.dockgate-moved-')));
+  const c = calls();
+  const at = (re) => c.findIndex(l => re.test(l));
+  assert.ok(at(/compose -p shop .*stop/) >= 0, c.join('\n'));
+  assert.ok(at(/^.*\|run --rm --mount type=bind,source=.*compose\/shop,target=\/from,readonly/) > at(/stop/));
+  assert.ok(at(/compose -p shop .*down/) > at(/run --rm/));
+  const up = c.findIndex(l => /compose -p shop .*up -d/.test(l));
+  assert.ok(up > at(/down/)); assert.ok(c[up].startsWith(now + '|'), 'up runs in the new folder');
+});
+
+test('move to the server: refused for a project already there, a multi-stack plan, and a taken folder', async () => {
+  inDockGate('plan1');
+  fs.writeFileSync(path.join(managedDir('plan1'), '.dockgate-git.json'), JSON.stringify({ repoUrl: 'x', plan: { stacks: [{ name: 'a' }, { name: 'b' }] } }));
+  assert.strictEqual((await request(app).post('/api/compose/plan1/move').send({ to: 'server' })).status, 400);
+  inDockGate('busy');
+  fs.mkdirSync(path.join(STACKS, 'busy')); fs.writeFileSync(path.join(STACKS, 'busy', 'x'), 'x');
+  assert.strictEqual((await request(app).post('/api/compose/busy/move').send({ to: 'server' })).status, 409);
+  const there = path.join(STACKS, 'there'); fs.mkdirSync(there); fs.writeFileSync(path.join(there, 'docker-compose.yml'), 'services: {}\n');
+  writeDeployMeta('there', { mode: 'local', serverId: 'local', workingDir: there, composeFile: 'docker-compose.yml' });
+  const r = await request(app).post('/api/compose/there/move').send({ to: 'server' });
+  assert.strictEqual(r.status, 400); assert.match(r.body.error, /already/);
+});
+
+test('move to the server: a failure before the records change - the new folder goes, the old project starts again', async () => {
+  running = true;
+  const old = inDockGate('fails', { git: false });
+  clearCalls();
+  fs.writeFileSync(path.join(BIN, 'fail-on'), 'run --rm');
+  try {
+    const job = await waitJob((await request(app).post('/api/compose/fails/move').send({ to: 'server' })).body.jobId);
+    assert.strictEqual(job.status, 'error');
+    assert.ok(!fs.existsSync(path.join(STACKS, 'fails')), 'the new folder was removed');
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(old, '.dockgate-deploy.json'), 'utf8')).workingDir, old);
+    assert.ok(fs.existsSync(path.join(old, 'docker-compose.yml')));
+    const lastUp = calls().filter(l => /compose -p fails .*up -d/.test(l)).pop();
+    assert.ok(lastUp && lastUp.startsWith(old + '|'), 'started again in the old folder');
+  } finally { fs.rmSync(path.join(BIN, 'fail-on'), { force: true }); }
+});
+
+test('the projects list says where each project\'s files live and where they can move', async () => {
+  dockerService.listComposeProjects = async () => [];
+  inDockGate('fl1', { git: false });
+  const r = await request(app).get('/api/compose');
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  const fl = r.body.find(p => p.name === 'fl1').filesLive;
+  assert.deepStrictEqual({ ...fl }, { place: 'dockgate', remote: false, folder: managedDir('fl1'), move: 'server' });
+  const sh = r.body.find(p => p.name === 'shop').filesLive; // moved by the test above
+  assert.deepStrictEqual({ ...sh }, { place: 'server', remote: false, folder: path.join(STACKS, 'shop'), move: null });
+});
