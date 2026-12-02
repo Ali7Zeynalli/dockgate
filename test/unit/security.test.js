@@ -884,7 +884,7 @@ test('security: authorized_keys is written race-safe as root (no write through l
     assert.match(cmd, /\[ -f \/proc\/\$\$\/fd\/3 \] && \[ "\$\(stat -L -c '\\''%u %h'\\'' \/proc\/\$\$\/fd\/3\)" = "\$I 1" \]/, `${name}: the opened file is the user's own, with one link`);
     assert.match(cmd, /w=\$\(mktemp -d \.\/\.dockgate\.XXXXXX\)/, `${name}: root-only work directory inside .ssh`);
     assert.match(cmd, /cd -P "\.\/\$w" && \[ "\$\(pwd -P\)" = "\$P\/\$w" \] && \[ "\$\(stat -c %u \.\)" = 0 \]/, `${name}: the work directory is root's`);
-    assert.match(cmd, /chown -h bob:"\$G" new && mv -f new \.\.\/authorized_keys/, `${name}: replaced by rename, never written through`);
+    assert.match(cmd, /chown -h bob:"\$G" new && mv -fT new \.\.\/authorized_keys/, `${name}: replaced by rename, never written through; -T: a name swapped to a directory (or a link to one) is not moved into`);
   }
   assert.match(cmds.add, /grep -qF AAAA old \|\|/, 'add: a key already there is not added twice');
 });

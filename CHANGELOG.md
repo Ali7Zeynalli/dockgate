@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.46] - 2026-12-02
+
+### Fixed
+- **Security: the last step of a keys rewrite could still be redirected into a directory.** If a user turned `authorized_keys` into a directory or a link to one (e.g. `/root/.ssh`) right before DockGate put the new file in place, the file was moved *into* that directory, owned by the user. The new file now replaces the name itself (`mv -T`): a link is replaced, a directory makes the step fail.
+
+---
+
 ## [2.93.45] - 2026-12-02
 
 ### Fixed

@@ -341,7 +341,8 @@ const revokeDockerCmd = (u) =>
  * - the old file is opened once (fd 3) and the opened file itself must be a regular file owned by the user with
  *   one link, so a swap to /etc/shadow or a hard link to a root file is refused and never read;
  * - the new file is built in a root-only directory made by mktemp -d inside .ssh (checked by path and owner
- *   after cd), then renamed over authorized_keys - rename replaces the name and never writes through it.
+ *   after cd), then renamed over authorized_keys - rename replaces the name and never writes through it; -T keeps
+ *   a name swapped to a directory (or a link to one) from being treated as "move into that directory".
  * `body` runs inside the work directory: it reads `old` (the current file, empty when there was none) and
  * writes `new`; `skipIfMissing` ends quietly when there is no authorized_keys.
  */
@@ -361,7 +362,7 @@ function keysFileCmd(u, body, { skipIfMissing = false } = {}) {
     `cd -P "./$w" && [ "$(pwd -P)" = "$P/$w" ] && [ "$(stat -c %u .)" = 0 ] || { echo "refusing: the work directory changed"; exit 1; }; ` +
     `if [ "$had" = 1 ]; then cat <&3 > old; else : > old; fi || exit 1; ` +
     `${body} ` +
-    `chmod 600 new && chown -h ${u}:"$G" new && mv -f new ../authorized_keys`)}`;
+    `chmod 600 new && chown -h ${u}:"$G" new && mv -fT new ../authorized_keys`)}`;
 }
 
 /** Append public key lines (skipping ones already present). Each key: { b64, line }. */
