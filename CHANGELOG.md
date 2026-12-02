@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.43] - 2026-12-02
+
+### Fixed
+- **Security: root could be made to write through a link in a user's home.** Adding, removing or changing SSH keys and offboarding run as root inside the user's `.ssh`; a user who replaced `.ssh` or `authorized_keys` with a symbolic link (e.g. to `/etc/sudoers.d/...` or `/root/.ssh/authorized_keys`) could get root to write or change that file. These steps now refuse a symbolic link there and leave everything untouched. Offboarding also no longer writes its backup next to the keys: the old file is copied to `/var/lib/dockgate/offboard/<user>.authorized_keys.<time>` (root only), and the new file is created fresh and moved into place.
+
+---
+
 ## [2.93.42] - 2026-12-02
 
 ### Added

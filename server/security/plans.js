@@ -164,14 +164,26 @@ function endAllSessionsPlan(user) {
 
 /**
  * Offboard a user in one go, in this order: lock (no new logins), end its sessions, remove its SSH keys (comment
- * lines kept; the old file stays as authorized_keys.dockgate-offboard for an undo), revoke sudo from every
- * changeable source, leave the docker group, stop reading logs. The account and its home are kept.
+ * lines kept; the old file is copied to /var/lib/dockgate/offboard/<user>.authorized_keys.<time> for an undo),
+ * revoke sudo from every changeable source, leave the docker group, stop reading logs. The account and its home
+ * are kept.
  * sources: parse.usersState sudoSources (/etc/sudoers throws 400); docker / logs: whether to revoke those.
  */
 function offboardPlan(u, { sources = [], docker = false, logs = false } = {}) {
   if (!P.validExistingUsername(u)) throw P.httpError(400, 'Invalid username');
-  const keys = `H=$(getent passwd ${u} | cut -d: -f6); f="$H/.ssh/authorized_keys"; if {{S}}test -e "$f"; then {{S}}cp -p "$f" "$f.dockgate-offboard" && ` +
-    `{{S}}grep -E '^[[:space:]]*(#|$)' "$f.dockgate-offboard" | {{S}}tee "$f" >/dev/null; fi; true`;
+  // Runs as root inside the user's home, so nothing may follow a link the user planted: a symlinked .ssh or
+  // authorized_keys is refused, the backup goes to a root-only directory outside the home (cp -P copies a link
+  // as a link), and the new file is a fresh mktemp file (0600) renamed over the old one, never written through.
+  const keys = `{{S}}sh -c ${shq(
+    `H=$(getent passwd ${u} | cut -d: -f6); d="$H/.ssh"; f="$d/authorized_keys"; ` +
+    `if [ -L "$d" ] || [ -L "$f" ]; then echo "refusing: $d or $f is a symbolic link"; exit 1; fi; ` +
+    `[ -e "$f" ] || exit 0; ` +
+    `if [ ! -f "$f" ]; then echo "refusing: $f is not a regular file"; exit 1; fi; ` +
+    `install -d -m 700 /var/lib/dockgate/offboard && ` +
+    `cp -P "$f" "/var/lib/dockgate/offboard/${u}.authorized_keys.$(date +%Y%m%d%H%M%S)" || exit 1; ` +
+    `G=$(id -gn ${u}); t=$(mktemp "$d/.dockgate.XXXXXX") || exit 1; ` +
+    `grep -E '^[[:space:]]*(#|$)' "$f" > "$t"; [ $? -le 1 ] || { rm -f "$t"; exit 1; }; ` +
+    `chown -h ${u}:"$G" "$t" && mv -f "$t" "$f"`)}`;
   const steps = [
     lockPlan(u, true).steps[0],
     endAllSessionsPlan(u).steps[0],
@@ -329,7 +341,11 @@ const dockerGroupCmd = (u) =>
 const revokeDockerCmd = (u) =>
   `if id -nG ${u} | grep -qw docker; then {{S}}gpasswd -d ${u} docker >/dev/null 2>&1 || {{S}}delgroup ${u} docker; fi; true`;
 
-const SSH_DIR = (u) => `H=$(getent passwd ${u} | cut -d: -f6); G=$(id -gn ${u}); {{S}}install -d -m 700 -o ${u} -g "$G" "$H/.ssh"`;
+// The refusal comes before install -d: on a symlinked .ssh, install would chown/chmod the link's target as root,
+// and tee would write through a symlinked authorized_keys into any root file.
+const SSH_DIR = (u) => `H=$(getent passwd ${u} | cut -d: -f6); G=$(id -gn ${u}); ` +
+  `if {{S}}test -L "$H/.ssh" || {{S}}test -L "$H/.ssh/authorized_keys"; then echo "refusing: $H/.ssh or its authorized_keys is a symbolic link"; exit 1; fi; ` +
+  `{{S}}install -d -m 700 -o ${u} -g "$G" "$H/.ssh"`;
 
 /** Append public key lines (skipping ones already present). Each key: { b64, line }. */
 function addKeysCmd(u, keys) {
