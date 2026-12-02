@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.72] - 2026-12-02
+
+### Changed
+- **Every Git update now goes through one engine and is recorded.** Pull, Sync, Sync all, Pull all, the stack webhook and scheduled Git sync all use the same update: they move forward only, a **Force pull / Force sync** keeps a backup branch (and a patch of uncommitted changes) first, and each update is written to the project's Git history - also when it was skipped because the server copy has its own changes. A scheduled sync that skips a project now says which one and counts as needing attention. **Pull (files only)** no longer marks the commit as deployed - only a successful start does.
+
+---
+
 ## [2.93.71] - 2026-12-02
 
 ### Added

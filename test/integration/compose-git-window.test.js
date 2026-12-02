@@ -144,3 +144,69 @@ test('git window: go back to the commit before an update (force, with a backup)'
   assert.strictEqual((await history('gw6'))[0].mode, 'back');
   assert.strictEqual((await request(app).post(api('gw6/git/preview')).send({ target: 'zz;rm' })).status, 400);
 });
+
+// ---------------------------------------------------------------- task 3: every Git path goes through the engine
+const compose = require('../../server/routes/compose');
+function diverge(p) { fs.writeFileSync(path.join(p.dir, 'local.txt'), 'x'); sh(p.dir, `${G} add local.txt && ${G} commit -qm 'made on the server'`); return p.head(); }
+
+test('engine everywhere: the stack webhook on a diverged checkout - history skipped, checkout unchanged', async () => {
+  const p = managed('gw7');
+  const m = p.meta(); fs.writeFileSync(path.join(p.dir, '.dockgate-git.json'), JSON.stringify({ ...m, secret: 'k3y' }));
+  p.push('v2\n'); const mine = diverge(p);
+  const r = await request(app).post(api('webhook/gw7') + '?key=k3y').send({});
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  if (r.body.jobId) await waitJob(r.body.jobId);
+  assert.strictEqual(p.head(), mine);
+  const h = await history('gw7');
+  assert.strictEqual(h[0].source, 'webhook'); assert.strictEqual(h[0].result, 'skipped'); assert.match(h[0].message, /1 commit/);
+});
+
+test('engine everywhere: a scheduled sync on a diverged checkout - reported and recorded as skipped', async () => {
+  const p = managed('gw8');
+  p.push('v2\n'); const mine = diverge(p);
+  const out = await compose.scheduledGitSync('local', ['gw8']);
+  assert.strictEqual(out[0].status, 'skipped', JSON.stringify(out));
+  assert.strictEqual(p.head(), mine);
+  const h = await history('gw8');
+  assert.strictEqual(h[0].source, 'schedule'); assert.strictEqual(h[0].result, 'skipped');
+});
+
+test('engine everywhere: Sync with force keeps a backup branch; Pull (files only) records the checkout, not a deploy', async () => {
+  const p = managed('gw9');
+  p.push('v2\n'); const mine = diverge(p);
+  const r = await request(app).post(api('gw9/git-sync')).send({ force: true });
+  await waitJob(r.body.jobId);
+  const h = await history('gw9');
+  assert.strictEqual(h[0].mode, 'force'); assert.match(h[0].backup_branch || '', /^dockgate-backup-/);
+  assert.strictEqual(sh(p.dir, `git rev-parse ${h[0].backup_branch}`), mine, 'the server commit is in the backup');
+  const c3 = p.push('v3\n');
+  const pull = await request(app).post(api('gw9/git-pull')).send({});
+  assert.strictEqual(pull.status, 200, JSON.stringify(pull.body));
+  assert.strictEqual(p.head(), c3);
+  assert.strictEqual(p.meta().checkoutCommit, c3); assert.notStrictEqual(p.meta().deployedCommit, c3, 'files only - not deployed');
+  assert.strictEqual((await history('gw9'))[0].mode, 'pull');
+});
+
+test('engine everywhere: Sync all and Pull all write a history row per project they touch', async () => {
+  const a = managed('gw10'); a.push('v2\n');
+  const b = managed('gw11'); b.push('v2\n'); diverge(b);
+  const r = await request(app).post(api('git-sync-all')).send({});
+  await waitJob(r.body.jobId);
+  assert.strictEqual((await history('gw10'))[0].source, 'sync-all');
+  const hb = (await history('gw11'))[0];
+  assert.strictEqual(hb.source, 'sync-all'); assert.strictEqual(hb.result, 'skipped');
+  a.push('v3\n');
+  await request(app).post(api('git-pull-all')).send({ force: true });
+  const ha = (await history('gw10'))[0];
+  assert.strictEqual(ha.source, 'pull-all'); assert.strictEqual(ha.mode, 'pull', 'Pull all never forces');
+});
+
+test('engine everywhere: a Git sync schedule names the skipped project in its result and asks for attention', async () => {
+  const p = managed('gw12');
+  p.push('v2\n'); diverge(p);
+  const SCH = require('../../server/schedules');
+  const id = SCH.q.insert.run({ name: 'git gw12', kind: 'git_sync', server_id: 'local', params: JSON.stringify({ projects: ['gw12'] }), freq: 'daily', at: '03:00', weekday: null, enabled: 0, next_run_at: null, created_at: Date.now() }).lastInsertRowid;
+  const r = await SCH.runOne(id, { manual: true });
+  assert.strictEqual(r.result.ok, false, 'a project that could not update needs attention');
+  assert.match(r.result.message, /skipped gw12/);
+});
