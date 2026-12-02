@@ -48,6 +48,31 @@ test('checkServer: newer, current, built locally, pinned, registry error; one lo
   assert.equal(IU.unannounced('srv1').length, 0, 'announced once per digest');
 });
 
+test('checkServer: Docker 29 (containerd store) gives built images a RepoDigest too - Identity says built, so no registry lookup', async () => {
+  const img = (id, digests) => ({ Id: id, RepoDigests: digests });
+  const identity = {
+    b1: { Build: [{ Ref: 'x', CreatedAt: '2026-12-02T10:00:00Z' }] },                                  // docker build
+    p1: { Pull: [{ Repository: 'docker.io/library/alpine' }] },                                          // docker pull
+    bp: { Build: [{ Ref: 'y' }], Pull: [{ Repository: 'docker.io/acme/tool' }] },                       // built, later pulled
+    old: undefined,                                                                                      // Docker before Identity
+  };
+  const docker = {
+    listContainers: async () => [{ Image: 'myapp:latest', ImageID: 'b1' }, { Image: 'alpine:3.20', ImageID: 'p1' }, { Image: 'acme/tool:1', ImageID: 'bp' }, { Image: 'redis:7', ImageID: 'old' }],
+    listImages: async () => [img('b1', ['myapp@sha256:loc']), img('p1', ['alpine@sha256:a']), img('bp', ['acme/tool@sha256:t']), img('old', ['redis@sha256:r'])],
+    getImage: (id) => ({ inspect: async () => ({ Id: id, Config: {}, Created: '2026-12-01T00:00:00Z', ...(identity[id] ? { Identity: identity[id] } : {}) }) }),
+  };
+  const calls = [];
+  const fetchDigest = async (reg, repo) => { calls.push(repo); if (repo === 'myapp') throw new Error('pull access denied, repository does not exist'); return 'sha256:a'; };
+  const rows = await IU.checkServer('srv29', docker, { fetchDigest, fetchConfig: async () => null });
+  const by = Object.fromEntries(rows.map(r => [r.image, r]));
+  assert.equal(by['myapp:latest'].status, 'skip', JSON.stringify(by['myapp:latest']));
+  assert.match(by['myapp:latest'].error, /built here/);
+  assert.ok(!calls.includes('myapp'), 'no registry lookup for a built image');
+  assert.equal(by['alpine:3.20'].status, 'current', 'pulled image still checked');
+  assert.ok(calls.includes('acme/tool'), 'built and later pulled: checked');
+  assert.ok(calls.includes('redis'), 'no Identity (older Docker): RepoDigests decide, as before');
+});
+
 test('versionOf: repo-named env, aliases, OCI label, helper vars ignored', () => {
   assert.equal(IU.versionOf({ Env: ['PATH=/x', 'GOSU_VERSION=1.17', 'PG_MAJOR=15', 'PG_VERSION=15.19'] }, 'postgres'), '15.19');
   assert.equal(IU.versionOf({ Env: ['NGINX_VERSION=1.27.5', 'NJS_VERSION=0.8.10', 'PKG_RELEASE=1'] }, 'nginx'), '1.27.5');
