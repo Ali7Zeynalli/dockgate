@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.33] - 2026-12-02
+
+### Added
+- Groundwork for account alerts: DockGate can tell what changed on a server since its last look - users added, SSH keys added or removed, root SSH logins - leaving out what DockGate itself changed and its own root logins.
+
+---
+
 ## [2.93.32] - 2026-12-02
 
 ### Fixed
