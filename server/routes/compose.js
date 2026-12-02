@@ -1769,6 +1769,9 @@ router.post('/deploy-git-prepare', async (req, res) => {
       cloneArgs.push(keyId ? repoUrl : gitUrlWithToken(repoUrl, token), pl.folder);
       try { await gitWithKey(keyId, cloneArgs); }
       catch (e) { fs.rmSync(pl.folder, { recursive: true, force: true }); return res.status(400).json({ error: 'git clone failed: ' + redactToken(e.stderr || e.message, token) }); }
+      // The folder is the project's own (its services may mount it): no access token in its .git/config. DockGate
+      // keeps the token in its record and gives it to each fetch (gitSourceFor).
+      if (token && !keyId) { try { await gitRun(['-C', pl.folder, 'remote', 'set-url', 'origin', repoUrl]); } catch (e) { fs.rmSync(pl.folder, { recursive: true, force: true }); return res.status(500).json({ error: 'Could not take the access token out of the checkout - nothing was kept' }); } }
       const files = findComposeFiles(pl.folder);
       const scanned = [];
       for (const f of files) scanned.push(await scanComposeFile(pl.folder, f));

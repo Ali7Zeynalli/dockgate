@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.88] - 2026-12-02
+
+### Fixed
+- **Security: a Git access token was written into the project folder on this host** (2.93.83). A Git deploy "On the server" with a token cloned with the token in the URL, so `/opt/stacks/<name>/.git/config` held it - readable by any service that mounts its project folder. The checkout's origin now has no token; DockGate keeps it in its own record and uses it for each fetch.
+
+---
+
 ## [2.93.87] - 2026-12-02
 
 ### Fixed

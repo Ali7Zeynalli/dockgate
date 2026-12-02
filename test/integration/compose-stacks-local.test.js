@@ -6,6 +6,7 @@ const path = require('node:path');
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dockgate-stacks-test-'));
 const STACKS = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-stacks-'));
 process.env.STACKS_DIR = STACKS;
+process.env.GIT_SSL_NO_VERIFY = 'true'; // the HTTPS test server below is self-signed (read when compose.js loads)
 
 const { test, after } = require('node:test');
 const assert = require('node:assert');
@@ -180,4 +181,25 @@ test('Git deploy "On the server" whose stacks are all in subfolders: Sync pulls 
   const r = await request(app).post(api('gsub/redeploy')).send({});
   const job = await waitJob(r.body.jobId);
   assert.strictEqual(sh(dir, 'git rev-parse HEAD'), c3, `pulled: ${job.log}`);
+});
+
+test('a Git deploy with an access token "On the server": the token is not written into the project folder (.git/config)', async () => {
+  // an HTTPS git server (self-signed; GIT_SSL_NO_VERIFY for this test) - DockGate puts a token into https:// URLs only
+  const https = require('node:https');
+  const certDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-cert-'));
+  sh(certDir, 'openssl req -x509 -newkey rsa:2048 -nodes -keyout k.pem -out c.pem -days 1 -subj /CN=127.0.0.1 2>/dev/null');
+  const tls = https.createServer({ key: fs.readFileSync(path.join(certDir, 'k.pem')), cert: fs.readFileSync(path.join(certDir, 'c.pem')) }, gitHttp);
+  await new Promise(r => tls.listen(0, '127.0.0.1', r));
+  try {
+    const url = `https://127.0.0.1:${tls.address().port}/r.git`;
+    const prep = await request(app).post(api('deploy-git-prepare')).send({ project: 'gtok', repoUrl: url, token: 'tok-SECRET-123' });
+    assert.strictEqual(prep.status, 200, JSON.stringify(prep.body));
+    const f = await request(app).post(api('deploy-folder-finish')).send({ uploadId: prep.body.uploadId, composeFile: 'docker-compose.yml', up: false });
+    await waitJob(f.body.jobId);
+    const cfg = fs.readFileSync(path.join(STACKS, 'gtok', '.git', 'config'), 'utf8');
+    assert.doesNotMatch(cfg, /tok-SECRET-123/, 'no token in the folder the containers can mount');
+    push('v-tok\n');
+    const pv = (await request(app).post(api('gtok/git/preview')).send({})).body;
+    assert.ok(pv.previewId, `fetching still works with the token DockGate keeps: ${JSON.stringify(pv)}`);
+  } finally { tls.close(); }
 });
