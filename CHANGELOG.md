@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.56] - 2026-12-02
+
+### Changed
+- **Servers > Users: a locked server's column now opens it from its heading.** The heading has a **locked - open** button (it says the server needs its access password in this session); before, only the note under the table had the link.
+
+---
+
 ## [2.93.55] - 2026-12-02
 
 ### Fixed
