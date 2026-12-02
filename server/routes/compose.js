@@ -3532,6 +3532,88 @@ async function scheduledGitSync(serverId, projects = []) {
   }
   return out;
 }
+// ---- Move files (Deploy Phase 2b): between DockGate's folder and the place the project runs ----
+const PM = require('../project-move');
+/** Runs the docker CLI on this host for a move (the host-data copy container) - replaced in tests. */
+router.moveDockerRun = (args) => execFileAsync('docker', args, { env: buildCliEnv('local', 'compose').env, maxBuffer: 4 * 1024 * 1024 });
+
+// body { to: 'server' | 'dockgate', mirror? } -> { jobId }. This host: a project kept in DockGate's folder moves to
+// STACKS_DIR/<name> (its bind mounts become real host folders). An SSH server: see Task 7 below.
+router.post('/:project/move', async (req, res) => {
+  try {
+    const project = req.params.project;
+    if (!validateProjectName(project)) return res.status(400).json({ error: 'Invalid project name' });
+    const to = (req.body || {}).to;
+    if (to !== 'server' && to !== 'dockgate') return res.status(400).json({ error: 'to must be "server" or "dockgate"' });
+    if (projectBusy(project)) return res.status(409).json({ error: `A job for ${project} is running - wait for it to finish` });
+    const dm = readDeployMeta(project), gm = readGitMeta(project);
+    if (dm && dm.mode === 'remote') return res.status(400).json({ error: 'Moving the files of a project on an SSH server is not available yet' });
+    if (to !== 'server') return res.status(400).json({ error: `A project on this host moves to ${STACKS_DIR}; its files are not moved back into DockGate's folder (relative bind mounts would point at a folder the host does not see)` });
+    const oldDir = managedDir(project);
+    if (dm && dm.workingDir && path.resolve(dm.workingDir).startsWith(STACKS_DIR + path.sep)) return res.status(400).json({ error: `${project} is already in ${dm.workingDir}` });
+    if (dm && dm.workingDir && path.resolve(dm.workingDir) !== oldDir) return res.status(400).json({ error: `Only a project whose files are in DockGate's folder moves (this one runs from ${dm.workingDir})` });
+    if (gm && gm.plan && Array.isArray(gm.plan.stacks) && gm.plan.stacks.length > 1) return res.status(400).json({ error: 'A project deployed as several stacks does not move as a whole yet - deploy it again "On the server"' });
+    const composeFile = (dm && dm.composeFile) || findComposeFile(oldDir);
+    if (!composeFile || !fs.existsSync(path.join(oldDir, composeFile))) return res.status(400).json({ error: `No compose file in ${oldDir}` });
+    const pl = await placeFor({ place: 'server' }, null, project); // STACKS_DIR mounted, folder free, not inside another project
+    gcDeployJobs();
+    const job = { id: crypto.randomBytes(8).toString('hex'), project, kind: 'move files', status: 'running', phase: 'starting', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null,
+      steps: ['stop', 'copy', 'data', 'down', 'records', 'up'].map(id => ({ id, label: { stop: 'Stop the project', copy: `Copy the files to ${pl.folder}`, data: 'Copy the data of its bind mounts on the host', down: 'Remove the old containers', records: 'Point DockGate at the new folder', up: 'Start it in the new folder' }[id], status: 'pending' })) };
+    deployJobs.set(job.id, job);
+    dockerService.withServer('local', () => runLocalMove(job, { project, dm, gm, oldDir, newDir: pl.folder, composeFile, reqIp: req.ip }));
+    res.json({ jobId: job.id, project, folder: pl.folder });
+  } catch (err) { res.status(err.statusCode || 500).json(errorBody(err)); }
+});
+
+/**
+ * The local move: stop -> copy the files -> copy the host data of its bind mounts -> down -> records -> up in the new
+ * folder -> old files set aside. A failure before the records change removes the new folder and starts the old
+ * project again; after it, the project already runs from the new folder's records and the old files stay in place.
+ */
+async function runLocalMove(job, { project, dm, gm, oldDir, newDir, composeFile, reqIp }) {
+  const stream = (c) => jobStream(job, c);
+  let current = null, madeHere = false, recordsMoved = false, was = false;
+  const step = (id) => { if (current) setStep(job, current, 'done'); current = id; setStep(job, id, 'running'); job.phase = id; };
+  try {
+    was = await dockerService.getComposeProject(project).then(p => (p.total || 0) > 0).catch(() => false);
+    step('stop');
+    if (was) await execComposeAction(project, ['stop'], stream); else jobLog(job, 'Not running.');
+    step('copy');
+    fs.mkdirSync(path.dirname(newDir), { recursive: true });
+    try { fs.mkdirSync(newDir); madeHere = true; } catch (e) { if (e.code !== 'EEXIST') throw e; assertLocalFolderFree(newDir); }
+    PM.copyEntries(oldDir, newDir);
+    jobLog(job, `Copied ${PM.movableEntries(oldDir).length} entr(ies) to ${newDir}`);
+    step('data');
+    try { await router.moveDockerRun(PM.hostDataCopyArgs(oldDir, newDir)); jobLog(job, 'Host data copied (existing files kept).'); }
+    catch (e) {
+      const msg = String(e.stderr || e.message || e);
+      if (!/bind source path does not exist|no such file or directory/i.test(msg)) throw Object.assign(new Error(`Copying the host data failed: ${msg.trim()}`), { cause: e });
+      jobLog(job, 'No host data for its bind mounts (the folder is not on the host).');
+    }
+    step('down');
+    if (was) await execComposeAction(project, ['down'], stream);
+    step('records');
+    writeDeployMeta(project, { ...(dm || {}), mode: 'local', serverId: 'local', workingDir: newDir, composeFile, source: (dm && dm.source) || 'folder', createdFolder: true });
+    if (gm) writeManagedGitMeta(project, { localDir: newDir });
+    recordsMoved = true;
+    step('up');
+    if (was) await execComposeAction(project, ['up', '-d'], stream); else jobLog(job, 'Was not running - start it with Up.');
+    setStep(job, 'up', 'done'); current = null;
+    const aside = PM.setAside(oldDir);
+    jobLog(job, `\nThe old copy is kept in ${aside} until the project is deleted.\n✓ Done`);
+    job.status = 'done'; job.phase = 'done'; job.result = { folder: newDir }; job.finishedAt = Date.now();
+    logAction({ sourceIp: reqIp, resourceId: project, resourceType: 'compose', resourceName: project, action: 'move-files', details: { from: oldDir, to: newDir } });
+  } catch (err) {
+    if (current) setStep(job, current, 'failed');
+    job.error = (err.stderr || err.message || 'move failed').toString(); jobLog(job, '✗ ' + job.error);
+    if (!recordsMoved) {
+      if (madeHere) { try { fs.rmSync(newDir, { recursive: true, force: true }); jobLog(job, `Removed ${newDir} again.`); } catch (e) { jobLog(job, `Could not remove ${newDir}: ${e.message}`); } }
+      if (was) { try { await execComposeAction(project, ['up', '-d'], stream); jobLog(job, 'Started again from the old folder.'); } catch (e) { jobLog(job, `Could not start it again: ${e.message}`); } }
+    } else jobLog(job, `DockGate now uses ${newDir}; the old files are still in ${oldDir}.`);
+    job.status = 'error'; job.phase = 'error'; job.finishedAt = Date.now();
+  }
+}
+
 router.scheduledGitSync = scheduledGitSync;
 router.placeFor = placeFor;
 

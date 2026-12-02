@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.98] - 2026-12-03
+
+### Added
+- **Move files: a project on this host kept in DockGate's data folder moves to `/opt/stacks/<name>`** (`POST /api/compose/<project>/move { to: "server" }`, the page button follows). A relative bind mount such as `./data` of such a project pointed at a folder only the host saw; the move stops the project, copies its files (with `.git`, without DockGate's records), copies the host data of those bind mounts with a throwaway `alpine` container (existing files are never overwritten), removes the old containers, points DockGate at the new folder and starts it there. The old files are kept aside in DockGate's folder until the project is deleted; a failure before the switch removes the new folder and starts the project again from the old one.
+
+---
+
 ## [2.93.97] - 2026-12-03
 
 ### Added
