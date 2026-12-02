@@ -1,0 +1,58 @@
+'use strict';
+// Servers > Users: the matrix of users across servers (public/js/fleet-users.js), role from server-security.js.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs'); const vm = require('vm'); const path = require('path');
+
+function load() {
+  const ctx = { console, escapeHtml: (s) => String(s) };
+  vm.createContext(ctx);
+  const src = ['server-security.js', 'fleet-users.js'].map(f => fs.readFileSync(path.join(__dirname, '../../public/js', f), 'utf8')).join('\n;\n');
+  vm.runInContext(src + '\n;this.buildUserMatrix = buildUserMatrix; this.fleetResultText = fleetResultText;', ctx);
+  return ctx;
+}
+
+const user = (name, extra = {}) => ({ name, uid: name === 'root' ? 0 : 1000, sudo: false, sudoLevel: 'none', docker: false, logs: false, sshRule: '', locked: false, keys: [], isConnection: false, ...extra });
+const SERVERS = [
+  { id: 'a', name: 'Alpha', status: 'ok', users: [user('root'), user('deploy', { sudo: true, sudoLevel: 'nopasswd', docker: true, logs: true, isConnection: true, keys: [{}, {}] }), user('zoe', { locked: true })] },
+  { id: 'b', name: 'Beta', status: 'ok', users: [user('root'), user('deploy', { docker: true, logs: true }), user('amir', { logs: true })] },
+  { id: 'c', name: 'Gamma', status: 'locked' },
+  { id: 'd', name: 'Delta', status: 'error', error: 'connect ETIMEDOUT' },
+];
+
+test('fleet matrix: one column per server (locked / error kept), users sorted with root first', () => {
+  const { buildUserMatrix } = load();
+  const m = buildUserMatrix(SERVERS);
+  assert.deepEqual(Array.from(m.columns, c => [c.id, c.name, c.status]), [['a', 'Alpha', 'ok'], ['b', 'Beta', 'ok'], ['c', 'Gamma', 'locked'], ['d', 'Delta', 'error']]);
+  assert.equal(m.columns[3].error, 'connect ETIMEDOUT');
+  assert.deepEqual(Array.from(m.rows, r => r.name), ['root', 'amir', 'deploy', 'zoe']);
+});
+
+test('fleet matrix: readable servers come first (unreadable / locked ones would push them off-screen), then by name', () => {
+  const { buildUserMatrix } = load();
+  const m = buildUserMatrix([SERVERS[3], SERVERS[2], SERVERS[1], SERVERS[0]]);
+  assert.deepEqual(Array.from(m.columns, c => c.id), ['a', 'b', 'c', 'd']);
+});
+
+test('fleet matrix: a cell has role, lock, key count and DockGate; missing user = null; unread servers have no cell', () => {
+  const { buildUserMatrix } = load();
+  const rows = Object.fromEntries(buildUserMatrix(SERVERS).rows.map(r => [r.name, r.cells]));
+  assert.deepEqual({ ...rows.deploy.a }, { role: 'admin', locked: false, keys: 2, isConnection: true });
+  assert.equal(rows.deploy.b.role, 'developer');
+  assert.equal(rows.amir.b.role, 'logs');
+  assert.equal(rows.amir.a, null, 'amir does not exist on Alpha');
+  assert.equal(rows.zoe.a.locked, true);
+  assert.equal(rows.root.a.role, null, 'root has no role');
+  assert.ok(!('c' in rows.deploy) && !('d' in rows.deploy), 'locked / unreadable servers: unknown, not "missing"');
+});
+
+test('fleet results: each status has a short text', () => {
+  const { fleetResultText } = load();
+  assert.equal(fleetResultText({ status: 'added' }), 'added');
+  assert.equal(fleetResultText({ status: 'already' }), 'already there');
+  assert.equal(fleetResultText({ status: 'removed' }), 'removed');
+  assert.equal(fleetResultText({ status: 'locked' }), 'needs its access password - open the server first');
+  assert.equal(fleetResultText({ status: 'skipped', message: 'no user bob on this server' }), 'skipped: no user bob on this server');
+  assert.equal(fleetResultText({ status: 'refused', message: 'DockGate uses this key' }), 'refused: DockGate uses this key');
+  assert.equal(fleetResultText({ status: 'error', message: 'boom' }), 'failed: boom');
+});

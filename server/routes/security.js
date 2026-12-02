@@ -213,38 +213,17 @@ router.post('/:id/deploy-user', send(async (req) => {
 }));
 
 // ---------------------------------------------------------------- users
-const { connectionKeyFingerprint } = require('../security/service'); // also used by the users watcher
+const { usersFromSections, loginKeyCount, runOrThrow, removeUserKey } = require('../security/service'); // shared with Servers > Users
 
 async function usersOf(row) {
   return usersFromSections(row, await readState(row, plans.READ_USERS));
 }
-/** usersState of already-read sections, marked with DockGate's own user and keys. */
-function usersFromSections(row, sec) {
-  const st = P.usersState(sec);
-  const gen = stmts.getGeneratedKeys.all(row.id);
-  const connFp = connectionKeyFingerprint(row);
-  for (const u of st.users) {
-    u.isConnection = u.name === row.username;
-    for (const k of u.keys) {
-      k.dockgate = !!gen.find(x => x.username === u.name && x.fingerprint === k.fingerprint);
-      k.connectionKey = u.isConnection && !!connFp && k.fingerprint === connFp;
-    }
-  }
-  return st;
-}
-/** Keys that can really log in, on accounts that are not locked (the last-key guards). */
-const loginKeyCount = (st) => st.users.filter(x => !x.locked).reduce((n, x) => n + x.keys.filter(y => P.keyCanLogIn(y)).length, 0);
 const findUser = (st, name) => { const u = st.users.find(x => x.name === name); if (!u) throw P.httpError(404, 'User not found'); return u; };
 // People who can still administer the server: full sudo (limited sudo, e.g. docker only, does not count),
 // not locked and not blocked from SSH.
 const activeSudoers = (st) => st.users.filter(x => x.uid !== 0 && x.sudo && x.sudoMode !== 'limited' && !x.locked && x.sshRule !== 'blocked' && x.sshRule !== 'sftp'); // SFTP only: no shell
 /** True when u is the only person left who can administer the server (then lock / delete / sudo off are refused). */
 const isLastAdmin = (st, u) => { const admins = activeSudoers(st); return admins.length <= 1 && admins.includes(u); };
-async function runOrThrow(row, plan, title) {
-  const job = await runner.runAndWait(cfgOf(row), plan, { title });
-  if (job.status !== 'done') throw P.httpError(400, String(job.error || 'Failed').trim().split('\n').slice(-3).join(' '));
-  return job;
-}
 
 router.get('/:id/users', send(async (req) => {
   const row = loadServer(req);
@@ -646,20 +625,7 @@ router.delete('/:id/users/:name/keys', send(async (req) => {
   const name = req.params.name;
   const fingerprint = String(req.query.fingerprint || '');
   if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
-  const st = await usersOf(row);
-  const u = findUser(st, name);
-  const k = u.keys.find(x => x.fingerprint === fingerprint);
-  if (!k) throw P.httpError(404, 'Key not found');
-  if (k.connectionKey) throw P.httpError(400, 'DockGate uses this key to connect - it cannot be removed.');
-  // Keys that can really log in (not forced, DSA, tiny RSA or expired - P.keyCanLogIn)
-  const keysLeft = loginKeyCount(st) - (P.keyCanLogIn(k) ? 1 : 0);
-  if (!st.passwordAuth && keysLeft <= 0) throw P.httpError(400, 'Password login is off and this is the last key - removing it would lock everyone out.');
-  const current = await runner.read(cfgOf(row), plans.readKeysScript(name));
-  const { content, removed } = P.removeAuthorizedKey(current, fingerprint);
-  if (!removed) throw P.httpError(409, 'The key changed on the server - refresh and try again');
-  await runOrThrow(row, plans.writeKeysPlan(name, content), `Remove key from ${name}`);
-  const g = stmts.getGeneratedKey.get(row.id, name, fingerprint);
-  if (g) { removeKeyFile(g.key_path); stmts.deleteGeneratedKey.run(g.id); }
+  await removeUserKey(row, await usersOf(row), name, fingerprint); // guards, re-read, write, generated-key cleanup
   audit(req, row, 'user-key-remove', { name, fingerprint });
   return { success: true };
 }));

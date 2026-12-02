@@ -1,16 +1,17 @@
-// Servers section (route key 'infra'): Servers, SSH keys, Edge agent, chosen in the sidebar.
+// Servers section (route key 'infra'): Servers, Users, SSH keys, Edge agent, chosen in the sidebar.
 // Registries moved to Deploy and Cleanup to Resources > Prune; their old links are redirected by Router.resolve.
 Router.register('infra', async (content, params) => {
   const pageNavId = Router._navId;
 
-  // The sidebar lists Servers, SSH keys, Edge agent, so the page has no tab bar of its own.
+  // The sidebar lists Servers, Users, SSH keys, Edge agent, so the page has no tab bar of its own.
   content.innerHTML = `<div id="infra-tab-content"></div>`;
   const tabContent = document.getElementById('infra-tab-content');
-  const validTabs = ['servers', 'sshkeys', 'agent'];
+  const validTabs = ['servers', 'users', 'sshkeys', 'agent'];
   const activeTab = (params && validTabs.includes(params.tab)) ? params.tab : 'servers';
 
   function renderTab(tab) {
     if (tab === 'servers') renderServers();
+    else if (tab === 'users') renderFleetUsersInto(tabContent);                       // users and SSH keys on every server (fleet-users.js)
     else if (tab === 'sshkeys') renderSshKeysInto(tabContent, { embedded: true });   // moved here from Settings
     else if (tab === 'agent') renderEdgeAgentInto(tabContent);                        // moved here from Settings > Notifications
   }

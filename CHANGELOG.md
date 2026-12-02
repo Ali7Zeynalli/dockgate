@@ -2,6 +2,34 @@
 
 ---
 
+## [2.93.50] - 2026-12-02
+
+### Fixed
+- **Servers > Users > Add a key: an empty user name added the key to the user DockGate connects as** (often an admin) on every ticked server. Choosing "This user" now needs a name, and the API refuses an empty `user` (only a missing or `null` user means the user DockGate connects as).
+
+---
+
+## [2.93.49] - 2026-12-02
+
+### Added
+- **Servers > Users: users and SSH keys on every server.** A new tab next to Servers shows every user on every server - the role its rights match, locked, how many keys, DockGate's own user - with "-" where a user does not exist. **Add a key...** puts one public key on a user (or on the user DockGate connects as) on the servers you tick; **Remove a key...** finds a key by fingerprint or public key on every server and removes it from the places you tick (DockGate's own key and the last key with password login off cannot be ticked). Servers with an access password you have not typed in this session are listed but not read or changed.
+
+---
+
+## [2.93.48] - 2026-12-02
+
+### Added
+- **API: one SSH key across servers** - `POST /api/fleet-users/keys/add` adds a public key to a user (or to the user DockGate connects as) on the chosen servers, never creating users; `POST /api/fleet-users/keys/find` finds a key by fingerprint or pasted public key on every server and user; `POST /api/fleet-users/keys/remove` removes it from the chosen places. Each server answers on its own (added / already there / no such user / removed / refused / locked / error). The single-server guards stay: DockGate's connection key and the last key with password login off are refused there. Writes are audited per server like Users & keys, so account alerts do not report them as changes outside DockGate.
+
+---
+
+## [2.93.47] - 2026-12-02
+
+### Added
+- **API: users on every server** - `GET /api/fleet-users` reads the users (role inputs, lock state, SSH keys) of every remote server, at most 4 at a time. A server with an access password that this session has not typed is not read and shows as `locked`; a server that cannot be reached shows its error while the others still answer.
+
+---
+
 ## [2.93.46] - 2026-12-02
 
 ### Fixed
