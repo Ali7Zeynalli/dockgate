@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.92] - 2026-12-02
+
+### Changed
+- Code comments of the new deploy helpers sit on the right functions again; an unused import is gone (no change in behaviour).
+
+---
+
 ## [2.93.91] - 2026-12-02
 
 ### Fixed

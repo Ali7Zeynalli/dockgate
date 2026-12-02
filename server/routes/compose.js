@@ -50,10 +50,6 @@ function existingProjectError(name, hit) {
   return Object.assign(new Error(`A project named "${name}" already exists (on ${hit.serverName}, running or not) - pick another name, or delete that project first.`), { statusCode: 409, projectExists: true });
 }
 
-/**
- * Throws 409 when `remotePath` on the server exists and is not empty: a first deploy never writes into (or clones
- * over) a folder that already holds something - DockGate used to rm -rf it.
- */
 /** Throws 409 when a local folder exists and is not empty (a first deploy never writes into one). */
 function assertLocalFolderFree(dir) {
   let entries = [];
@@ -118,6 +114,10 @@ async function placeFor(target, server, name) {
   return { place: 'server', remote: false, folder };
 }
 
+/**
+ * Throws 409 when `remotePath` on the server exists and is not empty: a first deploy never writes into (or clones
+ * over) a folder that already holds something - DockGate used to rm -rf it.
+ */
 async function assertRemoteFolderFree(server, remotePath) {
   const p = remoteCompose.shq(remotePath);
   const r = await remoteCompose.execRemote(server, `if [ -e ${p} ]; then ls -A ${p} | head -n 1; fi`);
@@ -328,7 +328,6 @@ router.get('/', async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// List all background deploy jobs (running + recent) - powers the "Deploys" console on the Compose page.
 // Where a new project's files can go on the server in use (Deploy Phase 2a) - the wizard's "Files live" choice.
 router.get('/places', (req, res) => {
   const server = remoteCompose.getActiveRemoteServer();
@@ -337,6 +336,7 @@ router.get('/places', (req, res) => {
   res.json({ remote: false, default: ok ? 'server' : 'dockgate', server: { available: ok, folder: STACKS_DIR, ...(ok ? {} : { reason: STACKS_MISSING }) }, dockgate: { available: true } });
 });
 
+// List all background deploy jobs (running + recent) - powers the "Deploys" console on the Compose page.
 // Defined BEFORE /:project so the literal path isn't captured as a project name. (deployJobs is defined
 // further down but referenced at call time, which is always after module load.)
 router.get('/deploy-jobs', (req, res) => {

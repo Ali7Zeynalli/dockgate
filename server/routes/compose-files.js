@@ -9,7 +9,7 @@ const dockerService = require('../docker');
 const { logAction } = require('../audit');
 const fileManager = require('../file-manager');
 const {
-  COMPOSE_FILENAMES, validateProjectName, managedDir, projectFilesDir, safeRelPath, findComposeFile,
+  COMPOSE_FILENAMES, validateProjectName, projectFilesDir, safeRelPath, findComposeFile,
   remoteProjectCtx, safeRemoteProjectPath, isProtectedProjectFile, safeProjectFile, isBinaryFile,
 } = require('./compose-shared');
 
