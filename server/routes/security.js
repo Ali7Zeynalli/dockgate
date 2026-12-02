@@ -545,6 +545,35 @@ router.delete('/:id/users/:name/password', send(async (req) => {
   return { success: true };
 }));
 
+// Offboard: lock, end sessions, remove keys, revoke sudo / docker / logs - one plan, home kept. Refused for root,
+// DockGate's own user, the last admin and sudo from /etc/sudoers (before anything runs). A failure partway says
+// which steps finished.
+router.post('/:id/users/:name/offboard', send(async (req) => {
+  const row = loadServer(req);
+  const name = req.params.name;
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
+  requireConfirm(req.body);
+  const st = await usersOf(row);
+  const u = findUser(st, name);
+  if (u.uid === 0) throw P.httpError(400, 'root cannot be offboarded');
+  if (u.isConnection) throw P.httpError(400, 'DockGate connects as this user - it cannot be offboarded.');
+  if (isLastAdmin(st, u)) throw P.httpError(400, 'This is the last admin - offboarding it would leave nobody who can administer the server.');
+  if ((u.sudoSources || []).some(s => s.kind === 'sudoers')) throw P.httpError(400, `Sudo for ${name} comes from /etc/sudoers - remove it there with visudo first.`);
+  const plan = plans.offboardPlan(name, { sources: u.sudoSources || [], docker: !!u.docker, logs: !!u.logs });
+  const job = await runner.runAndWait(cfgOf(row), plan, { title: `Offboard ${name}` });
+  const done = (job.steps || []).filter(s => s.state === 'done').map(s => s.label);
+  if (job.status !== 'done') {
+    const failed = (job.steps || []).find(s => s.state === 'failed');
+    const err = String(job.error || 'failed').trim().split('\n').slice(-3).join(' ');
+    audit(req, row, 'user-offboard-partial', { name, done, failed: failed && failed.label });
+    throw P.httpError(400, `${done.length ? `Done: ${done.join(', ')}. ` : ''}Failed: ${failed ? failed.label : 'a step'} (${err}). Finish the rest by hand or run Offboard again.`);
+  }
+  // DockGate's private keys for this user are of no use any more
+  for (const g of stmts.getGeneratedKeys.all(row.id).filter(x => x.username === name)) { removeKeyFile(g.key_path); stmts.deleteGeneratedKey.run(g.id); }
+  audit(req, row, 'user-offboard', { name });
+  return { success: true };
+}));
+
 // SSH login per user: null = server default, 'keys' = keys only, 'password' = keys and password, 'blocked'.
 // Written into DockGate's sshd drop-in (DenyUsers / Match User), checked with sshd -T for this user and
 // DockGate's own, then applied with the 120 s rollback and a new login as DockGate's user.

@@ -857,3 +857,14 @@ test('sftp rule: the Match block DockGate writes, read back; a hand-written Forc
   const plan = plans.accessPlan({ id: 'x9', content: conf, test: { username: 'deploy' }, verify: [{ user: 'sam', password: null, denied: false, sftp: true }] });
   assert.match(plan.steps.find(s => /effective SSH rules/.test(s.label)).cmd, /grep -qx 'forcecommand internal-sftp'/);
 });
+
+// ---------------------------------------------------------------- phase 7: offboard
+test('offboard plan: lock, end sessions, remove keys (comments kept, backup), revoke sudo, docker, logs - in that order', () => {
+  const plan = plans.offboardPlan('bob', { sources: [{ kind: 'group', group: 'sudo' }], docker: true, logs: true });
+  assert.deepEqual(plan.steps.map(s => s.label), ['Lock bob', 'End every session of bob', 'Remove the SSH keys of bob', 'Revoke sudo', 'Leave the docker group', 'Stop bob reading logs']);
+  const keys = plan.steps[2].cmd;
+  assert.match(keys, /cp -p "\$f" "\$f\.dockgate-offboard"/, 'backup for undo');
+  assert.match(keys, /grep -E '\^\[\[:space:\]\]\*\(#\|\$\)' "\$f\.dockgate-offboard" \| \{\{S\}\}tee "\$f"/, 'comment lines kept');
+  assert.deepEqual(plans.offboardPlan('eve', { sources: [], docker: false, logs: false }).steps.map(s => s.label), ['Lock eve', 'End every session of eve', 'Remove the SSH keys of eve', 'Revoke sudo']);
+  assert.throws(() => plans.offboardPlan('a b', {}), e => e.statusCode === 400);
+});

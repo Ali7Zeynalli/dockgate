@@ -162,6 +162,27 @@ function endAllSessionsPlan(user) {
   };
 }
 
+/**
+ * Offboard a user in one go, in this order: lock (no new logins), end its sessions, remove its SSH keys (comment
+ * lines kept; the old file stays as authorized_keys.dockgate-offboard for an undo), revoke sudo from every
+ * changeable source, leave the docker group, stop reading logs. The account and its home are kept.
+ * sources: parse.usersState sudoSources (/etc/sudoers throws 400); docker / logs: whether to revoke those.
+ */
+function offboardPlan(u, { sources = [], docker = false, logs = false } = {}) {
+  if (!P.validExistingUsername(u)) throw P.httpError(400, 'Invalid username');
+  const keys = `H=$(getent passwd ${u} | cut -d: -f6); f="$H/.ssh/authorized_keys"; if {{S}}test -e "$f"; then {{S}}cp -p "$f" "$f.dockgate-offboard" && ` +
+    `{{S}}grep -E '^[[:space:]]*(#|$)' "$f.dockgate-offboard" | {{S}}tee "$f" >/dev/null; fi; true`;
+  const steps = [
+    lockPlan(u, true).steps[0],
+    endAllSessionsPlan(u).steps[0],
+    { label: `Remove the SSH keys of ${u}`, cmd: keys },
+    sudoLevelPlan(u, 'none', sources).steps[0],
+  ];
+  if (docker) steps.push({ label: 'Leave the docker group', cmd: revokeDockerCmd(u) });
+  if (logs) steps.push(logsAccessPlan(u, false).steps[0]);
+  return { steps };
+}
+
 /** Only DockGate's sshd drop-in (per-user SSH rules) - e.g. before creating a user. */
 const READ_DROPIN = `echo @@dropin; {{S}}cat ${DROPIN} 2>/dev/null`;
 
@@ -692,7 +713,7 @@ const REBOOT = `{{S}}sh -c ${shq('nohup sh -c "sleep 2; systemctl reboot 2>/dev/
 module.exports = {
   readFilesScript, fail2banWritePlan,
   DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_DROPIN, READ_SESSIONS, readActivityScript, readWatchScript, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
-  accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan, accountPlan, shellPlan, renamePlan, sudoLevelPlan, logsAccessPlan, serviceUnits, SUDO_LEVELS, endSessionPlan, endAllSessionsPlan,
+  accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan, accountPlan, shellPlan, renamePlan, sudoLevelPlan, logsAccessPlan, serviceUnits, SUDO_LEVELS, endSessionPlan, endAllSessionsPlan, offboardPlan,
   isolationPlan, exposeCmd, deleteRulesCmd, addRuleCmd, REBOOT, b64, shq,
 };
 

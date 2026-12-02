@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.42] - 2026-12-02
+
+### Added
+- **Offboard a user** (`POST /api/servers/:id/users/:name/offboard` with `confirm: true`): one step locks the account, ends its sessions, removes its SSH keys (comment lines kept, the old file kept as `authorized_keys.dockgate-offboard`), revokes sudo, takes it out of the docker group and stops it reading logs. The account and its home stay. Refused for root, the user DockGate connects as, the last admin and sudo from /etc/sudoers; if a step fails, the message says which ones already finished.
+
+---
+
 ## [2.93.41] - 2026-12-02
 
 ### Added
