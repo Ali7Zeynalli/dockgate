@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.57] - 2026-12-02
+
+### Fixed
+- **Servers > Users > Add a key: the user DockGate connects as is checked like any typed name** before it goes into a command; a name that is not a plain user name is refused on that server.
+
+---
+
 ## [2.93.56] - 2026-12-02
 
 ### Changed

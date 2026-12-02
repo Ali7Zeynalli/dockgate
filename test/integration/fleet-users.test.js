@@ -233,3 +233,15 @@ test('fleet key: a user name DockGate cannot use (e.g. host$) is refused in find
   assert.strictEqual(resultOf(r.body, 's2').status, 'removed', 'the other place is not held back');
   assert.deepEqual(ran.map(x => x.id), ['s2'], 'nothing run for the odd name');
 });
+
+test('fleet key add: a connection user name that is not a plain user name never reaches a command', async () => {
+  fixtures.s1 = USERS({ users: ['x;id', 'alice'] });
+  stmts.setServerConnection.run('x;id', null, 's1');
+  try {
+    const r = await post('/keys/add', { publicKey: KEY_B, user: null, serverIds: ['s1'], confirm: true });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    assert.strictEqual(resultOf(r.body, 's1').status, 'refused');
+    assert.match(resultOf(r.body, 's1').message, /cannot change a user named x;id/);
+    assert.strictEqual(ran.length, 0, 'no plan run');
+  } finally { stmts.setServerConnection.run('deploy', null, 's1'); }
+});

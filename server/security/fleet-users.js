@@ -84,6 +84,8 @@ function addKey(rows, { key, user, isUnlocked, audit }) {
     const name = user || row.username;
     const r = { serverId: row.id, serverName: row.name || row.id, user: name };
     if (!isUnlocked(row.id)) return { ...r, status: 'locked' };
+    const badName = nameRefusal(name); // the connection user comes from DockGate's own record, not the request
+    if (badName) return { ...r, status: 'refused', message: badName };
     const srv = await readOne(row);
     if (srv.status !== 'ok') return { ...r, status: 'error', message: srv.error };
     const u = srv.users.find(x => x.name === name);
