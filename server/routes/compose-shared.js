@@ -76,6 +76,7 @@ function readDeployMeta(project) { try { return JSON.parse(fs.readFileSync(deplo
 function remoteProjectCtx(project) {
   const meta = readDeployMeta(project);
   if (!meta || meta.mode !== 'remote' || meta.serverId !== dockerService.getActiveServerId()) return null;
+  if (mirrorOf(project)) return null; // kept in DockGate: its files are edited there (projectFilesDir), the server has a copy
   const server = remoteCompose.getActiveRemoteServer();
   if (!server) return null;
   return { server, remotePath: meta.remotePath, composeFile: meta.composeFile };
@@ -86,6 +87,18 @@ function safeRemoteProjectPath(remotePath, relPath) {
   if (!rel || isProtectedProjectFile(rel)) return null;
   return remotePath.replace(/\/$/, '') + '/' + rel;
 }
+/**
+ * A project on an SSH server whose primary copy is kept in DockGate and copied to the server before each deploy
+ * (Deploy Phase 2b): { serverId, localDir, mirrorRoot }, or null. localDir must be inside DockGate's compose folder.
+ */
+function mirrorOf(project) {
+  const m = readDeployMeta(project);
+  if (!m || m.mode !== 'remote' || m.primary !== 'dockgate' || !m.localDir || !m.mirrorRoot) return null;
+  const localDir = path.resolve(m.localDir);
+  if (!localDir.startsWith(COMPOSE_DIR + path.sep)) return null;
+  return { serverId: m.serverId, localDir, mirrorRoot: String(m.mirrorRoot) };
+}
+
 function writeDeployMeta(project, meta) {
   const d = managedDir(project);
   fs.mkdirSync(d, { recursive: true });
@@ -94,7 +107,7 @@ function writeDeployMeta(project, meta) {
 
 // Files that must never be read/written/deleted via the file API (token leak / git internals).
 function isProtectedProjectFile(rel) {
-  return rel === '.dockgate-git.json' || rel === '.dockgate-deploy.json' || rel === '.git' || rel.startsWith('.git/');
+  return rel === '.dockgate-git.json' || rel === '.dockgate-deploy.json' || rel === '.dockgate-mirror.json' || rel === '.git' || rel.startsWith('.git/');
 }
 
 // Resolve a project-relative path to an absolute path INSIDE the managed dir, or null if it escapes
@@ -104,6 +117,8 @@ function isProtectedProjectFile(rel) {
  * else DockGate's managed folder. Only a recorded workingDir INSIDE STACKS_DIR is used - never an arbitrary path.
  */
 function projectFilesDir(project) {
+  const mirror = mirrorOf(project);
+  if (mirror) return mirror.localDir;
   const meta = readDeployMeta(project);
   if (meta && meta.mode === 'local' && meta.workingDir) {
     const wd = path.resolve(meta.workingDir);
@@ -142,6 +157,6 @@ function isBinaryFile(abs, size) {
 
 module.exports = {
   COMPOSE_DIR, COMPOSE_FILENAMES, validateProjectName, managedDir, safeRelPath, STACKS_DIR, stacksAvailable, localStacksFolder, projectFilesDir, findComposeFile, findComposeFiles,
-  deployMetaPath, readDeployMeta, writeDeployMeta, remoteProjectCtx, safeRemoteProjectPath,
+  deployMetaPath, readDeployMeta, writeDeployMeta, remoteProjectCtx, safeRemoteProjectPath, mirrorOf,
   isProtectedProjectFile, safeProjectFile, isBinaryFile,
 };

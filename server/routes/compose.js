@@ -14,8 +14,10 @@ const fileManager = require('../file-manager');
 const sshKeys = require('../ssh-keys');
 const {
   COMPOSE_DIR, COMPOSE_FILENAMES, validateProjectName, managedDir, safeRelPath, findComposeFile, findComposeFiles,
-  readDeployMeta, writeDeployMeta, remoteProjectCtx, STACKS_DIR, stacksAvailable, localStacksFolder, projectFilesDir,
+  readDeployMeta, writeDeployMeta, remoteProjectCtx, STACKS_DIR, stacksAvailable, localStacksFolder, projectFilesDir, mirrorOf,
 } = require('./compose-shared');
+const Mirror = require('../mirror');
+const { sshAdapter } = require('../mirror-ssh');
 
 // ---- Git deploy (#2-B) helpers ----
 // Non-interactive git (no credential/host prompts); a token (if any) is embedded into the https URL.
@@ -397,7 +399,8 @@ async function resolveComposeFilesBase(project) {
   if (meta && meta.composeFile) {
     if (meta.mode === 'remote' && server && meta.serverId === activeId) {
       const n = norm(meta.composeFile, meta.remotePath || '');
-      return { files: [n.file], cwd: n.cwd || meta.remotePath, server, remote: true, source: 'deploy metadata' };
+      const mo = mirrorOf(project); // kept in DockGate: the runners copy it to the server before Compose reads the files
+      return { files: [n.file], cwd: n.cwd || meta.remotePath, server, remote: true, source: 'deploy metadata', ...(mo ? { mirror: { server, localDir: mo.localDir, mirrorRoot: mo.mirrorRoot } } : {}) };
     }
     if (meta.mode === 'local' && isLocal) {
       const n = norm(meta.composeFile, meta.workingDir || mDir);
@@ -435,16 +438,61 @@ async function resolveComposeFilesBase(project) {
   return { files: [], reason: `DockGate cannot determine which compose file to use for "${project}". It is down/external and there is no record - bring it up once from its folder, or adopt/redeploy it, so the compose file is recorded.` };
 }
 
-async function execComposeAction(projectName, action, onData) {
+// ---- Projects kept in DockGate for an SSH server (Deploy Phase 2b): copied to the server before Compose reads files ----
+// Compose verbs that read the project's files on the server; down / ps / logs / config ... copy nothing.
+const MIRROR_VERBS = new Set(['up', 'create', 'build', 'pull', 'restart', 'start', 'run']);
+const FLAGS_WITH_VALUE = new Set(['-f', '--file', '-p', '--project-name', '--profile', '--env-file', '--project-directory']);
+/** The Compose verb of an argument list (`-f x up -d` -> up). */
+function composeVerb(args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i]);
+    if (FLAGS_WITH_VALUE.has(a)) { i++; continue; }
+    if (!a.startsWith('-')) return a;
+  }
+  return '';
+}
+/** The mirror adapter of a server folder - replaced in tests (a local folder stands in for the server). */
+router.mirrorAdapterFor = (server, root) => sshAdapter(server, root);
+/** The mirror of a project by its record (any server, not only the active one): { server, localDir, mirrorRoot } or null. */
+function mirrorFor(project) {
+  const mo = mirrorOf(project);
+  if (!mo) return null;
+  const server = require('../db').stmts.getServer.get(mo.serverId);
+  if (!server) throw Object.assign(new Error(`The server of ${project} ("${mo.serverId}") is not in DockGate any more`), { statusCode: 400 });
+  return { server, localDir: mo.localDir, mirrorRoot: mo.mirrorRoot };
+}
+/**
+ * Copy DockGate's copy of a mirrored project to its server folder (one copy per folder at a time). choice: undefined
+ * (a change made by hand on the server refuses with 409 { mirrorDrift }), 'overwrite' or 'keep'.
+ */
+async function pushMirror(mirror, { choice, onData } = {}) {
+  const release = Mirror.lockMirror(`${mirror.server.id}:${mirror.mirrorRoot}`);
+  try {
+    let commit = '';
+    if (fs.existsSync(path.join(mirror.localDir, '.git'))) { try { commit = (await gitRun(['-C', mirror.localDir, 'rev-parse', 'HEAD'])).stdout.trim(); } catch (e) { /* no commit yet: .dockgate-commit stays empty */ } }
+    return await Mirror.applyMirror(router.mirrorAdapterFor(mirror.server, mirror.mirrorRoot), mirror.localDir, { choice, commit, log: (m) => { if (onData) onData(m); } });
+  } finally { release(); }
+}
+/** Before a job starts: a mirrored project with a change made by hand on the server and no choice -> 409 now, not in the job. */
+async function mirrorPrecheck(project, choice) {
+  if (choice || !validateProjectName(project)) return;
+  const mirror = mirrorFor(project);
+  if (!mirror) return;
+  const plan = await Mirror.checkMirror(router.mirrorAdapterFor(mirror.server, mirror.mirrorRoot), mirror.localDir);
+  if (plan.drift.length) throw Object.assign(new Error(`The server copy of ${project} was changed by hand since DockGate last copied it - choose to overwrite it or keep the server's version`), { statusCode: 409, mirrorDrift: plan.drift });
+}
+/** An error as the JSON answer, with the drift list when there is one. */
+const errorBody = (err) => ({ error: err.message, ...(err.mirrorDrift ? { mirrorDrift: err.mirrorDrift } : {}) });
+
+async function execComposeAction(projectName, action, onData, opts = {}) {
   const r = await resolveComposeFiles(projectName);
   if (!r.files.length) { const e = new Error(r.reason || 'Cannot determine the compose file for this project.'); e.statusCode = 400; throw e; }
-  const fullAction = [...r.files.flatMap(f => ['-f', f]), ...action];
-  if (r.remote) return await remoteCompose.runComposeInRemoteDir(r.server, r.cwd, projectName, fullAction, onData);
-  return await runCompose(projectName, fullAction, r.cwd, onData);
+  return runResolved(r, projectName, action, onData, opts);
 }
 // Run compose against an already resolved location (Swarm keeps it, because after `compose down` the
-// container labels that point at the files are gone).
-async function runResolved(r, projectName, action, onData) {
+// container labels that point at the files are gone). opts.mirror: the choice for a mirrored project's drift.
+async function runResolved(r, projectName, action, onData, opts = {}) {
+  if (r.mirror && MIRROR_VERBS.has(composeVerb(action))) await pushMirror(r.mirror, { choice: opts.mirror, onData });
   const fullAction = [...r.files.flatMap(f => ['-f', f]), ...action];
   if (r.remote) return await remoteCompose.runComposeInRemoteDir(r.server, r.cwd, projectName, fullAction, onData);
   return await runCompose(projectName, fullAction, r.cwd, onData);
@@ -454,15 +502,19 @@ async function runResolved(r, projectName, action, onData) {
 async function runComposeAction(req, res, action, label) {
   try {
     if (!validateProjectName(req.params.project)) return res.status(400).json({ error: 'Invalid project name' });
-    const output = await execComposeAction(req.params.project, action, null);
+    const output = await execComposeAction(req.params.project, action, null, { mirror: (req.body || {}).mirror });
     logAction({ req, server: dockerService.isLocalActive() ? undefined : dockerService.getActiveServerId(), resourceId: req.params.project, resourceType: 'compose', resourceName: req.params.project, action: label, details: output });
     res.json({ success: true, output });
-  } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
+  } catch (err) { res.status(err.statusCode || 500).json(errorBody(err)); }
 }
 
 // Background compose action (long ops: up/pull/build/rebuild) -> live per-step console (deployJobs), like deploy.
-function startComposeActionJob(req, res, action, label) {
+async function startComposeActionJob(req, res, action, label) {
   if (!validateProjectName(req.params.project)) return res.status(400).json({ error: 'Invalid project name' });
+  const choice = (req.body || {}).mirror;
+  if (MIRROR_VERBS.has(composeVerb(action))) {
+    try { await mirrorPrecheck(req.params.project, choice); } catch (err) { return res.status(err.statusCode || 500).json(errorBody(err)); }
+  }
   gcDeployJobs();
   const projectName = req.params.project, reqIp = req.ip;
   const job = { id: crypto.randomBytes(8).toString('hex'), project: projectName, status: 'running', phase: 'starting', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null };
@@ -472,7 +524,7 @@ function startComposeActionJob(req, res, action, label) {
     job.steps = [{ id: 'action', label, status: 'pending' }];
     try {
       setStep(job, 'action', 'running'); job.phase = label; jobLog(job, `$ docker compose ${action.join(' ')}`);
-      await execComposeAction(projectName, action, stream);
+      await execComposeAction(projectName, action, stream, { mirror: choice });
       setStep(job, 'action', 'done'); job.phase = 'done'; job.status = 'done'; jobLog(job, '✓ Done'); job.finishedAt = Date.now();
       logAction({ sourceIp: reqIp, server: dockerService.isLocalActive() ? 'local' : dockerService.getActiveServerId(), resourceId: projectName, resourceType: 'compose', resourceName: projectName, action: label });
     } catch (err) {
@@ -481,6 +533,28 @@ function startComposeActionJob(req, res, action, label) {
   })();
   res.json({ jobId: job.id, project: projectName });
 }
+
+// A project kept in DockGate for an SSH server: what the next deploy copies ({ upload, remove, drift }), and a copy
+// without Compose (body { mirror?: 'overwrite' | 'keep' }).
+router.get('/:project/mirror', async (req, res) => {
+  try {
+    if (!validateProjectName(req.params.project)) return res.status(400).json({ error: 'Invalid project name' });
+    const mirror = mirrorFor(req.params.project);
+    if (!mirror) return res.json({ mirrored: false });
+    const plan = await Mirror.checkMirror(router.mirrorAdapterFor(mirror.server, mirror.mirrorRoot), mirror.localDir);
+    res.json({ mirrored: true, server: { id: mirror.server.id, name: mirror.server.name || mirror.server.host }, mirrorRoot: mirror.mirrorRoot, ...plan });
+  } catch (err) { res.status(err.statusCode || 500).json(errorBody(err)); }
+});
+router.post('/:project/mirror', async (req, res) => {
+  try {
+    if (!validateProjectName(req.params.project)) return res.status(400).json({ error: 'Invalid project name' });
+    const mirror = mirrorFor(req.params.project);
+    if (!mirror) return res.status(400).json({ error: 'This project is not kept in DockGate for a server' });
+    const r = await pushMirror(mirror, { choice: (req.body || {}).mirror });
+    logAction({ req, server: mirror.server.id, resourceId: req.params.project, resourceType: 'compose', resourceName: req.params.project, action: 'mirror-copy', details: { uploaded: r.uploaded, removed: r.removed, kept: r.kept } });
+    res.json(r);
+  } catch (err) { res.status(err.statusCode || 500).json(errorBody(err)); }
+});
 
 // A project that runs on Swarm must not be started by Compose too (two copies on the same ports and volumes).
 const SWARM_BLOCKED = new Set(['up', 'restart', 'update-service', 'rebuild', 'redeploy', 'redeploy-prepare', 'git-sync', 'adopt-redeploy']);
@@ -632,10 +706,12 @@ router.post('/:project/up', (req, res) => {
   return startComposeActionJob(req, res, args, svc ? `recreate ${svc}` : 'up');
 });
 // Newer image for one service: pull it, then recreate only that service. Recorded in the deploy history.
-router.post('/:project/update-service', (req, res) => {
+router.post('/:project/update-service', async (req, res) => {
   const svc = String((req.body || {}).service || '');
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(svc)) return res.status(400).json({ error: 'Invalid service name' });
   if (!validateProjectName(req.params.project)) return res.status(400).json({ error: 'Invalid project name' });
+  const choice = (req.body || {}).mirror;
+  try { await mirrorPrecheck(req.params.project, choice); } catch (err) { return res.status(err.statusCode || 500).json(errorBody(err)); }
   gcDeployJobs();
   const project = req.params.project;
   const job = { id: crypto.randomBytes(8).toString('hex'), project, kind: 'image update', status: 'running', phase: 'starting', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null };
@@ -645,9 +721,9 @@ router.post('/:project/update-service', (req, res) => {
     const stream = (c) => jobStream(job, c);
     try {
       setStep(job, 'pull', 'running'); jobLog(job, `$ docker compose pull ${svc}`);
-      await execComposeAction(project, ['pull', svc], stream);
+      await execComposeAction(project, ['pull', svc], stream, { mirror: choice });
       setStep(job, 'pull', 'done'); setStep(job, 'up', 'running'); jobLog(job, `$ docker compose up -d ${svc}`);
-      await execComposeAction(project, ['up', '-d', svc], stream);
+      await execComposeAction(project, ['up', '-d', svc], stream, { mirror: choice });
       setStep(job, 'up', 'done'); job.status = 'done'; job.phase = 'done'; jobLog(job, '✓ Done'); job.finishedAt = Date.now();
     } catch (err) {
       (job.steps || []).forEach(st => { if (st.status === 'running') st.status = 'failed'; });
@@ -730,14 +806,16 @@ router.get('/:project/compose-files', async (req, res) => {
 
 // Rebuild the EXACT files/services the user picked -> docker compose -p <project> -f <file> up -d --build
 // [--force-recreate] [--no-deps svc...], optionally a `build --no-cache` first. Untrusted paths validated.
-function startRebuildPlanJob(req, res, plan) {
+async function startRebuildPlanJob(req, res, plan) {
   gcDeployJobs();
   const project = req.params.project, reqIp = req.ip;
   const stacks = (plan.stacks || []).filter(s => s && typeof s.file === 'string' && isSafeHostPath(s.file));
   if (!stacks.length) return res.status(400).json({ error: 'No valid compose file selected.' });
+  const choice = (req.body || {}).mirror;
+  try { await mirrorPrecheck(project, choice); } catch (err) { return res.status(err.statusCode || 500).json(errorBody(err)); }
   const job = { id: crypto.randomBytes(8).toString('hex'), project, status: 'running', phase: 'starting', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null, steps: stacks.map((s, i) => ({ id: 'stack:' + i, label: 'rebuild ' + path.posix.basename(s.file), status: 'pending' })) };
   deployJobs.set(job.id, job);
-  runRebuildPlanJob(job, { project, stacks, reqIp });
+  runRebuildPlanJob(job, { project, stacks, reqIp, mirror: choice });
   res.json({ jobId: job.id, project });
 }
 
@@ -745,6 +823,8 @@ async function runRebuildPlanJob(job, p) {
   const stream = (c) => jobStream(job, c);
   try {
     const server = remoteCompose.getActiveRemoteServer();
+    const mirror = mirrorFor(p.project); // kept in DockGate: the server gets the files first
+    if (mirror) await pushMirror(mirror, { choice: p.mirror, onData: stream });
     for (let i = 0; i < p.stacks.length; i++) {
       const st = p.stacks[i];
       const cwd = path.posix.dirname(st.file), file = path.posix.basename(st.file);
@@ -913,14 +993,19 @@ router.put('/:project/file', async (req, res) => {
     fs.mkdirSync(dir, { recursive: true });
     const name = findComposeFile(dir) || 'docker-compose.yml';
     fs.writeFileSync(path.join(dir, name), yaml, 'utf8');
-    try { await validateComposeFile(dir, name); }
-    catch (e) { return res.status(400).json({ error: 'Invalid compose file: ' + (e.stderr || e.message) }); }
+    // Kept in DockGate for an SSH server: the file is checked where it runs (its .env may exist only there) - the
+    // up copies it over and Compose on the server rejects a broken file.
+    const mirror = mirrorOf(req.params.project);
+    if (!mirror) {
+      try { await validateComposeFile(dir, name); }
+      catch (e) { return res.status(400).json({ error: 'Invalid compose file: ' + (e.stderr || e.message) }); }
+    }
     let output = '';
-    if (up) output = await runCompose(req.params.project, ['up', '-d'], dir);
-    if (up) recordDeploy({ project: req.params.project, kind: 'editor', status: 'done', sourceIp: req.ip, startedAt: Date.now() });
+    if (up) output = mirror ? await execComposeAction(req.params.project, ['up', '-d'], null, { mirror: req.body.mirror }) : await runCompose(req.params.project, ['up', '-d'], dir);
+    if (up) recordDeploy({ project: req.params.project, kind: 'editor', status: 'done', sourceIp: req.ip, startedAt: Date.now(), ...(mirror ? { serverId: mirror.serverId } : {}) });
     logAction({ req, resourceId: req.params.project, resourceType: 'compose', resourceName: req.params.project, action: 'edit', details: { up } });
     res.json({ success: true, output });
-  } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
+  } catch (err) { res.status(err.statusCode || 500).json(errorBody(err)); }
 });
 
 // ---- Managed project file tree: see compose-files.js (mounted here, same route order) ----

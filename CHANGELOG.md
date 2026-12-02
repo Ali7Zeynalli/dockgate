@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.95] - 2026-12-03
+
+### Added
+- **Projects kept in DockGate for an SSH server are copied to the server before Compose reads their files.** Up, Restart, Rebuild, Pull, Build and an image update first copy the changed files to the server folder (Down, logs and status copy nothing). When a copied file was changed by hand on the server, the action stops with the list of files and waits for a choice: overwrite the server's copy, or keep the server's version (it comes into DockGate). The Files tab and the compose editor of such a project edit DockGate's copy. `GET /api/compose/<project>/mirror` shows what the next deploy copies; `POST` copies without starting anything.
+
+---
+
 ## [2.93.94] - 2026-12-02
 
 ### Added
