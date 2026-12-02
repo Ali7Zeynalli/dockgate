@@ -431,6 +431,11 @@ const ROLES = {
   logs: { label: 'Logs reader', level: 'none', docker: false, logs: true, ssh: null, help: 'reads /var/log and the journal, nothing else' },
   sftp: { label: 'SFTP only', level: 'none', docker: false, logs: false, ssh: 'sftp', help: 'files over SFTP, no shell' },
 };
+/** Add user: what the Sudo / Docker switches must show for a role (they are locked then); null = Custom, you set them. */
+function roleSwitches(key) {
+  const r = ROLES[key];
+  return r ? { sudo: r.level === 'nopasswd', docker: r.docker } : null;
+}
 /** The role a user's rights match, 'custom' when none, null for root. */
 function roleOf(u) {
   if (u.uid === 0) return null;
@@ -614,7 +619,18 @@ function openAddUser(serverId, reload) {
     ${userKeyModeHtml('au-km')}
     <div data-err style="margin-top:10px"></div>`, []);
   const ov = m.overlay;
-  ov.querySelectorAll('.toggle').forEach(t => { const f = () => t.classList.toggle('active'); t.addEventListener('click', f); t.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); f(); } }); });
+  ov.querySelectorAll('.toggle').forEach(t => { const f = () => { if (t.getAttribute('aria-disabled') !== 'true') t.classList.toggle('active'); }; t.addEventListener('click', f); t.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); f(); } }); });
+  // A role sets Sudo and Docker itself: the switches show its values and are locked, so they never say something
+  // other than what is applied. Custom unlocks them.
+  ov.querySelector('#au-role').addEventListener('change', (e) => {
+    const sw = roleSwitches(e.target.value);
+    for (const [id, key] of [['#au-sudo', 'sudo'], ['#au-docker', 'docker']]) {
+      const t = ov.querySelector(id);
+      if (sw) t.classList.toggle('active', sw[key]);
+      t.setAttribute('aria-disabled', sw ? 'true' : 'false');
+      t.style.opacity = sw ? '0.6' : '';
+    }
+  });
   const mode = wireKeyMode(ov, 'au-km');
   const footer = ov.querySelector('.modal-footer');
   const c = document.createElement('button'); c.className = 'btn btn-secondary'; c.textContent = 'Cancel'; c.onclick = () => m.close();
@@ -624,7 +640,8 @@ function openAddUser(serverId, reload) {
     ok.disabled = true;
     const body = { name: ov.querySelector('#au-name').value.trim(), sudo: ov.querySelector('#au-sudo').classList.contains('active'), docker: ov.querySelector('#au-docker').classList.contains('active'), keyMode: mode(), publicKey: ov.querySelector('[data-pub]').value.trim() };
     const role = ROLES[ov.querySelector('#au-role').value];
-    if (role) { body.sudo = role.level === 'nopasswd'; body.docker = role.docker; }
+    const sw = roleSwitches(ov.querySelector('#au-role').value);
+    if (sw) { body.sudo = sw.sudo; body.docker = sw.docker; } // the same values the locked switches show
     try {
       await API.post(`/servers/${serverId}/users`, body);
       m.close(); showToast(`User ${body.name} created`);

@@ -8,7 +8,7 @@ function load() {
   const ctx = { console, escapeHtml: (s) => String(s) };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../public/js/server-security.js'), 'utf8') +
-    '\n;this.sudoRoleText = sudoRoleText; this.sudoSourceText = sudoSourceText; this.sshLoginText = sshLoginText; this.accountNotes = accountNotes; this.sinceText = sinceText; this.loginResultText = loginResultText; this.keyBadges = keyBadges; this.roleOf = roleOf;', ctx);
+    '\n;this.sudoRoleText = sudoRoleText; this.sudoSourceText = sudoSourceText; this.sshLoginText = sshLoginText; this.accountNotes = accountNotes; this.sinceText = sinceText; this.loginResultText = loginResultText; this.keyBadges = keyBadges; this.roleOf = roleOf; this.roleSwitches = roleSwitches;', ctx);
   return ctx;
 }
 
@@ -97,4 +97,14 @@ test('roles: a user\'s rights read as Admin, Developer, Logs reader, SFTP only o
   assert.equal(roleOf(u({ docker: true, logs: true, sshRule: 'sftp' })), 'custom', 'SFTP with docker is not a preset');
   assert.equal(roleOf(u({ sudoLevel: 'nopasswd', docker: true, logs: true, sshRule: 'keys' })), 'admin', 'a keys-only rule keeps the role');
   assert.equal(roleOf({ uid: 0 }), null);
+});
+
+test('add user: a role fills the Sudo / Docker switches (and locks them); Custom leaves them to you', () => {
+  const { roleSwitches } = load();
+  assert.deepEqual({ ...roleSwitches('admin') }, { sudo: true, docker: true });
+  assert.deepEqual({ ...roleSwitches('developer') }, { sudo: false, docker: true });
+  assert.deepEqual({ ...roleSwitches('logs') }, { sudo: false, docker: false });
+  assert.deepEqual({ ...roleSwitches('sftp') }, { sudo: false, docker: false });
+  assert.equal(roleSwitches('custom'), null);
+  assert.equal(roleSwitches('nope'), null);
 });

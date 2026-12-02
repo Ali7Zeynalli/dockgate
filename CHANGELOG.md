@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.51] - 2026-12-02
+
+### Fixed
+- **Add user: the Sudo and Docker switches could say something other than what the role applied.** With a role chosen, the switches were still clickable but ignored (Admin with Sudo switched off still got passwordless sudo). A role now sets the switches to its values and locks them; Custom unlocks them.
+
+---
+
 ## [2.93.50] - 2026-12-02
 
 ### Fixed
