@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.49] - 2026-12-02
+
+### Added
+- **Servers > Users: users and SSH keys on every server.** A new tab next to Servers shows every user on every server - the role its rights match, locked, how many keys, DockGate's own user - with "-" where a user does not exist. **Add a key...** puts one public key on a user (or on the user DockGate connects as) on the servers you tick; **Remove a key...** finds a key by fingerprint or public key on every server and removes it from the places you tick (DockGate's own key and the last key with password login off cannot be ticked). Servers with an access password you have not typed in this session are listed but not read or changed.
+
+---
+
 ## [2.93.48] - 2026-12-02
 
 ### Added

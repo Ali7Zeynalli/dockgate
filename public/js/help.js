@@ -73,7 +73,7 @@ window.Help = (() => {
     'swarm-scaling': 'swarm-auto-scaling', 'swarm-secrets': 'swarm-secrets-and-networks', 'swarm-networks': 'swarm-secrets-and-networks', 'swarm-firewall': 'swarm-firewall', 'swarm-settings': 'swarm-cluster',
     logs: 'observe', events: 'observe', uptime: 'observe', audit: 'observe', 'notification-log': 'observe', proxies: 'proxies',
     databases: 'tools#databases', terminal: 'tools', files: 'tools', schedules: 'tools',
-    servers: 'servers', sshkeys: 'servers', agent: 'servers', general: 'settings', security: 'settings', notifications: 'settings', update: 'settings',
+    servers: 'servers', users: 'servers', sshkeys: 'servers', agent: 'servers', general: 'settings', security: 'settings', notifications: 'settings', update: 'settings',
   };
   const route = () => (location.hash.replace(/^#\/?/, '').split('?')[0].split('/')[0] || 'dashboard');
   function docFor(r = route()) { const v = MAP[r] || (r.startsWith('srv-') ? 'server-console' : null); if (!v) return null; const [doc, h] = v.split('#'); return { doc, h: h || '' }; }

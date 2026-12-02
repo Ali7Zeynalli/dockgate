@@ -15,7 +15,7 @@ const navItems = {
   uptime: { label: 'Uptime', icon: SRV_ICONS.uptime },
   proxies: { label: 'Proxies & SSL', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>' },
   // SERVERS - every server
-  infra: { label: 'Servers', icon: Icons.system, tabs: [['servers', 'Servers'], ['sshkeys', 'SSH keys'], ['agent', 'Edge agent']], default: 'servers' },
+  infra: { label: 'Servers', icon: Icons.system, tabs: [['servers', 'Servers'], ['users', 'Users'], ['sshkeys', 'SSH keys'], ['agent', 'Edge agent']], default: 'servers' },
   // SERVER - the server picked in the top bar (server-sections.js)
   'srv-status': { label: 'Status', icon: SRV_ICONS.status, tabs: [['srv-overview', 'Overview'], ['srv-monitoring', 'Monitoring'], ['srv-alerts', 'Alerts'], ['srv-logs', 'Logs'], ['srv-sysinfo', 'System info'], ['srv-connection', 'Connection']], default: 'srv-overview' },
   'srv-security': { label: 'Security', icon: SRV_ICONS.security, tabs: [['srv-access', 'Access & SSH'], ['srv-users', 'Users & keys'], ['srv-firewall', 'Firewall'], ['srv-fail2ban', 'Fail2ban'], ['srv-honeypot', 'Honeypot'], ['srv-fwlive', 'Live firewall']], default: 'srv-access' },
