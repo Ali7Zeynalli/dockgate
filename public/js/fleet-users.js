@@ -98,6 +98,8 @@ function openFleetAddKey(servers, reload) {
     const body = { publicKey: ov.querySelector('#fl-pub').value.trim(), user: byName ? ov.querySelector('#fl-user').value.trim() : null, serverIds, confirm: true };
     const out = ov.querySelector('[data-fl-out]');
     if (!serverIds.length) { out.innerHTML = '<div class="insight-card danger">Choose at least one server.</div>'; return; }
+    // an empty name would otherwise be read as "the user DockGate connects as" - often an admin
+    if (byName && !body.user) { out.innerHTML = '<div class="insight-card danger">Type the user name, or choose the user DockGate connects as.</div>'; return; }
     go.disabled = true; out.innerHTML = '<div class="text-sm text-muted">Adding...</div>';
     try {
       const r = await API.post('/fleet-users/keys/add', body);

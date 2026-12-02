@@ -163,6 +163,11 @@ test('fleet key add: confirmation, a valid key, servers and a valid user are req
   assert.strictEqual((await post('/keys/add', { publicKey: 'ssh-ed25519 nope', serverIds: ['s1'], confirm: true })).status, 400);
   assert.strictEqual((await post('/keys/add', { publicKey: KEY_A, serverIds: [], confirm: true })).status, 400);
   assert.strictEqual((await post('/keys/add', { publicKey: KEY_A, user: 'a b', serverIds: ['s1'], confirm: true })).status, 400);
+  // an empty name must not silently mean "the user DockGate connects as" (often an admin): only null / absent does
+  for (const user of ['', '   ']) {
+    const r = await post('/keys/add', { publicKey: KEY_A, user, serverIds: ['s1'], confirm: true });
+    assert.strictEqual(r.status, 400, `user ${JSON.stringify(user)}: ${JSON.stringify(r.body)}`);
+  }
   assert.strictEqual(ran.length, 0);
 });
 

@@ -25,8 +25,9 @@ router.post('/keys/add', send(async (req) => {
   const b = req.body || {};
   requireConfirm(b);
   const key = P.assertPublicKey(b.publicKey);
-  const user = b.user == null || b.user === '' ? null : String(b.user);
-  if (user !== null && !P.validExistingUsername(user)) throw P.httpError(400, 'Invalid username');
+  // Only null / absent means "the user DockGate connects as" (often an admin); an empty name is a mistake, not that.
+  const user = b.user == null ? null : String(b.user);
+  if (user !== null && !P.validExistingUsername(user)) throw P.httpError(400, user.trim() ? 'Invalid username' : 'Type the user name, or choose the user DockGate connects as');
   const results = await fleet.addKey(fleet.rowsFor(b.serverIds), { key, user, isUnlocked: unlockedFor(req), audit: auditFor(req, 'user-key-add') });
   return { fingerprint: key.fingerprint, results };
 }));

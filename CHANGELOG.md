@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.50] - 2026-12-02
+
+### Fixed
+- **Servers > Users > Add a key: an empty user name added the key to the user DockGate connects as** (often an admin) on every ticked server. Choosing "This user" now needs a name, and the API refuses an empty `user` (only a missing or `null` user means the user DockGate connects as).
+
+---
+
 ## [2.93.49] - 2026-12-02
 
 ### Added
