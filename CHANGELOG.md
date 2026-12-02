@@ -2,6 +2,44 @@
 
 ---
 
+## [2.93.27] - 2026-12-02
+
+### Fixed
+- **"Services only" sudo could do far more than restart services**: its `systemctl start *` rule also allowed targets (reboot, rescue, emergency), templates (`modprobe@...`), `debug-shell.service` (a root shell on the console), any option, and stopping ssh, fail2ban or the firewall. The level is now a list of services you name: exactly `start`, `stop` and `restart` of those, with ssh, fail2ban, the firewall, cron, targets and templates refused; a server without systemd is refused before anything changes.
+- **The check after setting a sudo level accepted a leftover rule** that DockGate cannot see (a `User_Alias`, LDAP, a line in /etc/sudoers): the user kept full sudo while DockGate said it was narrowed. Now "full, asks for the password" fails if any NOPASSWD rule remains, and "services" fails if any other rule remains, saying so.
+- Narrowing sudo that came from a group now says it takes effect at the user's next login (sessions already open keep group sudo until they end).
+- The Edit dialog saves the sudo level first and, when a later part fails, says which parts were already saved; *Read logs* is checked after the change and its help says the logs show every user's sudo commands and failed logins.
+
+---
+
+## [2.93.26] - 2026-12-01
+
+### Added
+- **Users & keys: sudo level per user.** Edit has a *Sudo* choice - No sudo, Full without a password, Full asking for the password, Start / stop / restart services only - that replaces the user's other sudo sources with one DockGate rule, a *Read logs* switch (adm and systemd-journal groups, read only, no sudo), and says that the docker group is root-equivalent. The Role column shows *Services only* and *Custom sudo* for sudo set up some other way.
+
+---
+
+## [2.93.25] - 2026-12-01
+
+### Added
+- **API: sudo level and log access** - `PUT /api/servers/:id/users/:name/sudo` with `{ level }` (`none`, `nopasswd`, `password` or `services`) and `PUT .../logs` with `{ on }`. The user DockGate connects as keeps full sudo without a password, the last admin keeps full sudo, `password` needs a password set, and sudo from `/etc/sudoers` is not changed. Setting the same level again changes nothing.
+
+---
+
+## [2.93.24] - 2026-12-01
+
+### Added
+- API: each user in `GET .../users` carries `sudoLevel` (`none`, `nopasswd`, `password`, `services`, or `other` for sudo set up some other way) and `logs` (member of `adm` or `systemd-journal`).
+
+---
+
+## [2.93.23] - 2026-12-01
+
+### Added
+- Groundwork for sudo levels: DockGate can write a user's sudo as full without a password, full asking for the password, or start / stop / restart services only (no `systemctl status` / `edit`, whose pager or editor would give a root shell), after removing the user's other sudo sources; and give read access to logs through the `adm` and `systemd-journal` groups instead of sudo.
+
+---
+
 ## [2.93.22] - 2026-12-01
 
 ### Fixed

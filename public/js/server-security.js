@@ -315,6 +315,8 @@ async function renderAccessPanel(serverId, container) {
 function sudoRoleText(u) {
   if (u.uid === 0) return 'root';
   if (!u.sudo) return 'Standard';
+  if (u.sudoLevel === 'services') return 'Services only';
+  if (u.sudoLevel === 'other') return 'Custom sudo';
   if (u.sudoMode === 'limited') return 'Limited sudo';
   return u.sudoMode === 'nopasswd' ? 'Admin (sudo, no password)' : 'Admin (sudo)';
 }
@@ -590,16 +592,24 @@ function openUserPerms(serverId, u, reload, perUserSsh) {
   // Sudo from /etc/sudoers itself is not changed by DockGate (the server refuses it) - say so, lock the switch.
   const fromSudoers = u.sudo && (u.sudoSources || []).some(s => s.kind === 'sudoers');
   const sudoDesc = u.sudo && sudoSourcesLine(u)
-    ? `${escapeHtml(sudoRoleText(u))}, from ${escapeHtml(sudoSourcesLine(u))}.${fromSudoers ? ' Remove it in /etc/sudoers with visudo.' : ' Turning it off removes it from each of these.'}`
-    : `Passwordless, via /etc/sudoers.d/90-dockgate-${escapeHtml(u.name.replace(/\./g, '_'))}`; // sudo skips names with a dot (parse.dockgateSudoersName)
+    ? `Now from ${escapeHtml(sudoSourcesLine(u))}.${fromSudoers ? ' Remove it in /etc/sudoers with visudo.' : ' A new level replaces these with one DockGate rule.'}`
+    : `Written to /etc/sudoers.d/90-dockgate-${escapeHtml(u.name.replace(/\./g, '_'))}`; // sudo skips names with a dot (parse.dockgateSudoersName)
+  const LEVELS = [['none', 'No sudo'], ['nopasswd', 'Full, no password'], ['password', 'Full, asks for the password'], ['services', 'Start / stop / restart chosen services only']];
+  const unitsNow = (u.sudoUnits || []).map(x => x.replace(/\.service$/, '')).join(', ');
+  if (u.sudoLevel === 'other') LEVELS.push(['other', 'Custom (set outside DockGate) - kept']);
   const m = showModal(`Permissions, ${escapeHtml(u.name)}`, `
-    <div class="settings-row" style="padding:8px 0"><div><div class="settings-row-label">Sudo</div><div class="settings-row-desc">${sudoDesc}</div></div><div class="toggle ${u.sudo ? 'active' : ''}" id="up-sudo" role="switch" tabindex="0" aria-checked="${!!u.sudo}"${fromSudoers ? ' aria-disabled="true" title="Remove it in /etc/sudoers with visudo" style="opacity:.5;cursor:not-allowed"' : ''}></div></div>
-    <div class="settings-row" style="padding:8px 0"><div><div class="settings-row-label">Docker</div><div class="settings-row-desc">docker group membership</div></div><div class="toggle ${u.docker ? 'active' : ''}" id="up-docker" role="switch" tabindex="0"></div></div>
+    <div class="ui-field" style="padding:8px 0"><label for="up-level">Sudo</label><select class="select" id="up-level"${fromSudoers || u.isConnection ? ' disabled' : ''}>${LEVELS.map(([k, l]) => `<option value="${k}" ${k === (u.sudoLevel || (u.sudo ? 'nopasswd' : 'none')) ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <span class="ui-help">${u.isConnection ? 'DockGate connects as this user - it keeps full sudo without a password.' : sudoDesc}</span></div>
+    <div class="ui-field" data-units ${u.sudoLevel === 'services' ? '' : 'hidden'}><label for="up-units">Services (names, comma separated)</label><input class="input" id="up-units" value="${escapeHtml(unitsNow)}" placeholder="nginx, php8.2-fpm" spellcheck="false" style="width:100%;font-family:var(--font-mono)">
+      <span class="ui-help">Only start, stop and restart of exactly these. ssh, fail2ban, the firewall, targets (reboot, rescue) and templates (name@) are refused.</span></div>
+    <div class="settings-row" style="padding:8px 0"><div><div class="settings-row-label">Docker</div><div class="settings-row-desc">docker group - root-equivalent: anyone in it can become root</div></div><div class="toggle ${u.docker ? 'active' : ''}" id="up-docker" role="switch" tabindex="0"></div></div>
+    <div class="settings-row" style="padding:8px 0"><div><div class="settings-row-label">Read logs</div><div class="settings-row-desc">adm and systemd-journal groups: /var/log and journalctl, read only, no sudo. The logs hold every user's sudo commands and failed logins (sometimes a mistyped password).</div></div><div class="toggle ${u.logs ? 'active' : ''}" id="up-logs" role="switch" tabindex="0"></div></div>
     <div class="ui-field" style="margin-top:8px"><span class="ui-label">SSH login</span><div class="ui-seg">${[['', 'Server default'], ['keys', 'Keys only'], ['password', 'Keys and password'], ['blocked', 'Blocked']].map(([k, l]) => `<button type="button" data-ssh="${k}" aria-pressed="${(u.sshRule || '') === k}"${perUserSsh ? '' : ' disabled'}>${l}</button>`).join('')}</div>
       <span class="ui-help">${perUserSsh ? `Now: ${escapeHtml(sshLoginText(u))}. A change is tested with a new login and rolled back after 120 s if it fails.` : 'Needs OpenSSH 8.2 or newer on this server.'}</span></div>
     <div data-err style="margin-top:10px"></div>`, []);
   const ov = m.overlay;
   ov.querySelectorAll('.toggle').forEach(t => t.addEventListener('click', () => { if (t.getAttribute('aria-disabled') !== 'true') t.classList.toggle('active'); }));
+  ov.querySelector('#up-level').addEventListener('change', (e) => { ov.querySelector('[data-units]').hidden = e.target.value !== 'services'; });
   let sshMode = u.sshRule || '';
   ov.querySelectorAll('[data-ssh]').forEach(b => b.onclick = () => { sshMode = b.dataset.ssh; ov.querySelectorAll('[data-ssh]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
   const footer = ov.querySelector('.modal-footer');
@@ -607,8 +617,21 @@ function openUserPerms(serverId, u, reload, perUserSsh) {
   const ok = document.createElement('button'); ok.className = 'btn btn-primary'; ok.textContent = 'Save';
   footer.append(c, ok);
   ok.onclick = async () => {
+    // Most guarded change first (sudo level); each part that went through is named if a later one fails.
+    const saved = [];
     try {
-      await API.put(`/servers/${serverId}/users/${encodeURIComponent(u.name)}`, { sudo: ov.querySelector('#up-sudo').classList.contains('active'), docker: ov.querySelector('#up-docker').classList.contains('active') });
+      const base = `/servers/${serverId}/users/${encodeURIComponent(u.name)}`;
+      const level = ov.querySelector('#up-level').value;
+      const units = ov.querySelector('#up-units').value.split(',').map(x => x.trim()).filter(Boolean);
+      if (level !== 'other' && (level !== u.sudoLevel || (level === 'services' && units.join(', ') !== unitsNow))) {
+        const r = await API.put(`${base}/sudo`, level === 'services' ? { level, units } : { level });
+        saved.push('sudo level');
+        if (r && r.note) showToast(r.note, 'info', 10000);
+      }
+      const docker = ov.querySelector('#up-docker').classList.contains('active');
+      if (docker !== !!u.docker) { await API.put(base, { docker }); saved.push('docker'); }
+      const logs = ov.querySelector('#up-logs').classList.contains('active');
+      if (logs !== !!u.logs) { await API.put(`${base}/logs`, { on: logs }); saved.push('read logs'); }
       // SSH login is an sshd change: its own guarded job (sshd -t, sshd -T, new login, 120 s rollback).
       if (sshMode !== (u.sshRule || '')) {
         const { jobId } = await API.post(`/servers/${serverId}/users/${encodeURIComponent(u.name)}/ssh`, { mode: sshMode || null, confirm: true });
@@ -616,7 +639,10 @@ function openUserPerms(serverId, u, reload, perUserSsh) {
         if (await runLifelineJob(serverId, jobId, `SSH login for ${u.name}`)) showToast('Permissions and SSH login saved');
       } else { m.close(); showToast('Permissions saved'); }
       reload();
-    } catch (e) { ov.querySelector('[data-err]').innerHTML = `<div class="insight-card danger">${escapeHtml(e.message)}</div>`; }
+    } catch (e) {
+      ov.querySelector('[data-err]').innerHTML = `<div class="insight-card danger">${saved.length ? `Saved: ${escapeHtml(saved.join(', '))}. Not saved: ` : ''}${escapeHtml(e.message)}</div>`;
+      if (saved.length) reload(); // the table shows what really changed
+    }
   };
 }
 

@@ -133,8 +133,9 @@ const disableSudoersLinesCmd = (u, f) => {
  * refused (400). Afterwards sudo must say the user is not allowed (when sudo is installed).
  * sources: parse.usersState sudoSources.
  */
-function revokeSudoCmd(u, sources = []) {
-  const parts = [`{{S}}rm -f ${sudoersFile(u)}; for g in sudo wheel admin; do ${leaveGroupCmd(u, '"$g"')}; done; true`];
+function revokeSudoCmd(u, sources = [], { keepDockgate = false, check = true } = {}) {
+  // keepDockgate/check: used by sudoLevelPlan, which removes the OTHER sources and then writes DockGate's file.
+  const parts = [`${keepDockgate ? '' : `{{S}}rm -f ${sudoersFile(u)}; `}for g in sudo wheel admin; do ${leaveGroupCmd(u, '"$g"')}; done; true`];
   for (const s of sources) {
     if (s.kind === 'sudoers') throw P.httpError(400, `Sudo for ${u} comes from /etc/sudoers - remove it there with visudo.`);
     if (s.kind === 'group') {
@@ -146,8 +147,75 @@ function revokeSudoCmd(u, sources = []) {
       if (s.path !== sudoersFile(u)) parts.push(disableSudoersLinesCmd(u, s.path));
     }
   }
-  parts.push(`if command -v sudo >/dev/null 2>&1; then ${SUDO_LIST(u)} 2>/dev/null | grep -q 'is not allowed' || { echo "sudo is still granted to ${u}"; exit 1; }; fi`);
+  if (check) parts.push(`if command -v sudo >/dev/null 2>&1; then ${SUDO_LIST(u)} 2>/dev/null | grep -q 'is not allowed' || { echo "sudo is still granted to ${u}"; exit 1; }; fi`);
   return parts.join('; ');
+}
+
+// Sudo levels written to DockGate's file. "services": start / stop / restart of NAMED services only - exact
+// arguments, no wildcard (a "*" also matches options, targets like reboot/rescue, templates like modprobe@ and
+// debug-shell.service). systemctl status / edit are never offered (pager / editor give a root shell).
+const SYSTEMCTL_PATHS = ['/usr/bin/systemctl', '/bin/systemctl'];
+const UNIT_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,100}$/;
+// Stopping these cuts access or protection, or they open a shell - never in "services only".
+const CRITICAL_UNITS = new Set(['ssh', 'sshd', 'debug-shell', 'fail2ban', 'ufw', 'firewalld', 'nftables', 'iptables', 'ip6tables', 'netfilter-persistent', 'sudo', 'dbus', 'getty', 'serial-getty', 'cron', 'crond']);
+/** Validate service names for the "services" level -> sorted unique "<name>.service". Throws 400. */
+function serviceUnits(units) {
+  if (!Array.isArray(units) || !units.length) throw P.httpError(400, 'Services only: pick at least one service');
+  return [...new Set(units.map((x) => {
+    const s = String(x || '').trim();
+    const name = s.endsWith('.service') ? s.slice(0, -'.service'.length) : s;
+    if (!UNIT_RE.test(name) || name.includes('@') || /\.(target|socket|timer|mount|path|slice|scope|device|swap|automount)$/.test(name)) throw P.httpError(400, `${s || 'That'} is not a plain service name`);
+    if (CRITICAL_UNITS.has(name) || name.startsWith('systemd-')) throw P.httpError(400, `${name} cannot be in "services only" - stopping it would cut access or protection`);
+    return `${name}.service`;
+  }))].sort();
+}
+const servicesCmds = (units) => SYSTEMCTL_PATHS.flatMap(p => units.flatMap(unit => ['start', 'stop', 'restart'].map(v => `${p} ${v} ${unit}`))).join(', ');
+const SUDO_LEVELS = {
+  nopasswd: { label: 'full sudo without a password', line: (u) => `${u} ALL=(ALL) NOPASSWD:ALL` },
+  password: { label: 'full sudo that asks for the password', line: (u) => `${u} ALL=(ALL) ALL` },
+  services: { label: 'start, stop and restart of chosen services only', line: (u, units) => `${u} ALL=(root) NOPASSWD: ${servicesCmds(units)}` },
+};
+// After writing: sudo -l must show exactly the level - a rule DockGate cannot see (User_Alias, LDAP, a line in
+// /etc/sudoers) that still grants more makes the step fail.
+function levelCheckCmd(u, level) {
+  const cannotSee = 'a rule DockGate cannot see (User_Alias, LDAP, /etc/sudoers) grants it; any other sudo sources were already removed';
+  const L = `L=$(${SUDO_LIST(u)} 2>/dev/null)`;
+  if (level === 'nopasswd') return `${SUDO_LIST(u)} 2>/dev/null | grep -q 'NOPASSWD: ALL' || { echo "sudo for ${u} is not what was asked"; exit 1; }`;
+  if (level === 'password') return `${L}; echo "$L" | grep -q '(ALL) ALL' || { echo "sudo for ${u} is not what was asked"; exit 1; }; echo "$L" | grep -q NOPASSWD && { echo "sudo for ${u} still allows sudo without a password - ${cannotSee}"; exit 1; }; true`;
+  return `${L}; echo "$L" | grep -q 'systemctl restart' || { echo "sudo for ${u} is not what was asked"; exit 1; }; ` +
+    `echo "$L" | sed -n '/may run the following/,$p' | grep -E '^[[:space:]]+\\(' | grep -vq 'NOPASSWD: /usr/bin/systemctl' && { echo "sudo for ${u} still allows more than these services - ${cannotSee}"; exit 1; }; true`;
+}
+
+/**
+ * Set a user's sudo level. 'none' = revoke from every changeable source. Otherwise the user's other sources
+ * (groups, other sudoers.d files) are removed first so DockGate's file is the one rule, then that file is
+ * written, checked with visudo and with sudo -l (exactly that level). /etc/sudoers as a source is refused (400).
+ * units: for 'services', the service names (serviceUnits).
+ */
+function sudoLevelPlan(u, level, sources = [], { units } = {}) {
+  if (level === 'none') return { steps: [{ label: 'Revoke sudo', cmd: revokeSudoCmd(u, sources) }] };
+  const Lv = SUDO_LEVELS[level];
+  if (!Lv) throw P.httpError(400, 'Sudo level must be none, nopasswd, password or services');
+  const svc = level === 'services' ? serviceUnits(units) : null;
+  const steps = [];
+  if (svc) steps.push({ label: 'Check that this server runs systemd', cmd: 'command -v systemctl >/dev/null 2>&1 || { echo "this server has no systemd - the services level does not apply"; exit 1; }' });
+  if (sources.some(s => s.kind !== 'dockgate')) steps.push({ label: 'Remove the other sudo sources', cmd: revokeSudoCmd(u, sources, { keepDockgate: true, check: false }) });
+  const f = sudoersFile(u);
+  steps.push({
+    label: `Write the rule: ${Lv.label}`,
+    cmd: `${ENSURE_SUDO} && ${writeFile(f, `# Managed by DockGate\n${Lv.line(u, svc)}\n`, '0440')} && { {{S}}visudo -cf ${f} >/dev/null || { {{S}}rm -f ${f}; echo "sudoers validation failed - any other sudo sources were already removed"; exit 1; }; }` +
+      ` && { ${levelCheckCmd(u, level)}; }`,
+  });
+  return { steps };
+}
+
+/** Read logs without sudo: the adm (/var/log) and systemd-journal groups, each only where it exists; checked after. */
+function logsAccessPlan(u, on) {
+  const inGroups = `id -nG ${u} | grep -qwE 'adm|systemd-journal'`;
+  const cmd = on
+    ? `for g in adm systemd-journal; do if getent group "$g" >/dev/null 2>&1; then {{S}}usermod -aG "$g" ${u} 2>/dev/null || {{S}}addgroup ${u} "$g"; fi; done; ${inGroups} || { echo "${u} is not in adm or systemd-journal after the change (does the server have these groups?)"; exit 1; }`
+    : `for g in adm systemd-journal; do if id -nG ${u} | grep -qw "$g"; then {{S}}gpasswd -d ${u} "$g" >/dev/null 2>&1 || {{S}}delgroup ${u} "$g"; fi; done; ${inGroups} && { echo "${u} is still in adm or systemd-journal"; exit 1; }; true`;
+  return { steps: [{ label: on ? `Let ${u} read logs (adm, systemd-journal)` : `Stop ${u} reading logs`, cmd }] };
 }
 
 const dockerGroupCmd = (u) =>
@@ -539,7 +607,7 @@ const REBOOT = `{{S}}sh -c ${shq('nohup sh -c "sleep 2; systemctl reboot 2>/dev/
 module.exports = {
   readFilesScript, fail2banWritePlan,
   DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_DROPIN, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
-  accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan, accountPlan, shellPlan, renamePlan,
+  accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan, accountPlan, shellPlan, renamePlan, sudoLevelPlan, logsAccessPlan, serviceUnits, SUDO_LEVELS,
   isolationPlan, exposeCmd, deleteRulesCmd, addRuleCmd, REBOOT, b64, shq,
 };
 
