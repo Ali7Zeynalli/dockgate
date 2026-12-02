@@ -92,7 +92,9 @@ test('git window: Pull refused when the file changed here too; Force pull keeps 
   const uj = await waitJob(undo.body.jobId);
   assert.strictEqual(uj.status, 'done', uj.log);
   assert.strictEqual(p.read('app.txt'), 'edited here\n');
-  assert.strictEqual((await history('gw2'))[0].mode, 'undo');
+  const urow = (await history('gw2'))[0];
+  assert.strictEqual(urow.mode, 'undo');
+  assert.match(urow.backup_branch || '', /^dockgate-backup-/, 'the undo kept what the copy had - it can be undone too');
 });
 
 test('git window: a preview is refused when the checkout changed after it', async () => {

@@ -135,3 +135,25 @@ test('engine: works only at the checkout\'s top level - a folder inside another 
   const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-plain-'));
   await assert.rejects(E.assertRoot(gitIn(plain)), e => e.statusCode === 400);
 });
+
+// ---------------------------------------------------------------- final review fixes
+test('engine: Undo keeps what changed after the force in a new backup (nothing is lost), and that Undo can be undone', async () => {
+  const r = setup();
+  r.commit('app.txt', 'v2\n');
+  const f = await E.fetch(r.git, { src: 'origin', branch: '' });
+  const fp = await E.forcePull(r.git, { target: f.fetched, now: NOW });
+  fs.writeFileSync(path.join(r.co, 'b.txt'), 'edited after the force\n');
+  const u = await E.undo(r.git, { backup: fp.backup, now: new Date('2026-12-02T16:00:00Z') });
+  assert.ok(u.backup && u.backup.branch && u.backup.patch, 'the state before the undo is kept');
+  assert.notEqual(u.backup.branch, fp.backup.branch);
+  assert.equal(r.read('b.txt'), 'b1\n');
+  await E.undo(r.git, { backup: u.backup, now: new Date('2026-12-02T16:00:01Z') });
+  assert.equal(r.read('b.txt'), 'edited after the force\n', 'undoing the undo brings the edit back');
+});
+
+test('engine: two backups in the same second get two names - the first is not overwritten', async () => {
+  const r = setup();
+  const a = await E.forcePull(r.git, { target: r.head(), now: NOW });
+  const b = await E.forcePull(r.git, { target: r.head(), now: NOW });
+  assert.notEqual(a.backup.branch, b.backup.branch);
+});

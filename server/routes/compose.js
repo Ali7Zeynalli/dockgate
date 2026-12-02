@@ -2680,7 +2680,8 @@ router.post('/:project/git/undo', async (req, res) => {
         await logGitChanges(job, ctx.server, ctx.repoRoot, r.before, r.after, ctx.keyId);
         if (ctx.type === 'managed') writeManagedGitMeta(project, { checkoutCommit: r.after });
         setStep(job, 'update', 'done');
-        hid = gitHistoryAdd(ctx, project, { mode: 'undo', branch: row.branch, from: r.before, to: r.after, result: 'done', message: `undo of update #${row.id}`, deploy: redeploy ? 'running' : null, ip: req.ip });
+        if (r.backup) jobLog(job, `What the copy had before the undo: branch ${r.backup.branch}${r.backup.patch ? `, uncommitted changes in ${r.backup.patch}` : ''}\n`);
+        hid = gitHistoryAdd(ctx, project, { mode: 'undo', branch: row.branch, from: r.before, to: r.after, result: 'done', message: `undo of update #${row.id}`, backup: r.backup, deploy: redeploy ? 'running' : null, ip: req.ip });
         logAction({ req, resourceId: project, resourceType: 'compose', resourceName: project, action: 'git-undo', details: { of: row.id, to: r.after } });
         if (redeploy) {
           setStep(job, 'up', 'running'); job.phase = 'up';

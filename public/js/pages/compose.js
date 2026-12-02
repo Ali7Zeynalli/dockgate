@@ -313,7 +313,7 @@ Router.register('compose', async (content, params = {}) => {
       body.querySelectorAll('[data-gw-back]').forEach(b => b.onclick = () => window.GitWindow.open(name, { ...opts, target: b.dataset.gwBack }));
       body.querySelectorAll('[data-gw-undo]').forEach(b => b.onclick = () => {
         const r = hist.find(x => String(x.id) === b.dataset.gwUndo);
-        showConfirm('Undo this update', `The copy goes back to <b>${escapeHtml(r.backup_branch)}</b>${r.backup_patch ? ' with the changes it had then' : ''}, and the stack starts again. Files outside Git are not touched.`, async () => {
+        showConfirm('Undo this update', `The copy goes back to <b>${escapeHtml(r.backup_branch)}</b>${r.backup_patch ? ' with the changes it had then' : ''}, and the stack starts again. What the copy has now (also anything changed since) is kept in a new backup first, so this Undo can be undone too. Files outside Git are not touched.`, async () => {
           try { const j = await API.post(`/compose/${enc}/git/undo`, { historyId: r.id, redeploy: true }); openDeployLog(j.jobId, name); render(); }
           catch (e) { showToast(e.message, 'error', 9000); }
         });

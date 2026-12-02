@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.76] - 2026-12-02
+
+### Fixed
+- **Undo of a Force pull could lose changes made after it.** Undo went back to the backup without keeping what the copy had at that moment, so a file edited on the server after the Force pull was lost. Undo now keeps the current state in a new backup first (it shows in the history, so an Undo can be undone too). Two backups made in the same second also get two names instead of the second replacing the first.
+
+---
+
 ## [2.93.75] - 2026-12-02
 
 ### Added

@@ -125,8 +125,12 @@ const stamp = (now) => { const d = new Date(now || Date.now()); const p = (n) =>
  * files as a patch inside .git (git writes it itself: --output, at --git-path). Returns { branch, patch|null }.
  */
 async function backup(git, now) {
-  const name = `dockgate-backup-${stamp(now)}`;
-  await git(['branch', '-f', name, 'HEAD']);
+  // a new name every time: two backups in the same second must not overwrite each other
+  let name = `dockgate-backup-${stamp(now)}`;
+  for (let i = 2; ; i++) {
+    try { await git(['branch', name, 'HEAD']); break; }
+    catch (e) { if (i > 50) throw httpError(500, `Could not make a backup branch: ${gitText(e)}`); name = `dockgate-backup-${stamp(now)}-${i}`; }
+  }
   const dirty = lines(await git(['status', '--porcelain=v1', '--untracked-files=no']));
   let patch = null;
   if (dirty.length) {
@@ -148,14 +152,18 @@ async function forcePull(git, { target, now }) {
   return { before: p.head, after: (await git(['rev-parse', 'HEAD'])).trim(), backup: b };
 }
 
-/** Undo a force: back to the backup branch, then the saved uncommitted changes on top. */
-async function undo(git, { backup: b }) {
+/**
+ * Undo a force: back to the backup branch, then the saved uncommitted changes on top. What the copy has now (also
+ * changes made after the force) is kept in a new backup first, so an Undo loses nothing and can itself be undone.
+ */
+async function undo(git, { backup: b, now }) {
   if (!b || !b.branch) throw httpError(400, 'This update kept no backup');
   try { await git(['rev-parse', '--verify', `refs/heads/${b.branch}`]); } catch (e) { throw httpError(410, `The backup ${b.branch} is not in this checkout any more`); }
   const before = (await git(['rev-parse', 'HEAD'])).trim();
+  const kept = await backup(git, now);
   await git(['reset', '--hard', b.branch]);
-  if (b.patch) { try { await git(['apply', '--binary', b.patch]); } catch (e) { throw httpError(409, `Back at ${b.branch}, but the saved changes did not apply: ${gitText(e)}`); } }
-  return { before, after: (await git(['rev-parse', 'HEAD'])).trim() };
+  if (b.patch) { try { await git(['apply', '--binary', b.patch]); } catch (e) { throw httpError(409, `Back at ${b.branch}, but the saved changes did not apply: ${gitText(e)} (what the copy had before the undo is in ${kept.branch})`); } }
+  return { before, after: (await git(['rev-parse', 'HEAD'])).trim(), backup: kept };
 }
 
 /** Change the checkout to `branch` at `fetched`. Without force it refuses local changes (git's own check). */
