@@ -48,10 +48,11 @@ function inDockGate(name, { git = true } = {}) {
   return dir;
 }
 
-test('hostDataCopyArgs: the old folder read-only, the new one written, no overwrite, DockGate\'s records not copied', () => {
+test('hostDataCopyArgs: the old folder read-only, merged into the new one by tar - files already there are skipped (busybox cp -n skipped whole folders), records removed', () => {
   assert.deepStrictEqual(PM.hostDataCopyArgs('/app/data/compose/shop', '/opt/stacks/shop'), [
     'run', '--rm', '--mount', 'type=bind,source=/app/data/compose/shop,target=/from,readonly',
-    '--mount', 'type=bind,source=/opt/stacks/shop,target=/to', 'alpine', 'sh', '-c', 'cp -a -n /from/. /to/ && rm -rf /to/.dockgate-*']);
+    '--mount', 'type=bind,source=/opt/stacks/shop,target=/to', 'alpine', 'sh', '-c',
+    'cd /to && find . ! -type d > /tmp/skip && tar -C /from -X /tmp/skip -cf - . | tar -C /to -xpf - && rm -rf /to/.dockgate-*']);
 });
 
 test('movableEntries: everything but the top-level .dockgate-* records and moved-aside folders', () => {

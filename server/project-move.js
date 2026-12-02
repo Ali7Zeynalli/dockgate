@@ -10,10 +10,16 @@ const path = require('path');
 
 const RECORD = /^\.dockgate-/; // DockGate's own records and moved-aside folders stay where they are
 
-/** docker CLI arguments that copy the host's data of the old folder into the new one (never overwriting, records left out). */
+/**
+ * docker CLI arguments that merge the host's data of the old folder into the new one: files the new folder has already
+ * (DockGate's copy) are excluded from the tar, folders are merged with their owner and mode (a postgres data folder
+ * stays the postgres user's), DockGate's records are removed. Not `cp -a -n`: busybox skips a whole folder that exists
+ * in the target, so data/ with a .gitkeep from the repository would have been left behind.
+ */
 function hostDataCopyArgs(oldDir, newDir) {
   return ['run', '--rm', '--mount', `type=bind,source=${oldDir},target=/from,readonly`,
-    '--mount', `type=bind,source=${newDir},target=/to`, 'alpine', 'sh', '-c', 'cp -a -n /from/. /to/ && rm -rf /to/.dockgate-*'];
+    '--mount', `type=bind,source=${newDir},target=/to`, 'alpine', 'sh', '-c',
+    'cd /to && find . ! -type d > /tmp/skip && tar -C /from -X /tmp/skip -cf - . | tar -C /to -xpf - && rm -rf /to/.dockgate-*'];
 }
 
 /** The entries of a project folder that move: all but DockGate's top-level records and moved-aside folders. */

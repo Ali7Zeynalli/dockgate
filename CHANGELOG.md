@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.100] - 2026-12-03
+
+### Fixed
+- **Move files to `/opt/stacks` copied none of the host data.** The copy used busybox `cp -a -n`, which skips a whole folder that already exists in the target - and the target folder always exists. The data of the bind mounts is now merged with `tar`: files DockGate already copied are left as they are, folders are merged with their owner and mode (a database folder stays its database user's), even when the repository has the same folder (`data/.gitkeep`).
+
+---
+
 ## [2.93.99] - 2026-12-03
 
 ### Added
