@@ -2,6 +2,44 @@
 
 ---
 
+## [2.93.32] - 2026-12-02
+
+### Fixed
+- **A login attempt could forge a login in Activity**: a user name such as `Accepted password for bob from 6.6.6.6 port 1` made sshd log a line DockGate read as bob logging in. Only whole sshd messages from sshd itself are read now (root-run sshd in journald), and names with spaces are dropped.
+- **Activity did not reach 30 days back**: the line cap was spent on every user (and on DockGate's own logins and brute force) before keeping the chosen one, journald was used even where it only keeps the current boot, and only the current auth.log was read. Lines are now filtered to the user on the server first; rsyslog files are preferred, rotated and `.gz` ones included; events older than 30 days are dropped; syslog times use the server's time zone; the dialog shows how far back it really reaches.
+- **End all sessions killed every process of the user**, including containers and services running as that uid, then reported a failure and left no audit entry. It now ends login sessions only (logind and the SSH sessions), leaves services and containers alone, and is always audited.
+- Activity: a refused login is "Refused (not allowed or unknown user)" (blocked users look like unknown ones to sshd) and counted once; logins show the key used. Sessions: read with sudo, the terminal is re-checked before ending, multiplexed titles are read, and DockGate's possible own connection is labelled as such.
+
+---
+
+## [2.93.31] - 2026-12-02
+
+### Added
+- **Users & keys: open sessions and activity.** A new *Open SSH sessions* table shows who is logged in now (terminal, address, for how long) with **End** (never DockGate's own connection). Each user has **Activity...**: SSH logins (logged in with a key or password, wrong password, key refused, no such user) and sudo commands of the last 30 days, when each key was last used, and **End all sessions...**.
+
+---
+
+## [2.93.30] - 2026-12-02
+
+### Added
+- **API: end SSH sessions** - `POST /api/servers/:id/users/sessions/:pid/end` closes one session (checked on the server to still be that user's SSH session; DockGate's own connection is refused) and `POST .../users/:name/end-sessions` ends every session and process of a user (refused for root and the user DockGate connects as) - for example after narrowing its sudo, whose open sessions would otherwise keep group sudo.
+
+---
+
+## [2.93.29] - 2026-12-02
+
+### Added
+- **API: user activity** - `GET /api/servers/:id/users/:name/activity` gives the user's SSH logins (accepted, failed, invalid user; method, address, key) and sudo commands of the last 30 days, newest first, and when each key last logged in; read from journald, or from /var/log/auth.log / /var/log/secure. `GET .../users/sessions` lists open SSH sessions, DockGate's own marked. Nothing of it is logged or stored by DockGate.
+
+---
+
+## [2.93.28] - 2026-12-02
+
+### Added
+- Groundwork for user activity: DockGate reads SSH logins (accepted, failed, invalid user, with the key used), sudo commands and open SSH sessions from journald, rsyslog or classic syslog lines and `ps` / `who`.
+
+---
+
 ## [2.93.27] - 2026-12-02
 
 ### Fixed

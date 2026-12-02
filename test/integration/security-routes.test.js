@@ -675,3 +675,78 @@ test('review4: a services user is not an admin; narrowing group sudo warns about
   r = await status('put', 'bob/sudo', { level: 'services', units: ['nginx', 'redis'] });
   assert.ok(!r.body.unchanged, 'other units = a change');
 });
+
+// ---- phase 5a: activity
+test('activity: logins and sudo for bob only, newest first, capped; keys last used; source', async () => {
+  const fpB = P.parsePublicKey(KEY_A).fingerprint;
+  const auth = [
+    `${new Date(Date.now() - 2 * 864e5).toISOString().replace(/\.\d+Z$/, '+0000')} h sshd[1]: Accepted publickey for bob from 203.0.113.5 port 1 ssh2: ED25519 ${fpB}`,
+    `${new Date(Date.now() - 864e5).toISOString().replace(/\.\d+Z$/, '+0000')} h sshd[2]: Failed password for bob from 198.51.100.7 port 2 ssh2`,
+    `${new Date(Date.now() - 864e5).toISOString().replace(/\.\d+Z$/, '+0000')} h sshd[3]: Accepted password for bobby from 203.0.113.6 port 3 ssh2`,
+    ...Array.from({ length: 250 }, (_, i) => `${new Date(Date.now() - 5 * 864e5 - i * 1000).toISOString().replace(/\.\d+Z$/, '+0000')} h sshd[9]: Failed password for bob from 192.0.2.1 port 4 ssh2`),
+  ].join('\n');
+  const recentIso = new Date(Date.now() - 864e5).toISOString().replace(/\.\d+Z$/, '+0000');
+  const sudo = [`${recentIso} h sudo[5]:      bob : TTY=pts/0 ; PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/apt update`,
+    `${recentIso} h sudo[6]:      bobby : TTY=pts/1 ; PWD=/ ; USER=root ; COMMAND=/bin/ls`].join('\n');
+  fixture = { ...PW_FIXTURE(), src: 'journal', auth, sudo };
+  const r = await request(app).get('/api/servers/srv/users/bob/activity');
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body).slice(0, 300));
+  assert.strictEqual(r.body.source, 'journal');
+  assert.strictEqual(r.body.logins.length, 200, 'capped');
+  assert.ok(r.body.logins.every(e => e.user === 'bob'), 'bob only, not bobby');
+  assert.deepEqual([r.body.logins[0].kind, r.body.logins[1].kind], ['failed', 'accepted'], 'newest first');
+  assert.deepEqual(r.body.sudo.map(s => s.command), ['/usr/bin/apt update']);
+  assert.deepEqual(r.body.keys.map(k => k.fingerprint), [fpB]);
+  fixture = { ...PW_FIXTURE(), src: '', auth: '', sudo: '' };
+  const none = await request(app).get('/api/servers/srv/users/bob/activity');
+  assert.deepEqual([none.body.source, none.body.logins.length], ['none', 0]);
+});
+
+test('sessions: open SSH sessions, DockGate\'s own marked', async () => {
+  fixture = { ...PW_FIXTURE(), ps: '  1234 bob        345 sshd: bob@pts/0\n  1300 deploy      12 sshd: deploy@notty', who: 'bob      pts/0        2026-12-02 10:11 (203.0.113.5)' };
+  const r = await request(app).get('/api/servers/srv/users/sessions');
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(r.body.sessions, [
+    { pid: 1234, user: 'bob', tty: 'pts/0', seconds: 345, ip: '203.0.113.5', dockgate: false },
+    { pid: 1300, user: 'deploy', tty: 'notty', seconds: 12, ip: null, dockgate: true },
+  ]);
+});
+
+test('sessions: end one (not DockGate\'s), end all of a user (not root or DockGate\'s)', async () => {
+  const SES = { ...PW_FIXTURE(), ps: '  1234 bob        345 sshd: bob@pts/0\n  1300 deploy      12 sshd: deploy@notty', who: '' };
+  fixture = SES;
+  let r = await request(app).post('/api/servers/srv/users/sessions/1234/end').send({ confirm: true });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.match(cmds(ran.at(-1)), /kill -HUP 1234/);
+  const before = ran.length;
+  assert.strictEqual((await request(app).post('/api/servers/srv/users/sessions/1234/end').send({})).status, 409, 'needs confirmation');
+  r = await request(app).post('/api/servers/srv/users/sessions/1300/end').send({ confirm: true });
+  assert.strictEqual(r.status, 400); assert.match(r.body.error, /DockGate's own connection/);
+  assert.strictEqual((await request(app).post('/api/servers/srv/users/sessions/999/end').send({ confirm: true })).status, 404);
+  assert.strictEqual((await request(app).post('/api/servers/srv/users/sessions/abc/end').send({ confirm: true })).status, 400);
+  assert.strictEqual(ran.length, before);
+  r = await request(app).post('/api/servers/srv/users/bob/end-sessions').send({ confirm: true });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.match(cmds(ran.at(-1)), /loginctl terminate-user bob/);
+  for (const n of ['deploy', 'root']) {
+    r = await request(app).post(`/api/servers/srv/users/${n}/end-sessions`).send({ confirm: true });
+    assert.strictEqual(r.status, 400, n);
+  }
+});
+
+// ---- phase 5a final review fixes
+test('review5: activity drops events older than 30 days; end-all is audited even when it fails', async () => {
+  const iso = (msAgo) => new Date(Date.now() - msAgo).toISOString().replace(/\.\d+Z$/, '+0000');
+  fixture = { ...PW_FIXTURE(), src: 'file', tz: '+0000',
+    auth: [`${iso(40 * 864e5)} h sshd[1]: Accepted password for bob from 192.0.2.1 port 1 ssh2`, `${iso(864e5)} h sshd[2]: Accepted password for bob from 192.0.2.2 port 1 ssh2`].join('\n'), sudo: '' };
+  const r = await request(app).get('/api/servers/srv/users/bob/activity');
+  assert.deepEqual(r.body.logins.map(e => e.ip), ['192.0.2.2']);
+  fixture = PW_FIXTURE();
+  const orig = runner.runAndWait;
+  runner.runAndWait = async (cfg, plan) => { ran.push(plan); return { status: 'error', error: 'a session of bob is still open' }; };
+  try {
+    const e = await request(app).post('/api/servers/srv/users/bob/end-sessions').send({ confirm: true });
+    assert.strictEqual(e.status, 400);
+    assert.ok(stmts.getActivity.all(20).some(a => a.action === 'user-sessions-end-all' && /failed/.test(String(a.details))), 'audited although it failed');
+  } finally { runner.runAndWait = orig; }
+});

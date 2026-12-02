@@ -8,7 +8,7 @@ function load() {
   const ctx = { console, escapeHtml: (s) => String(s) };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../public/js/server-security.js'), 'utf8') +
-    '\n;this.sudoRoleText = sudoRoleText; this.sudoSourceText = sudoSourceText; this.sshLoginText = sshLoginText; this.accountNotes = accountNotes;', ctx);
+    '\n;this.sudoRoleText = sudoRoleText; this.sudoSourceText = sudoSourceText; this.sshLoginText = sshLoginText; this.accountNotes = accountNotes; this.sinceText = sinceText; this.loginResultText = loginResultText;', ctx);
   return ctx;
 }
 
@@ -55,4 +55,18 @@ test('users: role text for the services level and custom sudo', () => {
   assert.equal(sudoRoleText({ uid: 1000, sudo: true, sudoMode: 'limited', sudoLevel: 'services' }), 'Services only');
   assert.equal(sudoRoleText({ uid: 1000, sudo: true, sudoMode: 'limited', sudoLevel: 'other' }), 'Custom sudo');
   assert.equal(sudoRoleText({ uid: 1000, sudo: true, sudoMode: 'password', sudoLevel: 'password' }), 'Admin (sudo)');
+});
+
+test('users: how long a session is open, and what a login event means', () => {
+  const { sinceText, loginResultText } = load();
+  assert.equal(sinceText(45), '45 s');
+  assert.equal(sinceText(600), '10 min');
+  assert.equal(sinceText(3 * 3600 + 300), '3 h 5 min');
+  assert.equal(sinceText(2 * 86400 + 4 * 3600), '2 d 4 h');
+  assert.equal(loginResultText({ kind: 'accepted', method: 'publickey' }), 'Logged in with a key');
+  assert.equal(loginResultText({ kind: 'accepted', method: 'password' }), 'Logged in with a password');
+  assert.equal(loginResultText({ kind: 'accepted', method: 'keyboard-interactive' }), 'Logged in with a password');
+  assert.equal(loginResultText({ kind: 'failed', method: 'password' }), 'Wrong password');
+  assert.equal(loginResultText({ kind: 'failed', method: 'publickey' }), 'Key refused');
+  assert.equal(loginResultText({ kind: 'invalid', method: null }), 'Refused (not allowed or unknown user)', 'sshd says "invalid user" for blocked users too');
 });

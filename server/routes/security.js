@@ -319,6 +319,73 @@ router.delete('/:id/users/:name', send(async (req) => {
   return { success: true };
 }));
 
+// ---------------------------------------------------------------- activity (read only)
+const ACT = require('../security/activity');
+const ACTIVITY_MAX = 200;
+const ACTIVITY_DAYS = 30;
+
+// Open SSH sessions; dockgate = DockGate's own connection (its user, no terminal).
+router.get('/:id/users/sessions', send(async (req) => {
+  const row = loadServer(req);
+  const sec = await readState(row, plans.READ_SESSIONS);
+  return { sessions: ACT.parseSessions(sec.ps, sec.who).map(s => ({ ...s, dockgate: s.user === row.username && s.tty === 'notty' })) };
+}));
+
+// End one SSH session (never DockGate's own connection). The pid is looked up again now and re-checked on
+// the server in the same command.
+router.post('/:id/users/sessions/:pid/end', send(async (req) => {
+  const row = loadServer(req);
+  const pid = /^\d+$/.test(req.params.pid) ? Number(req.params.pid) : NaN;
+  if (!Number.isInteger(pid) || pid <= 1) throw P.httpError(400, 'Invalid session');
+  requireConfirm(req.body);
+  const sec = await readState(row, plans.READ_SESSIONS);
+  const s = ACT.parseSessions(sec.ps, sec.who).find(x => x.pid === pid);
+  if (!s) throw P.httpError(404, 'That session is not open any more');
+  if (s.user === row.username && s.tty === 'notty') throw P.httpError(400, 'This is DockGate\'s own connection - it cannot be ended here.');
+  await runOrThrow(row, plans.endSessionPlan(pid, s.user, s.tty), `End a session of ${s.user}`);
+  audit(req, row, 'user-session-end', { user: s.user, tty: s.tty, pid });
+  return { success: true };
+}));
+
+// End every login session of a user (not its services / containers) - refused for root and the user DockGate
+// connects as. Audited whether or not it succeeds: sessions may already be gone when a later check fails.
+router.post('/:id/users/:name/end-sessions', send(async (req) => {
+  const row = loadServer(req);
+  const name = req.params.name;
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
+  requireConfirm(req.body);
+  const u = findUser(await usersOf(row), name);
+  if (u.uid === 0) throw P.httpError(400, 'root\'s sessions cannot all be ended');
+  if (u.isConnection) throw P.httpError(400, 'DockGate connects as this user - its sessions cannot all be ended.');
+  let result = 'failed';
+  try {
+    await runOrThrow(row, plans.endAllSessionsPlan(name), `End every session of ${name}`);
+    result = 'done';
+  } finally { audit(req, row, 'user-sessions-end-all', { name, result }); }
+  return { success: true };
+}));
+
+// One user's SSH logins and sudo commands of the last 30 days (newest first, capped) and when each key
+// fingerprint last logged in. Shown to the admin only - nothing of it is logged or stored.
+router.get('/:id/users/:name/activity', send(async (req) => {
+  const row = loadServer(req);
+  const name = req.params.name;
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
+  const sec = await readState(row, plans.readActivityScript(name));
+  const now = new Date(), from = now.getTime() - ACTIVITY_DAYS * 86400000, tz = String(sec.tz || '').trim();
+  const newest = (a, b) => (b.time || 0) - (a.time || 0);
+  const recent = (e) => e.user === name && e.time && e.time >= from; // files hold older lines too
+  const logins = ACT.parseAuthEvents(sec.auth, now, tz).filter(recent).sort(newest);
+  const lastUsed = new Map();
+  for (const e of logins) if (e.kind === 'accepted' && e.fingerprint && !lastUsed.has(e.fingerprint)) lastUsed.set(e.fingerprint, e.time);
+  return {
+    source: String(sec.src || '').trim() || 'none',
+    logins: logins.slice(0, ACTIVITY_MAX),
+    sudo: ACT.parseSudoEvents(sec.sudo, now, tz).filter(recent).sort(newest).slice(0, ACTIVITY_MAX),
+    keys: [...lastUsed].map(([fingerprint, t]) => ({ fingerprint, lastUsed: t })),
+  };
+}));
+
 // Password: set or reset. The password travels only in the plan step's stdin (chpasswd) - it is in no
 // command, label, audit detail, response or error.
 router.put('/:id/users/:name/password', send(async (req) => {

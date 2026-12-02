@@ -338,6 +338,72 @@ const sshLoginCell = (u) => {
 };
 const DAY_MS = 86400000;
 const dayToIso = (day) => new Date(day * DAY_MS).toISOString().slice(0, 10);
+/** "45 s", "10 min", "3 h 5 min", "2 d 4 h" - how long a session has been open. */
+function sinceText(seconds) {
+  const s = Math.max(0, Math.floor(seconds || 0));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+  return `${Math.floor(s / 86400)} d ${Math.floor((s % 86400) / 3600)} h`;
+}
+/** What one SSH login event means (server: security/activity parseAuthEvents). */
+function loginResultText(e) {
+  if (e.kind === 'invalid') return 'Refused (not allowed or unknown user)'; // sshd says "invalid user" for blocked ones too
+  if (e.kind === 'accepted') return e.method === 'publickey' ? 'Logged in with a key' : 'Logged in with a password';
+  return e.method === 'publickey' ? 'Key refused' : 'Wrong password';
+}
+const timeText = (ms) => (ms ? new Date(ms).toLocaleString() : '-');
+
+/** Open SSH sessions, each with End (not DockGate's own connection). */
+async function renderSessions(serverId, el) {
+  if (!el) return;
+  let r;
+  try { r = await API.get(`/servers/${serverId}/users/sessions`); } catch (e) { el.innerHTML = `<div class="ui-sub">Could not read the open sessions: ${escapeHtml(e.message)}</div>`; return; }
+  el.innerHTML = `${UI.header('Open SSH sessions', 'Logged in now. End closes that connection at once.')}
+    ${UI.table([{ label: 'User' }, { label: 'Terminal' }, { label: 'From' }, { label: 'Open for' }, { label: '', align: 'right' }], r.sessions.map(s => ({ cells: [
+      `<b>${escapeHtml(s.user)}</b>${s.dockgate ? ' ' + UI.pill('info', 'DockGate\'s user, no terminal') : ''}`, `<span class="td-mono">${escapeHtml(s.tty)}</span>`,
+      `<span class="td-mono">${escapeHtml(s.ip || '-')}</span>`, escapeHtml(sinceText(s.seconds)),
+      UI.btn('End', `data-endses="${s.pid}" ${s.dockgate ? 'disabled title="May be DockGate\'s own connection"' : ''}`, 'btn-danger'),
+    ] })), { minWidth: 560, empty: 'Nobody is logged in over SSH.' })}`;
+  el.querySelectorAll('[data-endses]').forEach(b => b.addEventListener('click', () => {
+    const s = r.sessions.find(x => String(x.pid) === b.dataset.endses);
+    secConfirm({
+      title: `End ${s.user}'s session`, danger: true, confirmLabel: 'End session',
+      change: `The SSH session on <span class="td-mono">${escapeHtml(s.tty)}</span>${s.ip ? ` from ${escapeHtml(s.ip)}` : ''} is closed now. Background jobs started with tmux or nohup keep running - use End all sessions in Activity for those.`,
+      protects: 'DockGate checks on the server that it is still that session first, and never ends its own connection.',
+      undo: 'The user can log in again (Lock the account to stop that).',
+      onConfirm: async () => { try { await API.post(`/servers/${serverId}/users/sessions/${s.pid}/end`, { confirm: true }); showToast('Session ended'); } catch (e) { showToast(e.message, 'error', 8000); } renderSessions(serverId, el); },
+    });
+  }));
+}
+
+/** Activity... dialog: the user's SSH logins and sudo commands of the last 30 days, keys' last use, End all sessions. */
+async function openUserActivity(serverId, u, reload) {
+  const m = showModal(`Activity, ${escapeHtml(u.name)}`, '<div data-body><div class="skeleton" style="width:100%;height:120px"></div></div>', []);
+  const body = m.overlay.querySelector('[data-body]');
+  let a;
+  try { a = await API.get(`/servers/${serverId}/users/${encodeURIComponent(u.name)}/activity`); }
+  catch (e) { body.innerHTML = `<div class="insight-card danger">${escapeHtml(e.message)}</div>`; return; }
+  const src = { journal: 'the system journal', file: '/var/log/auth.log or /var/log/secure', none: 'nothing - this server keeps no SSH or sudo log DockGate can read' }[a.source] || a.source;
+  const keyName = (fp) => { const k = u.keys.find(x => x.fingerprint === fp); return k ? (k.comment || k.type) : fp; };
+  body.innerHTML = `<div class="ui-sub" style="margin-bottom:8px">Newest first, up to 30 days back${a.logins.length || a.sudo.length ? ` (oldest shown: ${escapeHtml(timeText(Math.min(...[...a.logins, ...a.sudo].map(e => e.time).filter(Boolean))))})` : ''}, from ${escapeHtml(src)}. A busy log may reach less far back. Shown here only - DockGate does not store it.</div>
+    ${a.keys.length ? `<div class="ui-sub" style="margin-bottom:8px">Keys last used: ${a.keys.map(k => `${escapeHtml(keyName(k.fingerprint))} ${escapeHtml(timeText(k.lastUsed))}`).join('; ')}</div>` : ''}
+    ${UI.header('SSH logins', '')}
+    ${UI.table([{ label: 'When' }, { label: 'Result' }, { label: 'From' }, { label: 'Key' }], a.logins.map(e => ({ cells: [escapeHtml(timeText(e.time)), e.kind === 'accepted' ? UI.pill('ok', loginResultText(e)) : UI.pill('warn', loginResultText(e)), `<span class="td-mono">${escapeHtml(e.ip || '-')}</span>`, e.fingerprint ? escapeHtml(keyName(e.fingerprint)) : '<span class="ui-sub">-</span>'] })), { minWidth: 480, empty: 'No SSH logins found.' })}
+    ${UI.header('sudo commands', '')}
+    ${UI.table([{ label: 'When' }, { label: 'As' }, { label: 'Command' }], a.sudo.map(e => ({ cells: [escapeHtml(timeText(e.time)), escapeHtml(e.runAs), `<span class="td-mono" style="overflow-wrap:anywhere">${escapeHtml(e.command)}</span>${e.failed ? ' ' + UI.pill('bad', 'refused') : ''}`] })), { minWidth: 420, empty: 'No sudo commands found.' })}
+    ${u.uid !== 0 && !u.isConnection ? `<div style="margin-top:12px">${UI.btn('End all sessions...', 'data-endall', 'btn-danger')}</div>` : ''}`;
+  body.querySelector('[data-endall]')?.addEventListener('click', () => {
+    m.close();
+    secConfirm({
+      title: `End every session of ${u.name}`, danger: true, confirmLabel: 'End all',
+      change: `Every login session of <b>${escapeHtml(u.name)}</b> ends now: its SSH connections and what runs in them (shells, tmux started there). Services and containers that run as the same user are left alone. Use it after narrowing sudo: open sessions keep group sudo until they end.`,
+      protects: 'Refused for root and for the user DockGate connects as.',
+      undo: 'The user can log in again (Lock the account to stop that).',
+      onConfirm: async () => { try { await API.post(`/servers/${serverId}/users/${encodeURIComponent(u.name)}/end-sessions`, { confirm: true }); showToast(`Every session of ${u.name} ended`); } catch (e) { showToast(e.message, 'error', 8000); } reload(); },
+    });
+  });
+}
 /**
  * Short notes for the User cell (server: parse.usersState expiresDay / passwordMaxDays / passwordChangedDay,
  * days since epoch). today: days since epoch.
@@ -373,8 +439,9 @@ async function renderUsersPanel(serverId, container) {
       u.keys.length ? `${u.keys.length}` : UI.pill('warn', 'none'),
       sshLoginCell(u),
       `<span class="ui-sub">${escapeHtml(u.lastLogin || '-')}</span>`,
-      `${UI.btn('Keys', `data-keys="${escapeHtml(u.name)}"`)}${UI.btn('Account...', `data-account="${escapeHtml(u.name)}"`)}${u.uid === 0 ? UI.btn('Edit', 'data-rootssh') : `${UI.btn('Edit', `data-edit="${escapeHtml(u.name)}"`)}${UI.btn(u.locked ? 'Unlock' : 'Lock', `data-lock="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`)}${UI.btn('Delete', `data-del="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`, 'btn-danger')}`}`,
+      `${UI.btn('Keys', `data-keys="${escapeHtml(u.name)}"`)}${UI.btn('Account...', `data-account="${escapeHtml(u.name)}"`)}${UI.btn('Activity...', `data-activity="${escapeHtml(u.name)}"`)}${u.uid === 0 ? UI.btn('Edit', 'data-rootssh') : `${UI.btn('Edit', `data-edit="${escapeHtml(u.name)}"`)}${UI.btn(u.locked ? 'Unlock' : 'Lock', `data-lock="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`)}${UI.btn('Delete', `data-del="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`, 'btn-danger')}`}`,
     ] })), { minWidth: 820 })}
+    <div data-sessions style="margin-top:16px"></div>
     ${(d.orphanSshRules || []).length ? `<div class="insight-card warning" style="margin-top:8px"><div>SSH rules left from deleted accounts - a new account with the same name would get them: ${d.orphanSshRules.map(n => `<span class="td-mono">${escapeHtml(n)}</span> ${UI.btn('Clear', `data-clearssh="${escapeHtml(n)}"`)}`).join(' ')}</div></div>` : ''}
     ${UI.header('SSH keys', 'Public keys in each user\'s authorized_keys. Keys DockGate generated can be downloaded.', UI.primary('Add SSH key', 'data-addkey'))}
     ${UI.table([{ label: 'Name' }, { label: 'User' }, { label: 'Type' }, { label: 'Fingerprint' }, { label: '', align: 'right' }], keyRows.map(({ u, k, i }) => ({ cells: [
@@ -413,6 +480,8 @@ async function renderUsersPanel(serverId, container) {
   container.querySelectorAll('[data-keys]').forEach(b => b.addEventListener('click', () => openUserKeys(serverId, byName(b.dataset.keys), d, reload)));
   container.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => openUserPerms(serverId, byName(b.dataset.edit), reload, d.perUserSsh)));
   container.querySelectorAll('[data-account]').forEach(b => b.addEventListener('click', () => openUserAccount(serverId, byName(b.dataset.account), d, reload)));
+  container.querySelectorAll('[data-activity]').forEach(b => b.addEventListener('click', () => openUserActivity(serverId, byName(b.dataset.activity), reload)));
+  renderSessions(serverId, container.querySelector('[data-sessions]')); // its own request - the table does not wait for it
   container.querySelectorAll('[data-clearssh]').forEach(b => b.addEventListener('click', async () => {
     const n = b.dataset.clearssh;
     try {
