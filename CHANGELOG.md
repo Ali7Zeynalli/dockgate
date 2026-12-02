@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.62] - 2026-12-02
+
+### Fixed
+- **Sync and Sync all reset a server's checkout without asking.** For a project connected to Git (adopted, or connected from a folder), Sync fell back to `git reset --hard` when the server's copy had its own commits or changes, and Sync all did that for every project - the work on the server was lost. Now both stop for such a project and say why; Sync all goes on with the others and lists the skipped ones. **Force sync** on the project itself still resets when that is what you want.
+
+---
+
 ## [2.93.61] - 2026-12-02
 
 ### Fixed

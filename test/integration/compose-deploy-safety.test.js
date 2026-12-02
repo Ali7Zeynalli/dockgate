@@ -182,3 +182,50 @@ test('sync, local managed: with a remote server in the header, Compose still run
     assert.doesNotMatch(String(job.error || ''), /key-based SSH server/, 'not sent to the remote server in the header');
   } finally { dockerService.setActiveServer('local'); }
 });
+
+// ---------------------------------------------------------------- task 3: no automatic reset on divergence
+/** A local folder project connected to Git (deploy meta source 'folder' + a checkout), not DockGate-managed. */
+function connectedGitProject(name) {
+  const p = managedGitProject(name);
+  fs.unlinkSync(path.join(p.dir, '.dockgate-git.json'));
+  fs.writeFileSync(path.join(p.dir, '.dockgate-deploy.json'), JSON.stringify({ mode: 'local', serverId: 'local', workingDir: p.dir, composeFile: 'docker-compose.yml', source: 'folder' }));
+  return p;
+}
+async function waitJob(id) {
+  let job;
+  for (let i = 0; i < 300; i++) { job = (await request(app).get(`/api/compose/deploy-job/${id}`)).body; if (job.status !== 'running') break; await new Promise(x => setTimeout(x, 50)); }
+  return job;
+}
+
+test('sync, connected project: a diverged checkout stops Sync - no automatic reset; force resets', async () => {
+  const p = connectedGitProject('conn1');
+  p.push('v2\n');
+  fs.writeFileSync(path.join(p.dir, 'local.txt'), 'x'); sh(p.dir, `${G} add local.txt && ${G} commit -qm 'made on the server'`);
+  const mine = p.head();
+  const job = await syncJob('conn1');
+  assert.strictEqual(job.status, 'error', job.log);
+  assert.match(job.error, /own changes or commits/);
+  assert.strictEqual(p.head(), mine, 'the server commit is not thrown away');
+  assert.doesNotMatch(job.log, /reset --hard/);
+  await syncJob('conn1', { force: true });
+  assert.notStrictEqual(p.head(), mine, 'force resets to the repository');
+  assert.strictEqual(fs.readFileSync(path.join(p.dir, '.env'), 'utf8'), 'SECRET=keep-me\n', '.env kept');
+});
+
+test('sync all: a clean project is updated, a diverged one is skipped with the reason and left as it is', async () => {
+  const clean = managedGitProject('all1');
+  const c2 = clean.push('v2\n');
+  const div = connectedGitProject('all2');
+  div.push('v2\n');
+  fs.writeFileSync(path.join(div.dir, 'local.txt'), 'x'); sh(div.dir, `${G} add local.txt && ${G} commit -qm 'made on the server'`);
+  const mine = div.head();
+  const r = await request(app).post('/api/compose/git-sync-all').send({});
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  const job = await waitJob(r.body.jobId);
+  assert.strictEqual(clean.head(), c2, 'the clean one moved');
+  assert.strictEqual(div.head(), mine, 'the diverged one did not');
+  assert.doesNotMatch(job.log, /reset --hard/);
+  const step = job.steps.find(s => s.id === 'proj:all2');
+  assert.strictEqual(step.status, 'skipped', JSON.stringify(job.steps));
+  assert.match(job.log, /\[all2\] skipped: .*own changes or commits/);
+});

@@ -2506,12 +2506,8 @@ router.post('/:project/git-sync', async (req, res) => {
       try {
         setStep(job, 'pull', 'running');
         job.phase = 'pull';
-        try { await gitUpdate(ctx, { force, onData: stream, log: (m) => jobLog(job, m) }); }
-        catch (e) {
-          if (!e.diverged) throw e;
-          jobLog(job, 'Fast-forward is not possible: resetting to the fetched commit...\n');
-          await gitUpdate(ctx, { force: true, onData: stream, log: (m) => jobLog(job, m) });
-        }
+        // force only when the user asked for it - a checkout with its own changes stops here (Deploy Phase 0)
+        await gitUpdate(ctx, { force, onData: stream, log: (m) => jobLog(job, m) });
         setStep(job, 'pull', 'done');
 
         setStep(job, 'up', 'running');
@@ -2661,50 +2657,24 @@ router.post('/git-sync-all', async (req, res) => {
         setStep(job, 'proj:' + gp.name, 'running');
         jobLog(job, `\n========================================\n[${gp.name}] Starting Git Sync...\n========================================\n`);
         try {
-          const root = ctx.repoRoot;
-          const keyId = ctx.keyId || null;
-          const branch = ctx.branch || 'main';
-          const targetRef = branch && branch !== 'HEAD' ? `origin/${branch}` : '@{u}';
-
-          jobLog(job, `Fetching latest code in ${root}...\n`);
-          if (ctx.type === 'managed') {
-            if (ctx.isRemote && ctx.server) {
-              await remoteCompose.runGitOnRemote(ctx.server, keyId, root, ['fetch', '--depth', '1', 'origin', branch], (c) => jobStream(job, c));
-              await remoteCompose.runGitOnRemote(ctx.server, keyId, root, ['reset', '--hard', 'FETCH_HEAD'], (c) => jobStream(job, c));
-              let toSHA = '';
-              try { toSHA = (await remoteCompose.runGitOnRemote(ctx.server, null, root, ['rev-parse', 'FETCH_HEAD'])).trim(); } catch (e) { }
-              const meta = readGitMeta(gp.name);
-              if (meta) fs.writeFileSync(gitMetaPath(gp.name), JSON.stringify({ ...meta, deployedCommit: toSHA || meta.deployedCommit }, null, 2), { mode: 0o600 });
-              jobLog(job, `Running docker compose up -d --build...\n`);
-              await remoteCompose.runComposeInRemoteDir(ctx.server, ctx.workingDir, gp.name, ['-f', path.posix.basename(ctx.composeFile), 'up', '-d', '--build', '--force-recreate'], (c) => jobStream(job, c));
-            } else {
-              await gitWithKey(keyId, ['-C', root, 'fetch', '--depth', '1', 'origin', branch], { onData: (c) => jobStream(job, c) });
-              await gitWithKey(keyId, ['-C', root, 'reset', '--hard', 'FETCH_HEAD'], { onData: (c) => jobStream(job, c) });
-              let toSHA = '';
-              try { toSHA = (await gitRun(['-C', root, 'rev-parse', 'FETCH_HEAD'])).stdout.trim(); } catch (e) { }
-              const meta = readGitMeta(gp.name);
-              if (meta) fs.writeFileSync(gitMetaPath(gp.name), JSON.stringify({ ...meta, deployedCommit: toSHA || meta.deployedCommit }, null, 2), { mode: 0o600 });
-              jobLog(job, `Running docker compose up -d --build in ${ctx.workingDir}...\n`);
-              await runCompose(gp.name, ['-f', ctx.composeFile || 'docker-compose.yml', 'up', '-d', '--build', '--force-recreate'], ctx.workingDir, (c) => jobStream(job, c));
-            }
-          } else {
-            // Adopted / external git
-            await gitInDir(ctx.server, root, ['fetch', '--all', '--quiet'], (c) => jobStream(job, c), keyId);
-            try {
-              await gitInDir(ctx.server, root, ['merge', '--ff-only', targetRef], (c) => jobStream(job, c), keyId);
-            } catch (e) {
-              await gitInDir(ctx.server, root, ['reset', '--hard', targetRef], (c) => jobStream(job, c), keyId);
-            }
-            const r = await resolveComposeFiles(gp.name);
-            const fileArgs = (r.files && r.files.length) ? r.files.flatMap(f => ['-f', f]) : ['-f', ctx.composeFile || 'docker-compose.yml'];
-            const workingDir = r.cwd || ctx.workingDir;
-            jobLog(job, `Running docker compose up -d --build in ${workingDir}...\n`);
-            if (ctx.server) {
-              await remoteCompose.runComposeInRemoteDir(ctx.server, workingDir, gp.name, [...fileArgs, 'up', '-d', '--build', '--force-recreate'], (c) => jobStream(job, c));
-            } else {
-              await runCompose(gp.name, [...fileArgs, 'up', '-d', '--build', '--force-recreate'], workingDir, (c) => jobStream(job, c));
-            }
+          // The same update every Sync uses: fast-forward only - Sync all never resets a checkout (Deploy Phase 0).
+          let upd;
+          try { upd = await gitUpdate(ctx, { force: false, onData: (c) => jobStream(job, c), log: (m) => jobLog(job, m) }); }
+          catch (e) {
+            if (!e.diverged) throw e;
+            setStep(job, 'proj:' + gp.name, 'skipped');
+            jobLog(job, `∅ [${gp.name}] skipped: ${e.message}\n`);
+            continue;
           }
+          const meta = readGitMeta(gp.name);
+          if (meta && upd.after) fs.writeFileSync(gitMetaPath(gp.name), JSON.stringify({ ...meta, deployedCommit: upd.after }, null, 2), { mode: 0o600 });
+          await logGitChanges(job, ctx.server, ctx.repoRoot, upd.before, upd.after, ctx.keyId);
+          const r = ctx.type === 'managed' ? null : await resolveComposeFiles(gp.name);
+          const fileArgs = r && r.files && r.files.length ? r.files.flatMap(f => ['-f', f]) : ['-f', ctx.server ? path.posix.basename(ctx.composeFile || 'docker-compose.yml') : (ctx.composeFile || 'docker-compose.yml')];
+          const workingDir = (r && r.cwd) || ctx.workingDir;
+          jobLog(job, `Running docker compose up -d --build in ${workingDir}...\n`);
+          if (ctx.server) await remoteCompose.runComposeInRemoteDir(ctx.server, workingDir, gp.name, [...fileArgs, 'up', '-d', '--build', '--force-recreate'], (c) => jobStream(job, c));
+          else await dockerService.withServer('local', () => runCompose(gp.name, [...fileArgs, 'up', '-d', '--build', '--force-recreate'], workingDir, (c) => jobStream(job, c)));
           setStep(job, 'proj:' + gp.name, 'done');
           jobLog(job, `✓ [${gp.name}] Sync succeeded\n`);
         } catch (err) {
@@ -2714,7 +2684,8 @@ router.post('/git-sync-all', async (req, res) => {
       }
       job.phase = 'done';
       job.status = 'done';
-      jobLog(job, '\n✓ Global Git Sync finished for all projects.\n');
+      const skipped = job.steps.filter(st => st.status === 'skipped').map(st => st.id.slice(5));
+      jobLog(job, `\n✓ Global Git Sync finished.${skipped.length ? ` Skipped (the server copy has its own changes - open each and Sync / Force sync): ${skipped.join(', ')}` : ''}\n`);
       job.finishedAt = Date.now();
     })();
 
