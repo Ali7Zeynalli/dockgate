@@ -24,6 +24,13 @@ test('Servers > Users is in the guide: search finds its section, the page title 
   assert.match(H.doc('servers').title, /Users/);
 });
 
+test('Update from Git is in the guide: search finds its section on the Projects page', () => {
+  const r = H.search('update from git force pull backup undo');
+  assert.ok(r.length);
+  assert.equal(r[0].doc, 'compose');
+  assert.equal(r[0].anchor, 'update-from-git');
+});
+
 test('a page by name only; no way out of the guide folder', () => {
   assert.match(H.doc('proxies').title, /Proxies/);
   for (const bad of ['../package', '..%2fserver', 'proxies.md', '', 'a/b']) assert.throws(() => H.doc(bad), /Not a guide page|not found/);

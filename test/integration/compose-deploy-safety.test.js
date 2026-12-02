@@ -167,7 +167,7 @@ test('sync, local managed: a tracked file changed on the server stops Sync; forc
   fs.writeFileSync(path.join(p.dir, 'app.txt'), 'edited here\n');
   const job = await syncJob('lsync2');
   assert.strictEqual(job.status, 'error');
-  assert.match(job.error, /own changes or commits/);
+  assert.match(job.error, /Changed here and in the update: app\.txt.*Force pull/);
   assert.strictEqual(p.head(), p.c1, 'not moved');
   assert.strictEqual(fs.readFileSync(path.join(p.dir, 'app.txt'), 'utf8'), 'edited here\n', 'the edit is not lost');
   const forced = await syncJob('lsync2', { force: true });
@@ -208,7 +208,7 @@ test('sync, connected project: a diverged checkout stops Sync - no automatic res
   const mine = p.head();
   const job = await syncJob('conn1');
   assert.strictEqual(job.status, 'error', job.log);
-  assert.match(job.error, /own changes or commits/);
+  assert.match(job.error, /1 commit the repository does not have.*Force pull/);
   assert.strictEqual(p.head(), mine, 'the server commit is not thrown away');
   assert.doesNotMatch(job.log, /reset --hard/);
   await syncJob('conn1', { force: true });
@@ -232,7 +232,7 @@ test('sync all: a clean project is updated, a diverged one is skipped with the r
   assert.doesNotMatch(job.log, /reset --hard/);
   const step = job.steps.find(s => s.id === 'proj:all2');
   assert.strictEqual(step.status, 'skipped', JSON.stringify(job.steps));
-  assert.match(job.log, /\[all2\] skipped: .*own changes or commits/);
+  assert.match(job.log, /\[all2\] skipped: .*commit the repository does not have/);
 });
 
 // ---------------------------------------------------------------- task 4: Sync all / Pull all only on their server

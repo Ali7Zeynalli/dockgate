@@ -87,95 +87,12 @@ Router.register('compose', async (content, params = {}) => {
 
   // The handlers of the stack buttons (data-* attributes) - used by the list and by a project's page.
   function wireActions(projects, root = content) {
-      // Global Git header action handlers
-      document.getElementById('global-git-sync-all')?.addEventListener('click', async () => {
-        try {
-          const r = await API.post('/compose/git-sync-all', {});
-          if (r && r.jobId) openDeployLog(r.jobId, 'all-git-projects');
-          showToast(`⚡ Syncing & deploying ${r.totalProjects || 'all'} Git project(s)...`, 'info', 5000);
-          render();
-        } catch (err) { showToast(err.message, 'error', 9000); }
+      // Git ▾ > Update all from Git: every Git stack of this server previewed, the ones that can move forward pulled
+      document.getElementById('global-git-update-all')?.addEventListener('click', () => {
+        const git = (projects || []).filter(p => p.isGit || p.deploySource === 'git');
+        if (!git.length) { showToast('No Git stacks on this server', 'info'); return; }
+        window.GitWindow.openAll(git, { openLog: openDeployLog, onDone: render });
       });
-      document.getElementById('global-git-pull-all')?.addEventListener('click', async (e) => {
-        const btn = e.currentTarget;
-        btn.disabled = true;
-        try {
-          const r = await API.post('/compose/git-pull-all', {});
-          const results = r.results || [];
-          const successCount = results.filter(x => x.success).length;
-          const updatedCount = results.filter(x => x.success && !x.upToDate).length;
-          const sh = s => (s || '').slice(0, 7);
-
-          // Build per-project detail cards
-          const cards = results.map(x => {
-            if (!x.success) {
-              return `<div class="card" style="padding:10px 12px;margin-bottom:8px;border-left:3px solid var(--danger)">
-                <div style="display:flex;justify-content:space-between;align-items:center">
-                  <strong>${escapeHtml(x.project)}</strong>
-                  <span class="badge badge-stopped">Failed</span>
-                </div>
-                <div class="text-xs text-muted" style="margin-top:4px;word-break:break-word;white-space:pre-wrap">${escapeHtml(x.error || 'Unknown error')}</div>
-                <div style="margin-top:6px">${UI.btn('Access...', `data-pa-access="${escapeHtml(x.project)}"`)}</div>
-              </div>`;
-            }
-            if (x.upToDate) {
-              return `<div class="card" style="padding:10px 12px;margin-bottom:8px;border-left:3px solid var(--success)">
-                <div style="display:flex;justify-content:space-between;align-items:center">
-                  <strong>${escapeHtml(x.project)}</strong>
-                  <span class="badge badge-running">Up to date</span>
-                </div>
-                <div class="text-xs text-muted" style="margin-top:2px">${escapeHtml(x.path)}</div>
-              </div>`;
-            }
-            // Has changes - show commits and file list
-            const commits = (x.commits || []);
-            const files = (x.changedFiles || []);
-            const commitHtml = commits.length ? `
-              <div class="text-xs" style="margin-top:6px"><strong>${commits.length}</strong> commit(s):</div>
-              <pre class="logs-viewer" style="max-height:120px;overflow:auto;font-size:11px;white-space:pre-wrap;margin:4px 0 0">${commits.map(c => `${escapeHtml(c.hash)}  ${escapeHtml(c.date)}  ${escapeHtml(c.subject)}`).join('\n')}</pre>
-            ` : '';
-            const fileHtml = files.length ? `
-              <div class="text-xs" style="margin-top:6px"><strong>${files.length}</strong> file(s) changed:</div>
-              <pre class="logs-viewer" style="max-height:100px;overflow:auto;font-size:11px;white-space:pre-wrap;margin:4px 0 0">${files.map(f => escapeHtml(f)).join('\n')}</pre>
-            ` : '';
-            return `<div class="card" style="padding:10px 12px;margin-bottom:8px;border-left:3px solid var(--accent)">
-              <div style="display:flex;justify-content:space-between;align-items:center">
-                <strong>${escapeHtml(x.project)}</strong>
-                <span class="badge" style="background:var(--accent-dim);color:var(--accent)">${sh(x.fromSHA)} -> ${sh(x.toSHA)}</span>
-              </div>
-              <div class="text-xs text-muted" style="margin-top:2px">${escapeHtml(x.path)}</div>
-              ${commitHtml}${fileHtml}
-            </div>`;
-          }).join('');
-
-          const body = `
-            <div class="text-sm" style="margin-bottom:10px">
-              Every Git stack of this server was pulled (Git ▾ > Pull all). To pull one stack, use <b>Pull</b> on its page.<br>
-              Pulled <strong>${successCount}/${results.length}</strong> project(s) -
-              <strong>${updatedCount}</strong> updated, <strong>${successCount - updatedCount}</strong> already up to date.
-            </div>
-            <div style="max-height:400px;overflow:auto">${cards}</div>
-            <div class="text-xs text-muted" style="margin-top:10px">All code pulled to server directories. Containers are untouched. Click <strong>⚡ Deploy All Now</strong> to build and restart.</div>
-          `;
-          const pm = showModal(`Pull all Git stacks on this server - ${results.length}`, body, [{ label: 'Close', className: 'btn btn-secondary' }]);
-          pm.overlay.querySelectorAll('[data-pa-access]').forEach(b => b.onclick = () => openGitAccess(b.dataset.paAccess));
-          const go = document.createElement('button');
-          go.className = 'btn btn-primary';
-          go.innerHTML = '⚡ Deploy All Now';
-          pm.overlay.querySelector('#modal-footer').appendChild(go);
-          go.onclick = async () => {
-            pm.close();
-            try {
-              const res = await API.post('/compose/git-sync-all', {});
-              if (res && res.jobId) openDeployLog(res.jobId, 'all-git-projects');
-              showToast('Deploying all Git projects...', 'info', 4000);
-              render();
-            } catch (err) { showToast(err.message, 'error', 9000); }
-          };
-        } catch (err) { showToast(err.message, 'error', 9000); }
-        finally { btn.disabled = false; }
-      });
-      document.getElementById('global-git-manage-btn')?.addEventListener('click', () => openGlobalGitManageModal(projects));
       document.getElementById('global-git-pull-custom')?.addEventListener('click', () => openCustomPathGitPullModal());
       root.querySelectorAll('[data-files]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); openProjectFiles(btn.dataset.files); }));
       root.querySelectorAll('[data-tasks]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); Router.navigate('deploy', { tab: 'tasks', dir: btn.dataset.tasks }); }));
@@ -217,74 +134,12 @@ Router.register('compose', async (content, params = {}) => {
 
 
       root.querySelectorAll('[data-git-access]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); openGitAccess(btn.dataset.gitAccess); }));
-      // Direct Git Pull action handler
-      root.querySelectorAll('[data-git-pull]').forEach(btn => btn.addEventListener('click', async (e) => {
+      // Every Git update opens one window: preview first, then Pull / Force pull (public/js/git-window.js)
+      root.querySelectorAll('[data-git-update]').forEach(btn => btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const proj = btn.dataset.gitPull;
-        btn.disabled = true;
-        const origText = btn.innerHTML;
-        btn.innerHTML = '⤓ Pulling...';
-        try {
-          const r = await API.post(`/compose/${proj}/git-pull`, {});
-          const sh = s => (s || '').slice(0, 7);
-          const commits = r.commits || [];
-          const changed = r.changedFiles || r.changed || [];
-          const body = changed.length || commits.length
-            ? `<div class="text-sm" style="margin-bottom:6px">⤓ Pulled <span class="td-mono">${sh(r.fromSHA)}</span> -> <span class="td-mono">${sh(r.toSHA)}</span></div>
-               ${commits.length ? `<div class="text-sm" style="margin:8px 0 4px">⬇ <strong>${commits.length}</strong> commit(s) pulled:</div><pre class="logs-viewer" style="max-height:160px;overflow:auto;font-size:11px;white-space:pre-wrap;margin:0">${commits.map(c => `${escapeHtml(c.hash || '')}  ${escapeHtml(c.date || '')}  ${escapeHtml(c.subject || '')}`).join('\n')}</pre>` : ''}
-               ${changed.length ? `<div class="text-sm" style="margin:8px 0 4px">📦 <strong>${changed.length}</strong> file(s) changed:</div><pre class="logs-viewer" style="max-height:160px;overflow:auto;font-size:11px;white-space:pre-wrap;margin:0">${changed.map(escapeHtml).join('\n')}</pre>` : ''}
-               <div class="text-xs text-muted" style="margin-top:8px">Code pulled successfully. Containers are untouched. Click <strong>⚡ Deploy now</strong> to build &amp; restart containers.</div>`
-            : `<div class="text-sm">✓ Already at the latest commit (<span class="td-mono">${sh(r.toSHA || r.fromSHA)}</span>) - nothing new to pull.</div>`;
-          
-          const pm = showModal(`Git Pull - ${escapeHtml(proj)}`, body, [{ label: 'Close', className: 'btn btn-secondary' }]);
-          if (changed.length || commits.length || !r.upToDate) {
-            const go = document.createElement('button');
-            go.className = 'btn btn-primary';
-            go.innerHTML = '⚡ Deploy now';
-            pm.overlay.querySelector('#modal-footer').appendChild(go);
-            go.onclick = async () => {
-              pm.close();
-              try {
-                const res = await API.post(`/compose/${proj}/git-sync`, {});
-                if (res && res.jobId) openDeployLog(res.jobId, proj);
-                showToast('Deploying latest changes...', 'info', 4000);
-                render();
-              } catch (err) { showToast(err.message, 'error', 9000); }
-            };
-          }
-        } catch (err) {
-          showModal(`Git Pull Failed - ${escapeHtml(proj)}`, `<div class="text-sm" style="color:var(--danger);white-space:pre-wrap;word-break:break-all">${escapeHtml(err.message)}</div><div class="text-xs text-muted" style="margin-top:8px">If there are diverged branches or modified files on the server, you can use <strong>⚠️ Force Pull</strong> to reset to origin.</div>`, [{ label: 'Close', className: 'btn btn-secondary' }]);
-        } finally {
-          btn.disabled = false;
-          btn.innerHTML = origText;
-        }
+        window.GitWindow.open(btn.dataset.gitUpdate, { openLog: openDeployLog, onDone: render });
       }));
-
-      // Direct Git Sync & Deploy action handler
-      root.querySelectorAll('[data-git-sync]').forEach(btn => btn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        const proj = btn.dataset.gitSync;
-        try {
-          const r = await API.post(`/compose/${proj}/git-sync`, {});
-          if (r && r.jobId) openDeployLog(r.jobId, proj);
-          showToast(`⚡ Syncing & deploying "${proj}" from Git...`, 'info', 4000);
-          render();
-        } catch (err) { showToast(err.message, 'error', 9000); }
-      }));
-
-      // Direct Force Pull & Rebuild action handler
-      root.querySelectorAll('[data-git-force]').forEach(btn => btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const proj = btn.dataset.gitForce;
-        showConfirm('⚠️ Force Pull &amp; Deploy', `Force pull and redeploy <strong>"${escapeHtml(proj)}"</strong>?<br><br><span class="text-xs text-muted">This will run <code>git reset --hard origin/&lt;branch&gt;</code> (discarding any local uncommitted changes on the server) and rebuild &amp; restart the containers.</span>`, async () => {
-          try {
-            const r = await API.post(`/compose/${proj}/git-sync`, { force: true });
-            if (r && r.jobId) openDeployLog(r.jobId, proj);
-            showToast(`⚠️ Force syncing "${proj}" from Git...`, 'info', 4000);
-            render();
-          } catch (err) { showToast(err.message, 'error', 9000); }
-        }, true);
-      }));
+      root.querySelectorAll('[data-cp-gotab]').forEach(btn => btn.addEventListener('click', () => Router.navigate('deploy', { tab: 'compose', project: params.project, ptab: btn.dataset.cpGotab }, { replace: true })));
 
       // "⋯ More" row menus - position:fixed so the table's overflow can't clip them. Items keep their
       // data-* attrs, so every action handler (wired above + the data-action block below) still fires;
@@ -320,17 +175,9 @@ Router.register('compose', async (content, params = {}) => {
             const badge = document.createElement('span');
             badge.className = 'upd-badge';
             badge.style.cssText = 'background:var(--accent);color:#fff;font-size:9px;font-weight:700;padding:2px 7px;border-radius:9px;letter-spacing:.4px;vertical-align:middle;cursor:pointer;margin-left:5px;display:inline-flex;align-items:center;gap:3px;';
-            badge.title = 'New commits available on Git - Click to Sync & Deploy immediately!';
+            badge.title = 'New commits in Git - click to see them and update';
             badge.innerHTML = 'UPDATE ↻';
-            badge.onclick = async (e) => {
-              e.stopPropagation();
-              try {
-                const r = await API.post(`/compose/${proj}/git-sync`, {});
-                if (r && r.jobId) openDeployLog(r.jobId, proj);
-                showToast(`⚡ Syncing & deploying "${proj}" from Git...`, 'info', 4000);
-                render();
-              } catch (err) { showToast(err.message, 'error', 9000); }
-            };
+            badge.onclick = (e) => { e.stopPropagation(); window.GitWindow.open(proj, { openLog: openDeployLog, onDone: render }); };
             cell.appendChild(badge);
           }
         } catch (e) { /* unreachable repo / not git - no badge */ }
@@ -400,7 +247,7 @@ Router.register('compose', async (content, params = {}) => {
     const ssh = srv.type === 'ssh';
     const srcLabel = isGit ? (managed ? 'Git - cloned by DockGate' : 'Git - checkout on the server') : p.deploySource === 'folder' ? 'Uploaded folder' : p.deploySource === 'adopt' ? 'Adopted in place' : p.deploySource === 'editor' ? 'Written in the editor' : 'Started outside DockGate';
     const state = p.onSwarm ? UI.pill('info', 'on Swarm') : p.total === 0 ? UI.pill('muted', 'not deployed') : p.running === p.total ? UI.pill('ok', `${p.running}/${p.total} running`) : UI.pill(p.running ? 'warn' : 'bad', `${p.running}/${p.total} running`);
-    const T = [['overview', 'Overview'], ['services', 'Services'], ['files', 'Files'], ['deploys', 'Deploys'], ['automation', 'Automation'], ['settings', 'Settings']];
+    const T = [['overview', 'Overview'], ['services', 'Services'], ['files', 'Files'], ...(isGit ? [['git', 'Git']] : []), ['deploys', 'Deploys'], ['automation', 'Automation'], ['settings', 'Settings']];
     content.innerHTML = `
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
         <button class="btn btn-secondary btn-sm" data-cp-back>← Projects</button>
@@ -411,7 +258,7 @@ Router.register('compose', async (content, params = {}) => {
           <button class="btn btn-secondary btn-sm" data-action="up" data-project="${n}">${Icons.play} Up</button>
           ${p.total ? `<button class="btn btn-secondary btn-sm" data-action="restart" data-project="${n}">${Icons.restart} Restart</button>` : ''}
           <button class="btn btn-secondary btn-sm" data-action="rebuild" data-project="${n}" data-services="${escapeHtml((p.services || []).join(','))}">${Icons.layers} Rebuild...</button>
-          ${isGit ? `<button class="btn btn-primary btn-sm" data-git-sync="${n}" title="Pull the latest code, then rebuild and restart">Sync</button>` : ''}
+          ${isGit ? `<button class="btn btn-primary btn-sm" data-git-update="${n}" title="See what is new in Git, then pull it (and start the stack again)">Update from Git...</button>` : ''}
           ${p.total ? `<button class="btn btn-secondary btn-sm" data-action="down" data-project="${n}">${Icons.stop} Down</button>` : ''}`}
         <button class="btn btn-secondary btn-sm" data-cp-refresh title="Refresh">${Icons.refresh}</button>
       </div>
@@ -434,7 +281,7 @@ Router.register('compose', async (content, params = {}) => {
       if (stale()) return;
       const gitCard = isGit
         ? card('Git', `${row('Repository', `<span class="td-mono">${escapeHtml(git.repoUrl || (p.gitInfo && p.gitInfo.repoUrl) || '-')}</span>`)}${row('Branch', escapeHtml(git.branch || '-'))}${row('Commit', `<span class="td-mono">${escapeHtml((git.deployedCommit || '').slice(0, 7) || '-')}</span>`)}
-            <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">${UI.btn('Pull (files only)', `data-git-pull="${n}"`)} ${UI.btn('Sync and deploy', `data-git-sync="${n}"`, 'btn-primary')} ${UI.btn('Access...', `data-git-access="${n}" title="How DockGate reaches the repository: the server's own git setup, an access token or an SSH key"`)}</div>`)
+            <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">${UI.btn('Update from Git...', `data-git-update="${n}"`, 'btn-primary')} ${UI.btn('History', `data-cp-gotab="git"`)} ${UI.btn('Access...', `data-git-access="${n}" title="How DockGate reaches the repository: the server's own git setup, an access token or an SSH key"`)}</div>`)
         : card('Git', `<div class="ui-sub">This stack's files are not a Git checkout. Connect it to a repository to pull new code, deploy on every push and keep a history of commits.</div><div style="margin-top:8px">${UI.btn('Connect to Git...', `data-git-connect="${n}"`, 'btn-primary')}</div>`);
       body.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px">
         ${card('Stack', `${row('Source', escapeHtml(srcLabel))}${row('State', state)}${row('Folder', pathv(wd))}${row('Compose files', pathv(p.configFiles || data.configFiles))}${row('Server', escapeHtml(srv.name || srv.id || 'Local'))}`)}
@@ -442,6 +289,35 @@ Router.register('compose', async (content, params = {}) => {
         ${card('Last deploy', last ? `${row('When', formatTime(new Date(last.finished_at || last.started_at).toISOString()))}${row('How', escapeHtml(last.kind || 'deploy') + (last.git_commit ? `, <span class="td-mono">${escapeHtml(last.git_commit.slice(0, 7))}</span>` : ''))}${row('Result', last.status === 'done' ? UI.pill('ok', 'deployed') : UI.pill('bad', 'failed'))}<div style="margin-top:8px">${UI.btn('All deploys', 'data-cp-go="deploys"')}</div>` : '<div class="ui-sub">No deploys recorded yet.</div>')}
         ${card('Services', (data.services || []).length ? (data.services || []).map(s => `<div style="display:flex;gap:8px;align-items:center;padding:3px 0"><b style="flex:1">${escapeHtml(s.name)}</b><span class="badge badge-${escapeHtml(s.state)}">${escapeHtml(s.status || s.state)}</span></div>`).join('') : '<div class="ui-sub">No containers yet - press Up.</div>')}
       </div>${stackImageNote(p) ? `<div style="margin-top:12px">${stackImageNote(p)}</div>` : ''}`;
+    } else if (tab === 'git') {
+      // Git: where the code comes from, every update of it (Pull, Force pull, branch, go back, undo) and what can be undone
+      let hist = [];
+      try { hist = (await API.get(`/compose/${enc}/git/history`)).updates || []; } catch (e) { /* the table says it is empty */ }
+      if (stale()) return;
+      const rows = hist.map(r => {
+        const t = window.GitWindow.historyRowText(r);
+        const files = (r.files || []).length;
+        return { cells: [
+          `<span class="ui-sub">${escapeHtml(formatTime(new Date(r.created_at).toISOString()))}</span>`,
+          `${escapeHtml(t.what)}${files ? `<div class="ui-sub">${files} file${files === 1 ? '' : 's'}${r.backup_branch ? `, backup ${escapeHtml(r.backup_branch)}` : ''}</div>` : (r.backup_branch ? `<div class="ui-sub">backup ${escapeHtml(r.backup_branch)}</div>` : '')}`,
+          `<span style="color:${r.result === 'done' && r.deploy !== 'failed' ? 'inherit' : 'var(--warning,#d29922)'}">${escapeHtml(t.result)}</span>`,
+          `<span class="ui-sub">${escapeHtml(t.source)}</span>`,
+          `${t.canUndo ? UI.btn('Undo...', `data-gw-undo="${r.id}"`) : ''} ${t.canGoBack ? UI.btn('Go back...', `data-gw-back="${escapeHtml(r.from_commit)}" title="Preview going back to ${escapeHtml(String(r.from_commit).slice(0, 7))}, the commit before this update"`) : ''}`,
+        ] };
+      });
+      body.innerHTML = `${card('Git', `${row('Repository', `<span class="td-mono">${escapeHtml(git.repoUrl || '-')}</span>`)}${row('Branch', escapeHtml(git.branch || '(the repository\'s default)'))}${row('Deployed commit', `<span class="td-mono">${escapeHtml(String(git.deployedCommit || '-').slice(0, 12))}</span>`)}
+          <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">${UI.btn('Update from Git...', `data-git-update="${n}"`, 'btn-primary')} ${UI.btn('Change branch...', 'data-gw-branch')} ${UI.btn('Access...', `data-git-access="${n}"`)}</div>`)}
+        <div style="margin-top:12px">${card('History', UI.table([{ label: 'When' }, { label: 'Update' }, { label: 'Result' }, { label: 'By' }, { label: '', align: 'right' }], rows, { empty: 'No updates yet - every Pull, Force pull, branch change, go back and undo is listed here.', minWidth: 720 }))}</div>`;
+      const opts = { openLog: openDeployLog, onDone: render };
+      body.querySelector('[data-gw-branch]').onclick = () => window.GitWindow.open(name, { ...opts, focusBranch: true });
+      body.querySelectorAll('[data-gw-back]').forEach(b => b.onclick = () => window.GitWindow.open(name, { ...opts, target: b.dataset.gwBack }));
+      body.querySelectorAll('[data-gw-undo]').forEach(b => b.onclick = () => {
+        const r = hist.find(x => String(x.id) === b.dataset.gwUndo);
+        showConfirm('Undo this update', `The copy goes back to <b>${escapeHtml(r.backup_branch)}</b>${r.backup_patch ? ' with the changes it had then' : ''}, and the stack starts again. Files outside Git are not touched.`, async () => {
+          try { const j = await API.post(`/compose/${enc}/git/undo`, { historyId: r.id, redeploy: true }); openDeployLog(j.jobId, name); render(); }
+          catch (e) { showToast(e.message, 'error', 9000); }
+        });
+      });
     } else if (tab === 'services') {
       body.innerHTML = (data.services || []).length ? UI.table([{ label: 'Service' }, { label: 'Container' }, { label: 'Image' }, { label: 'State' }, { label: 'Ports' }, { label: '', align: 'right' }], data.services.map(s => ({ cells: [
         `<b>${escapeHtml(s.name)}</b>`, `<span class="td-mono text-sm">${escapeHtml(s.containerName)}</span>`, `<span class="td-mono text-xs">${escapeHtml(s.image || '')}</span>`,
@@ -538,7 +414,7 @@ Router.register('compose', async (content, params = {}) => {
       body.innerHTML = UI.settings([
         { label: 'Compose file', desc: 'Edit docker-compose.yml and redeploy.', action: UI.btn('Edit YAML', `data-edit="${n}"`) },
         ...(p.deploySource === 'folder' ? [{ label: 'New version from a folder', desc: 'Upload the folder again and rebuild.', action: UI.btn('Update from folder...', `data-update="${n}" data-rpath="${escapeHtml(wd)}" data-services="${escapeHtml((p.services || []).join(','))}"`) }] : []),
-        { label: 'Git', desc: isGit ? `${escapeHtml(git.repoUrl || '')}, ${escapeHtml(git.branch || '')}` : 'Not connected.', action: isGit ? UI.btn('Force pull...', `data-git-force="${n}"`, 'btn-danger') : UI.btn('Connect to Git...', `data-git-connect="${n}"`) },
+        { label: 'Git', desc: isGit ? `${escapeHtml(git.repoUrl || '')}, ${escapeHtml(git.branch || '')}` : 'Not connected.', action: isGit ? UI.btn('Update from Git...', `data-git-update="${n}"`) : UI.btn('Connect to Git...', `data-git-connect="${n}"`) },
         { label: 'Environment', desc: 'The env files of the folder (.env, .env.local, .env.production..., also in subfolders) and the values DockGate gives to its tasks and recipes.', action: wd ? UI.btn('Open...', `data-cp-env="${escapeHtml(wd)}"`) : '' },
         { label: 'Scaling & health', desc: 'Replicas, auto-heal, Auto Scaling, Roll out.', action: UI.btn('Open...', `data-scaling="${n}"`) },
         ...(window.__swarmActive && !p.onSwarm && p.total > 0 ? [{ label: 'Swarm', desc: 'Run this stack on the Swarm cluster.', action: UI.btn('Move to Swarm...', `data-move-swarm="${n}"`) }] : []),
@@ -575,10 +451,8 @@ Router.register('compose', async (content, params = {}) => {
                Git${gitProjects.length ? ` (${gitProjects.length})` : ''} ▾
              </button>
              <div class="row-menu-pop" style="min-width:260px">
-               <button class="rmi" id="global-git-sync-all">Sync and deploy every Git stack</button>
-               <button class="rmi" id="global-git-pull-all">Pull every Git stack (files only, no restart)</button>
+               <button class="rmi" id="global-git-update-all">Update all from Git...</button>
                <div style="border-top:1px solid var(--border);margin:4px 0"></div>
-               <button class="rmi" id="global-git-manage-btn">Manage Git repositories...</button>
                <button class="rmi" id="global-git-pull-custom">Pull and deploy a server path...</button>
              </div>
            </div>
@@ -602,7 +476,7 @@ Router.register('compose', async (content, params = {}) => {
                   <td><div class="td-actions" style="justify-content:flex-end">
                     ${p.onSwarm ? `<button class="btn btn-xs btn-secondary" data-open-stack="${escapeHtml(p.swarmPart ? p.swarmPart.stack : p.name)}" title="Open its stack in Swarm > Stacks">Open stack</button>`
                       : p.running > 0 && p.running === p.total
-                      ? (isGit ? `<button class="btn btn-xs btn-secondary" data-git-sync="${escapeHtml(p.name)}" title="Pull the latest code and rebuild / restart">Sync</button>` : `<button class="btn btn-xs btn-secondary" data-action="restart" data-project="${escapeHtml(p.name)}" ${dis}>${Icons.restart} Restart</button>`)
+                      ? (isGit ? `<button class="btn btn-xs btn-secondary" data-git-update="${escapeHtml(p.name)}" title="See what is new in Git, then pull it">Update...</button>` : `<button class="btn btn-xs btn-secondary" data-action="restart" data-project="${escapeHtml(p.name)}" ${dis}>${Icons.restart} Restart</button>`)
                       : `<button class="btn btn-xs btn-secondary" data-action="up" data-project="${escapeHtml(p.name)}" ${dis}>${Icons.play} Up</button>`}
                     ${!p.onSwarm && p.total > 0 && window.__swarmActive ? `<button class="btn btn-xs btn-secondary" data-move-swarm="${escapeHtml(p.name)}" title="Run this project as a Swarm stack">${Icons.layers} Move to Swarm...</button>` : ''}
                     ${UI.menu([
@@ -612,7 +486,7 @@ Router.register('compose', async (content, params = {}) => {
                       { label: `${Icons.play} Up`, attrs: `data-action="up" data-project="${escapeHtml(p.name)}" ${dis}` },
                       { label: `${Icons.restart} Restart`, attrs: `data-action="restart" data-project="${escapeHtml(p.name)}" ${dis}` },
                       { label: `${Icons.layers} Rebuild...`, attrs: `data-action="rebuild" data-project="${escapeHtml(p.name)}" data-services="${escapeHtml((p.services || []).join(','))}" ${dis}` },
-                      isGit ? { label: 'Git sync and deploy', attrs: `data-git-sync="${escapeHtml(p.name)}"` } : null,
+                      isGit ? { label: 'Update from Git...', attrs: `data-git-update="${escapeHtml(p.name)}"` } : null,
                       { label: `${Icons.stop} Down`, attrs: `data-action="down" data-project="${escapeHtml(p.name)}" ${dis}` },
                       '-',
                       { label: `${Icons.trash} Delete stack...`, attrs: `data-delproj="${escapeHtml(p.name)}" data-remote="${p.remote ? 1 : ''}" data-adopted="${p.deploySource === 'adopt' ? 1 : ''}"`, danger: true },
@@ -633,86 +507,6 @@ Router.register('compose', async (content, params = {}) => {
 
       wireActions(projects);
     } catch (err) { content.innerHTML = `${UI.errorState(err)}`; }
-  }
-
-  // Global Git Management Hub - view & pull all git projects across the server
-  function openGlobalGitManageModal(projects) {
-    const gitProjects = (projects || []).filter(p => p.isGit || p.deploySource === 'git');
-    if (!gitProjects.length) {
-      showModal('Git-Connected Projects', '<div class="empty-state"><h3>No Git Projects</h3><p>No Git-connected compose projects found on this server. Deploy a project from Git first.</p></div>', [{ label: 'Close', className: 'btn btn-secondary' }]);
-      return;
-    }
-    const body = `
-      <div style="margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-        <div class="text-sm text-muted">Manage all <strong>${gitProjects.length}</strong> Git-connected repositories across their respective directories on the server.</div>
-        <button class="btn btn-primary btn-sm" id="mg-sync-all-btn">⚡ Sync &amp; Deploy All</button>
-      </div>
-      <div class="table-wrapper" style="max-height:380px;overflow:auto">
-        <table>
-          <thead><tr><th>Project</th><th>Branch</th><th>Location on Server</th><th style="text-align:right">Actions</th></tr></thead>
-          <tbody>
-            ${gitProjects.map(p => `
-              <tr>
-                <td class="td-name"><strong>${escapeHtml(p.name)}</strong></td>
-                <td><span class="badge" style="background:var(--accent-dim);color:var(--accent);font-size:10px">${escapeHtml(p.gitInfo?.branch || 'HEAD')}</span></td>
-                <td class="td-mono text-xs" title="${escapeHtml(p.workingDir)}">${escapeHtml(p.workingDir) || '-'}</td>
-                <td style="text-align:right;white-space:nowrap">
-                  <button class="btn btn-xs btn-secondary" data-mg-pull="${escapeHtml(p.name)}" title="Pull latest code">⤓ Pull</button>
-                  <button class="btn btn-xs btn-primary" data-mg-sync="${escapeHtml(p.name)}" title="Pull & Deploy">⚡ Sync</button>
-                  <button class="btn btn-xs btn-secondary text-warning" data-mg-force="${escapeHtml(p.name)}" title="Force reset & rebuild">⚠️</button>
-                </td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-      </div>
-    `;
-    const m = showModal('Git Repositories & Deploy Hub', body, [{ label: 'Close', className: 'btn btn-secondary' }]);
-    const root = m.overlay;
-
-    root.querySelector('#mg-sync-all-btn')?.addEventListener('click', async () => {
-      m.close();
-      try {
-        const r = await API.post('/compose/git-sync-all', {});
-        if (r && r.jobId) openDeployLog(r.jobId, 'all-git-projects');
-        showToast('Syncing all Git projects...', 'info', 4000);
-        render();
-      } catch (err) { showToast(err.message, 'error', 9000); }
-    });
-
-    root.querySelectorAll('[data-mg-pull]').forEach(btn => btn.addEventListener('click', async () => {
-      const proj = btn.dataset.mgPull;
-      btn.disabled = true; btn.textContent = '...';
-      try {
-        const r = await API.post(`/compose/${proj}/git-pull`, {});
-        showToast(r.upToDate ? `✓ "${proj}" is already up to date.` : `✓ Pulled updates for "${proj}".`, 'success', 4000);
-      } catch (err) { showToast(err.message, 'error', 9000); }
-      finally { btn.disabled = false; btn.textContent = '⤓ Pull'; }
-    }));
-
-    root.querySelectorAll('[data-mg-sync]').forEach(btn => btn.addEventListener('click', async () => {
-      const proj = btn.dataset.mgSync;
-      m.close();
-      try {
-        const r = await API.post(`/compose/${proj}/git-sync`, {});
-        if (r && r.jobId) openDeployLog(r.jobId, proj);
-        showToast(`Syncing "${proj}"...`, 'info', 4000);
-        render();
-      } catch (err) { showToast(err.message, 'error', 9000); }
-    }));
-
-    root.querySelectorAll('[data-mg-force]').forEach(btn => btn.addEventListener('click', () => {
-      const proj = btn.dataset.mgForce;
-      showConfirm('Force Pull & Deploy', `Force pull "${escapeHtml(proj)}"? (Discards local changes on server & rebuilds)`, async () => {
-        m.close();
-        try {
-          const r = await API.post(`/compose/${proj}/git-sync`, { force: true });
-          if (r && r.jobId) openDeployLog(r.jobId, proj);
-          showToast(`Force syncing "${proj}"...`, 'info', 4000);
-          render();
-        } catch (err) { showToast(err.message, 'error', 9000); }
-      }, true);
-    }));
   }
 
   // Pull & Deploy directly from any server directory where a git repository is checked out

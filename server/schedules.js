@@ -173,8 +173,11 @@ async function runGitSync(serverId, p) {
   if (!r.length) return { ok: true, message: 'no DockGate-managed Git stacks on this server' };
   const failed = r.filter(x => x.status === 'error');
   const deployed = r.filter(x => x.status === 'deployed');
-  const msg = [deployed.length ? `deployed ${deployed.map(x => `${x.project} ${x.commit}`).join(', ')}` : '', r.filter(x => x.status === 'unchanged').length ? `${r.filter(x => x.status === 'unchanged').length} without a new commit` : '', failed.map(x => `${x.project}: ${x.message}`).join('; ')].filter(Boolean).join(', ');
-  return { ok: !failed.length, message: msg || 'nothing to do' };
+  // skipped: the server copy has its own changes, a schedule never forces - someone has to look (Update from Git)
+  const skipped = r.filter(x => x.status === 'skipped');
+  const msg = [deployed.length ? `deployed ${deployed.map(x => `${x.project} ${x.commit}`).join(', ')}` : '', r.filter(x => x.status === 'unchanged').length ? `${r.filter(x => x.status === 'unchanged').length} without a new commit` : '',
+    skipped.length ? `skipped ${skipped.map(x => x.project).join(', ')} (the server copy has its own changes - open Update from Git)` : '', failed.map(x => `${x.project}: ${x.message}`).join('; ')].filter(Boolean).join(', ');
+  return { ok: !failed.length && !skipped.length, message: msg || 'nothing to do' };
 }
 
 /** A database backup made the way Databases > Backups makes it, on that server; then only the newest `keep` stay. */

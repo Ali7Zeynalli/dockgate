@@ -1,0 +1,62 @@
+'use strict';
+// Deploy > Update from Git: what the window shows for a preview and for a history row (public/js/git-window.js).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs'); const vm = require('vm'); const path = require('path');
+
+function load() {
+  const ctx = { console, escapeHtml: (s) => String(s) };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../public/js/git-window.js'), 'utf8'), ctx);
+  return ctx.GitWindow;
+}
+const H = 'a'.repeat(40), F = 'b'.repeat(40);
+const base = { head: H, fetched: F, branch: 'main', currentBranch: 'main', switching: false, target: false, upToDate: false, incoming: [], ahead: [], files: [], changedHere: [], untracked: 0, untrackedInTheWay: [], canPull: true, reason: '' };
+
+test('preview view: a clean update - title from -> to, Pull allowed, sections list commits and files', () => {
+  const { gitPreviewView } = load();
+  const v = gitPreviewView({ ...base, incoming: [{ hash: F, subject: 'Fix login', author: 'Ali' }], files: [{ status: 'M', path: 'app.js' }, { status: 'A', path: 'new.txt' }], untracked: 3 });
+  assert.equal(v.title, 'main: aaaaaaa -> bbbbbbb');
+  assert.equal(v.canPull, true); assert.equal(v.pullLabel, 'Pull'); assert.equal(v.pullTitle, '');
+  const s = Object.fromEntries(Array.from(v.sections, x => [x.key, x]));
+  assert.deepEqual(Array.from(s.incoming.items), ['bbbbbbb Fix login - Ali']);
+  assert.deepEqual(Array.from(s.files.items), ['changed app.js', 'added new.txt']);
+  assert.ok(Array.from(s.here.items).some(i => /3 files outside Git - never touched/.test(i.text)));
+  assert.equal(v.forceLoses.length, 0);
+});
+
+test('preview view: diverged + changed here - Pull blocked with the reason, Force pull lists what goes to the backup', () => {
+  const { gitPreviewView } = load();
+  const v = gitPreviewView({ ...base, canPull: false, reason: 'This copy has 1 commit the repository does not have', ahead: [{ hash: H, subject: 'hotfix on server' }], changedHere: ['nginx.conf'] });
+  assert.equal(v.canPull, false); assert.match(v.pullTitle, /1 commit/);
+  assert.deepEqual(Array.from(v.forceLoses), ['nginx.conf (changed here)', 'commit aaaaaaa hotfix on server']);
+  assert.equal(v.forceBlocked, '');
+  const here = Array.from(v.sections).find(x => x.key === 'here');
+  assert.ok(Array.from(here.items).some(i => i.level === 'warn' && /nginx\.conf/.test(i.text)));
+});
+
+test('preview view: untracked files in the way block Force pull too; branch change and go back have their own words', () => {
+  const { gitPreviewView } = load();
+  const v = gitPreviewView({ ...base, canPull: false, reason: 'x', untrackedInTheWay: ['config.yml'] });
+  assert.match(v.forceBlocked, /config\.yml/);
+  const b = gitPreviewView({ ...base, switching: true, branch: 'dev', currentBranch: 'main' });
+  assert.equal(b.title, 'Change branch main -> dev'); assert.equal(b.pullLabel, 'Change branch'); assert.equal(b.forceLabel, 'Force change branch...');
+  const g = gitPreviewView({ ...base, target: true, canPull: false, reason: 'r' });
+  assert.equal(g.title, 'Go back to bbbbbbb'); assert.equal(g.forceLabel, 'Go back (force)...');
+  const u = gitPreviewView({ ...base, upToDate: true, canPull: false, reason: 'Already at the newest commit' });
+  assert.equal(u.upToDate, true);
+});
+
+test('history row: what happened, the result in words, and what can be done with it', () => {
+  const { historyRowText } = load();
+  const pull = historyRowText({ mode: 'pull', source: 'button', branch: 'main', from_commit: H, to_commit: F, result: 'done', deploy: 'done' });
+  assert.equal(pull.what, 'Pull main aaaaaaa -> bbbbbbb'); assert.equal(pull.result, 'updated and started'); assert.equal(pull.source, 'by hand');
+  assert.equal(pull.canUndo, false); assert.equal(pull.canGoBack, true);
+  const force = historyRowText({ mode: 'force', source: 'button', branch: 'main', from_commit: H, to_commit: F, result: 'done', deploy: 'failed', backup_branch: 'dockgate-backup-1' });
+  assert.equal(force.result, 'files updated, the start failed'); assert.equal(force.canUndo, true);
+  const skipped = historyRowText({ mode: 'pull', source: 'schedule', branch: 'main', from_commit: H, to_commit: F, result: 'skipped', message: 'This copy has 1 commit' });
+  assert.equal(skipped.result, 'skipped: This copy has 1 commit'); assert.equal(skipped.source, 'schedule'); assert.equal(skipped.canGoBack, false);
+  const undo = historyRowText({ mode: 'undo', source: 'button', from_commit: F, to_commit: H, result: 'done' });
+  assert.equal(undo.what, 'Undo bbbbbbb -> aaaaaaa'); assert.equal(undo.result, 'files restored'); assert.equal(undo.canGoBack, false);
+});

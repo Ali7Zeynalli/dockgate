@@ -2,6 +2,50 @@
 
 ---
 
+## [2.93.75] - 2026-12-02
+
+### Added
+- **Help: Update from Git.** The Projects guide explains the window (what the preview shows, Pull, Force pull with its backup and Undo, branch change, Go back, starting again), the Git tab and its history, that files outside Git are never touched, that schedules / webhooks / Update all never force, and the new messages with their fixes.
+
+---
+
+## [2.93.74] - 2026-12-02
+
+### Added
+- **Update from Git window.** Every Git action of a stack opens one window: it first shows what is new (commits, files that change) and what the server copy has of its own (changed files, commits only there, files outside Git that are never touched), then offers **Pull** (forward only - greyed out with the reason when not possible) or **Force pull** (lists what is replaced; a backup is kept), a **branch** change, and "start the stack again" as a choice. Sync, Pull, Force pull, the UPDATE badge and the Settings row all open it.
+- **Git tab on a stack's page**: repository, branch, the deployed commit and the history of every update (by hand, schedule, webhook, Update all) with **Undo** for a Force pull and **Go back** to the commit before an update.
+- **Git ▾ > Update all from Git...** previews every Git stack of the server and pulls the ones that can move forward; the others say why and open on their own window. It replaces "Sync and deploy every Git stack", "Pull every Git stack" and "Manage Git repositories".
+
+---
+
+## [2.93.73] - 2026-12-02
+
+### Changed
+- Update from Git: DockGate's own record files in a project folder (`.dockgate-*.json`) are no longer counted as "files outside Git" in the preview.
+
+---
+
+## [2.93.72] - 2026-12-02
+
+### Changed
+- **Every Git update now goes through one engine and is recorded.** Pull, Sync, Sync all, Pull all, the stack webhook and scheduled Git sync all use the same update: they move forward only, a **Force pull / Force sync** keeps a backup branch (and a patch of uncommitted changes) first, and each update is written to the project's Git history - also when it was skipped because the server copy has its own changes. A scheduled sync that skips a project now says which one and counts as needing attention. **Pull (files only)** no longer marks the commit as deployed - only a successful start does.
+
+---
+
+## [2.93.71] - 2026-12-02
+
+### Added
+- **API: Update from Git** (the window comes next): `POST /api/compose/:project/git/preview` shows what an update would do (incoming commits, changed files, the server copy's own changes; also for another branch or an earlier commit), `POST .../git/update` runs the previewed Pull or Force pull (with backup) and optionally redeploys, `POST .../git/undo` restores a Force pull's backup, and `GET .../git/history` lists every update of the project.
+
+---
+
+## [2.93.70] - 2026-12-02
+
+### Added
+- **Groundwork for "Update from Git"** (not visible yet): one Git engine that previews an update (incoming commits, files that change, the server copy's own changes), pulls only forward, force-pulls with a backup branch and a patch of uncommitted changes (Undo), changes the branch, never touches files outside Git and refuses an update that would write over one, and works only at the top of the project's own checkout.
+
+---
+
 ## [2.93.69] - 2026-12-02
 
 ### Fixed
