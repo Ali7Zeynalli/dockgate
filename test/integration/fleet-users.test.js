@@ -218,5 +218,18 @@ test('fleet key remove: the last key with password login off is refused per serv
   assert.match(resultOf(r.body, 's1').message, /last key/);
   assert.strictEqual(resultOf(r.body, 's2').status, 'removed');
   assert.strictEqual((await post('/keys/remove', { fingerprint: 'nope', targets: [{ serverId: 's1', user: 'alice' }], confirm: true })).status, 400);
-  assert.strictEqual((await post('/keys/remove', { fingerprint: fpOf(KEY_B), targets: [{ serverId: 's1', user: 'a b' }], confirm: true })).status, 400);
+  assert.strictEqual((await post('/keys/remove', { fingerprint: fpOf(KEY_B), targets: [{ serverId: 's1' }], confirm: true })).status, 400, 'a target without a user');
+});
+
+test('fleet key: a user name DockGate cannot use (e.g. host$) is refused in find and fails only its own target in remove', async () => {
+  fixtures.s1 = USERS({ users: ['deploy', 'host$'], keys: { 'host$': [KEY_A] } });
+  fixtures.s2 = USERS({ users: ['deploy', 'bob'], keys: { bob: [KEY_A] } });
+  const f = await post('/keys/find', { key: KEY_A });
+  const odd = f.body.found.find(x => x.user === 'host$');
+  assert.match(odd.refused, /cannot change a user named host\$/);
+  const r = await post('/keys/remove', { fingerprint: fpOf(KEY_A), targets: [{ serverId: 's1', user: 'host$' }, { serverId: 's2', user: 'bob' }], confirm: true });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.strictEqual(resultOf(r.body, 's1').status, 'refused');
+  assert.strictEqual(resultOf(r.body, 's2').status, 'removed', 'the other place is not held back');
+  assert.deepEqual(ran.map(x => x.id), ['s2'], 'nothing run for the odd name');
 });

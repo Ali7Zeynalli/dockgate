@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.54] - 2026-12-02
+
+### Fixed
+- **Servers > Users > Remove a key: one odd user name stopped the whole removal.** A place whose user has a name DockGate does not touch (e.g. `host$`) is now shown as refused in the search, and if it is sent anyway only that place fails - the others are still removed.
+
+---
+
 ## [2.93.53] - 2026-12-02
 
 ### Fixed
