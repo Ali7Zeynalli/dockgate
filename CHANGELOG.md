@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.44] - 2026-12-02
+
+### Added
+- **Users & keys: roles and Offboard.** Add user and Edit have a **Role** choice - Admin (sudo without a password, Docker, logs), Developer (Docker and logs, no sudo), Logs reader, SFTP only - that sets the rights in one go; the Role column says which role a user's rights match. Each user has an **Offboard...** button (lock, end sessions, remove keys with a copy kept on the server, revoke sudo / Docker / logs; the account and home stay).
+
+---
+
 ## [2.93.43] - 2026-12-02
 
 ### Fixed

@@ -423,6 +423,24 @@ function accountNotes(u, today = Math.floor(Date.now() / DAY_MS)) {
   return notes;
 }
 
+// Roles: presets over sudo level, docker group, logs groups and the SSH rule. ssh null = leave a keys / password
+// rule as it is (an sftp rule is removed); 'sftp' = SFTP only.
+const ROLES = {
+  admin: { label: 'Admin', level: 'nopasswd', docker: true, logs: true, ssh: null, help: 'full sudo without a password, Docker, logs' },
+  developer: { label: 'Developer', level: 'none', docker: true, logs: true, ssh: null, help: 'Docker (root-equivalent) and logs, no sudo' },
+  logs: { label: 'Logs reader', level: 'none', docker: false, logs: true, ssh: null, help: 'reads /var/log and the journal, nothing else' },
+  sftp: { label: 'SFTP only', level: 'none', docker: false, logs: false, ssh: 'sftp', help: 'files over SFTP, no shell' },
+};
+/** The role a user's rights match, 'custom' when none, null for root. */
+function roleOf(u) {
+  if (u.uid === 0) return null;
+  const sftp = u.sshRule === 'sftp';
+  for (const [key, r] of Object.entries(ROLES)) {
+    if ((u.sudoLevel || 'none') === r.level && !!u.docker === r.docker && !!u.logs === r.logs && sftp === (r.ssh === 'sftp') && u.sshRule !== 'blocked') return key;
+  }
+  return 'custom';
+}
+
 async function renderUsersPanel(serverId, container) {
   container.innerHTML = `<div class="card"><div class="skeleton" style="width:100%;height:160px"></div></div>`;
   let d;
@@ -434,12 +452,12 @@ async function renderUsersPanel(serverId, container) {
     ${UI.header('Users', `Who can log in to this server: people's accounts and root (system accounts that cannot log in are hidden). DockGate connects as <b>${escapeHtml(d.connectionUser)}</b>.`, UI.primary('Add user', 'data-add'))}
     ${UI.table([{ label: 'User' }, { label: 'Role' }, { label: 'Docker' }, { label: 'SSH keys' }, { label: 'SSH login' }, { label: 'Last login' }, { label: '', align: 'right' }], d.users.map(u => ({ cls: u.locked ? 'ui-row-muted' : '', cells: [
       `<b>${escapeHtml(u.name)}</b>${u.isConnection ? ' ' + UI.pill('info', 'DockGate') : ''}${u.locked ? ' ' + UI.pill('bad', 'locked') : ''}<div class="ui-sub td-mono">uid ${u.uid}, ${escapeHtml(u.home)}</div>${accountNotes(u).map(n => `<div class="ui-sub">${escapeHtml(n)}</div>`).join('')}`,
-      `${escapeHtml(sudoRoleText(u))}${u.uid !== 0 && u.sudo && sudoSourcesLine(u) ? `<div class="ui-sub">${escapeHtml(sudoSourcesLine(u))}</div>` : ''}`,
+      `${escapeHtml(sudoRoleText(u))}${u.uid !== 0 && u.sudo && sudoSourcesLine(u) ? `<div class="ui-sub">${escapeHtml(sudoSourcesLine(u))}</div>` : ''}${ROLES[roleOf(u)] ? `<div class="ui-sub">role: ${escapeHtml(ROLES[roleOf(u)].label)}</div>` : ''}`,
       u.docker ? 'Yes' : '<span class="ui-sub">No</span>',
       u.keys.length ? `${u.keys.length}` : UI.pill('warn', 'none'),
       sshLoginCell(u),
       `<span class="ui-sub">${escapeHtml(u.lastLogin || '-')}</span>`,
-      `${UI.btn('Keys', `data-keys="${escapeHtml(u.name)}"`)}${UI.btn('Account...', `data-account="${escapeHtml(u.name)}"`)}${UI.btn('Activity...', `data-activity="${escapeHtml(u.name)}"`)}${u.uid === 0 ? UI.btn('Edit', 'data-rootssh') : `${UI.btn('Edit', `data-edit="${escapeHtml(u.name)}"`)}${UI.btn(u.locked ? 'Unlock' : 'Lock', `data-lock="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`)}${UI.btn('Delete', `data-del="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`, 'btn-danger')}`}`,
+      `${UI.btn('Keys', `data-keys="${escapeHtml(u.name)}"`)}${UI.btn('Account...', `data-account="${escapeHtml(u.name)}"`)}${UI.btn('Activity...', `data-activity="${escapeHtml(u.name)}"`)}${u.uid === 0 ? UI.btn('Edit', 'data-rootssh') : `${UI.btn('Edit', `data-edit="${escapeHtml(u.name)}"`)}${UI.btn(u.locked ? 'Unlock' : 'Lock', `data-lock="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`)}${UI.btn('Offboard...', `data-offboard="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`, 'btn-danger')}${UI.btn('Delete', `data-del="${escapeHtml(u.name)}" ${u.isConnection ? 'disabled title="DockGate connects as this user"' : ''}`, 'btn-danger')}`}`,
     ] })), { minWidth: 820 })}
     <div data-sessions style="margin-top:16px"></div>
     ${(d.orphanSshRules || []).length ? `<div class="insight-card warning" style="margin-top:8px"><div>SSH rules left from deleted accounts - a new account with the same name would get them: ${d.orphanSshRules.map(n => `<span class="td-mono">${escapeHtml(n)}</span> ${UI.btn('Clear', `data-clearssh="${escapeHtml(n)}"`)}`).join(' ')}</div></div>` : ''}
@@ -481,6 +499,16 @@ async function renderUsersPanel(serverId, container) {
   container.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => openUserPerms(serverId, byName(b.dataset.edit), reload, d.perUserSsh)));
   container.querySelectorAll('[data-account]').forEach(b => b.addEventListener('click', () => openUserAccount(serverId, byName(b.dataset.account), d, reload)));
   container.querySelectorAll('[data-activity]').forEach(b => b.addEventListener('click', () => openUserActivity(serverId, byName(b.dataset.activity), reload)));
+  container.querySelectorAll('[data-offboard]').forEach(b => b.addEventListener('click', () => {
+    const u = byName(b.dataset.offboard);
+    secConfirm({
+      title: `Offboard ${u.name}`, danger: true, confirmLabel: 'Offboard',
+      change: `In this order: the account is <b>locked</b>, its <b>sessions end</b>, its <b>SSH keys are removed</b> (a copy is kept in /var/lib/dockgate/offboard/ on the server), <b>sudo is revoked</b>${u.docker ? ', it <b>leaves the docker group</b>' : ''}${u.logs ? ', it <b>stops reading logs</b>' : ''}. The account and its home stay.`,
+      protects: 'Refused for root, the user DockGate connects as and the last admin. If a step fails, DockGate says which ones finished.',
+      undo: 'Unlock, add the keys back (from the copy in /var/lib/dockgate/offboard/), and give the rights again.',
+      onConfirm: async () => { try { await API.post(`/servers/${serverId}/users/${encodeURIComponent(u.name)}/offboard`, { confirm: true }); showToast(`${u.name} offboarded`); } catch (e) { showToast(e.message, 'error', 10000); } reload(); },
+    });
+  }));
   renderSessions(serverId, container.querySelector('[data-sessions]')); // its own request - the table does not wait for it
   container.querySelectorAll('[data-clearssh]').forEach(b => b.addEventListener('click', async () => {
     const n = b.dataset.clearssh;
@@ -579,6 +607,7 @@ function openAddUser(serverId, reload) {
       <label class="text-sm" for="au-name" style="font-weight:600;display:block;margin-bottom:4px">Username</label>
       <input class="input" id="au-name" placeholder="alice" spellcheck="false" style="font-family:var(--font-mono)">
     </div>
+    <div class="ui-field"><label for="au-role">Role</label><select class="select" id="au-role"><option value="custom">Custom (the switches below)</option>${Object.entries(ROLES).map(([k, r]) => `<option value="${k}">${escapeHtml(`${r.label} - ${r.help}`)}</option>`).join('')}</select></div>
     <div class="settings-row" style="padding:8px 0"><div><div class="settings-row-label">Sudo</div><div class="settings-row-desc">Full admin rights without a password</div></div><div class="toggle" id="au-sudo" role="switch" tabindex="0"></div></div>
     <div class="settings-row" style="padding:8px 0;margin-bottom:12px"><div><div class="settings-row-label">Docker</div><div class="settings-row-desc">Member of the docker group (root-equivalent)</div></div><div class="toggle active" id="au-docker" role="switch" tabindex="0"></div></div>
     <div style="font-weight:600;font-size:13px;margin-bottom:6px">SSH key</div>
@@ -594,7 +623,20 @@ function openAddUser(serverId, reload) {
   ok.onclick = async () => {
     ok.disabled = true;
     const body = { name: ov.querySelector('#au-name').value.trim(), sudo: ov.querySelector('#au-sudo').classList.contains('active'), docker: ov.querySelector('#au-docker').classList.contains('active'), keyMode: mode(), publicKey: ov.querySelector('[data-pub]').value.trim() };
-    try { await API.post(`/servers/${serverId}/users`, body); m.close(); showToast(`User ${body.name} created`); reload(); }
+    const role = ROLES[ov.querySelector('#au-role').value];
+    if (role) { body.sudo = role.level === 'nopasswd'; body.docker = role.docker; }
+    try {
+      await API.post(`/servers/${serverId}/users`, body);
+      m.close(); showToast(`User ${body.name} created`);
+      // the rest of the role: logs groups, SFTP only (an SSH change with its own guarded job)
+      const base = `/servers/${serverId}/users/${encodeURIComponent(body.name)}`;
+      if (role && role.logs) await API.put(`${base}/logs`, { on: true }).catch(e => showToast(`Logs not given: ${e.message}`, 'error', 8000));
+      if (role && role.ssh === 'sftp') {
+        try { const { jobId } = await API.post(`${base}/ssh`, { mode: 'sftp', confirm: true }); await runLifelineJob(serverId, jobId, `SFTP only for ${body.name}`); }
+        catch (e) { showToast(`SFTP only not set: ${e.message}`, 'error', 8000); }
+      }
+      reload();
+    }
     catch (e) { ok.disabled = false; ov.querySelector('[data-err]').innerHTML = `<div class="insight-card danger">${escapeHtml(e.message)}</div>`; }
   };
 }
@@ -667,6 +709,8 @@ function openUserPerms(serverId, u, reload, perUserSsh) {
   const unitsNow = (u.sudoUnits || []).map(x => x.replace(/\.service$/, '')).join(', ');
   if (u.sudoLevel === 'other') LEVELS.push(['other', 'Custom (set outside DockGate) - kept']);
   const m = showModal(`Permissions, ${escapeHtml(u.name)}`, `
+    <div class="ui-field" style="padding:8px 0"><label for="up-role">Role</label><select class="select" id="up-role"${u.isConnection ? ' disabled' : ''}>${[['custom', 'Custom (set the fields below)'], ...Object.entries(ROLES).map(([k, r]) => [k, `${r.label} - ${r.help}`])].map(([k, l]) => `<option value="${k}" ${k === roleOf(u) ? 'selected' : ''}>${escapeHtml(l)}</option>`).join('')}</select>
+      <span class="ui-help">A role fills the fields below; Save applies them.</span></div>
     <div class="ui-field" style="padding:8px 0"><label for="up-level">Sudo</label><select class="select" id="up-level"${fromSudoers || u.isConnection ? ' disabled' : ''}>${LEVELS.map(([k, l]) => `<option value="${k}" ${k === (u.sudoLevel || (u.sudo ? 'nopasswd' : 'none')) ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <span class="ui-help">${u.isConnection ? 'DockGate connects as this user - it keeps full sudo without a password.' : sudoDesc}</span></div>
     <div class="ui-field" data-units ${u.sudoLevel === 'services' ? '' : 'hidden'}><label for="up-units">Services (names, comma separated)</label><input class="input" id="up-units" value="${escapeHtml(unitsNow)}" placeholder="nginx, php8.2-fpm" spellcheck="false" style="width:100%;font-family:var(--font-mono)">
@@ -680,7 +724,17 @@ function openUserPerms(serverId, u, reload, perUserSsh) {
   ov.querySelectorAll('.toggle').forEach(t => t.addEventListener('click', () => { if (t.getAttribute('aria-disabled') !== 'true') t.classList.toggle('active'); }));
   ov.querySelector('#up-level').addEventListener('change', (e) => { ov.querySelector('[data-units]').hidden = e.target.value !== 'services'; });
   let sshMode = u.sshRule || '';
-  ov.querySelectorAll('[data-ssh]').forEach(b => b.onclick = () => { sshMode = b.dataset.ssh; ov.querySelectorAll('[data-ssh]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
+  const setSsh = (mode) => { sshMode = mode; ov.querySelectorAll('[data-ssh]').forEach(x => x.setAttribute('aria-pressed', x.dataset.ssh === mode)); };
+  ov.querySelectorAll('[data-ssh]').forEach(b => b.onclick = () => setSsh(b.dataset.ssh));
+  ov.querySelector('#up-role').addEventListener('change', (e) => {
+    const r = ROLES[e.target.value];
+    if (!r) return;
+    if (!fromSudoers) ov.querySelector('#up-level').value = r.level;
+    ov.querySelector('[data-units]').hidden = r.level !== 'services';
+    ov.querySelector('#up-docker').classList.toggle('active', r.docker);
+    ov.querySelector('#up-logs').classList.toggle('active', r.logs);
+    if (perUserSsh) setSsh(r.ssh === 'sftp' ? 'sftp' : (sshMode === 'sftp' ? '' : sshMode)); // leaving SFTP only = server default
+  });
   const footer = ov.querySelector('.modal-footer');
   const c = document.createElement('button'); c.className = 'btn btn-secondary'; c.textContent = 'Cancel'; c.onclick = () => m.close();
   const ok = document.createElement('button'); ok.className = 'btn btn-primary'; ok.textContent = 'Save';
