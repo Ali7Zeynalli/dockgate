@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.81] - 2026-12-02
+
+### Fixed
+- **Two Git updates of one stack could run at the same time.** The same update sent twice (a double click), or a webhook / schedule arriving during an update, ran git twice on the same folder: a second backup, or a failure on git's `index.lock`. Now one Git update runs per stack at a time; the other is refused with "A Git update of ... is running" (a preview is used once).
+
+---
+
 ## [2.93.80] - 2026-12-02
 
 ### Fixed

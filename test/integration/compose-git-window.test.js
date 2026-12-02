@@ -263,3 +263,33 @@ test('access errors keep saying what to do (Git > Access...) in Sync and in the 
   const pv = await request(app).post(api('gw15/git/preview')).send({});
   assert.match(pv.body.error, /Git > Access/, pv.body.error);
 });
+
+test('one Git update at a time per stack: the same preview sent twice at once starts one update - one backup, no index.lock', async () => {
+  const p = managed('gw16');
+  p.push('v2\n');
+  fs.writeFileSync(path.join(p.dir, 'app.txt'), 'edited here\n');
+  const pv = (await request(app).post(api('gw16/git/preview')).send({})).body;
+  const [a, b] = await Promise.all([
+    request(app).post(api('gw16/git/update')).send({ previewId: pv.previewId, mode: 'force' }),
+    request(app).post(api('gw16/git/update')).send({ previewId: pv.previewId, mode: 'force' }),
+  ]);
+  // the first takes the lock and uses up the preview at once: the second is refused (409 busy, or 410 preview used)
+  const st = [a.status, b.status].sort();
+  assert.strictEqual(st[0], 200, JSON.stringify([a.body, b.body]));
+  assert.ok([409, 410].includes(st[1]), JSON.stringify([a.body, b.body]));
+  const job = await waitJob((a.status === 200 ? a : b).body.jobId);
+  assert.strictEqual(job.status, 'done', job.log);
+  assert.strictEqual(sh(p.dir, 'git branch --list "dockgate-backup-*"').split('\n').filter(Boolean).length, 1, 'one backup');
+});
+
+test('one Git update at a time per stack: a webhook while an update runs is refused (409), not run beside it', async () => {
+  const p = managed('gw17');
+  const m = p.meta(); fs.writeFileSync(path.join(p.dir, '.dockgate-git.json'), JSON.stringify({ ...m, secret: 'k3y' }));
+  p.push('v2\n');
+  const pv = (await request(app).post(api('gw17/git/preview')).send({})).body;
+  const u = await request(app).post(api('gw17/git/update')).send({ previewId: pv.previewId, mode: 'pull', redeploy: true });
+  assert.strictEqual(u.status, 200);
+  const w = await request(app).post(api('webhook/gw17') + '?key=k3y').send({});
+  assert.strictEqual(w.status, 409, JSON.stringify(w.body));
+  await waitJob(u.body.jobId);
+});
