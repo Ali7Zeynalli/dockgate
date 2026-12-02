@@ -1,0 +1,146 @@
+// "Update from Git" routes (Deploy Phase 1): preview, update (Pull / Force pull, branch, go back), undo, history -
+// on local DockGate-managed Git projects with real git (file:// repositories). Compose can not start in the test
+// container (no Docker), which also checks that a failed redeploy does not count as deployed.
+const os = require('node:os');
+const fs = require('node:fs');
+const path = require('node:path');
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dockgate-git-window-test-'));
+
+const { test } = require('node:test');
+const assert = require('node:assert');
+const express = require('express');
+const request = require('supertest');
+const { execSync } = require('node:child_process');
+const { COMPOSE_DIR } = require('../../server/routes/compose-shared');
+
+const app = express();
+app.use(express.json());
+app.use('/api/compose', require('../../server/routes/compose'));
+
+const sh = (cwd, cmd) => execSync(cmd, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+const G = 'git -c user.name=t -c user.email=t@t';
+const YAML = 'services:\n  web:\n    image: nginx\n';
+
+function managed(name) {
+  fs.mkdirSync(COMPOSE_DIR, { recursive: true });
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-gw-'));
+  const bare = path.join(root, 'r.git'), src = path.join(root, 'src');
+  sh(root, `git init -q --bare ${bare} && git init -q ${src}`);
+  fs.writeFileSync(path.join(src, 'docker-compose.yml'), YAML);
+  fs.writeFileSync(path.join(src, 'app.txt'), 'v1\n');
+  sh(src, `${G} add -A && ${G} commit -qm one && git branch -M main && git push -q ${bare} main`);
+  sh(root, `git --git-dir=${bare} symbolic-ref HEAD refs/heads/main`);
+  const dir = path.join(COMPOSE_DIR, name);
+  sh(COMPOSE_DIR, `git clone -q --depth 1 file://${bare} ${dir}`);
+  const c1 = sh(dir, 'git rev-parse HEAD');
+  fs.writeFileSync(path.join(dir, '.dockgate-git.json'), JSON.stringify({ repoUrl: `file://${bare}`, branch: 'main', serverId: 'local', deployMode: 'local', composeFile: 'docker-compose.yml', deployedCommit: c1 }));
+  fs.writeFileSync(path.join(dir, '.dockgate-deploy.json'), JSON.stringify({ mode: 'local', serverId: 'local', workingDir: dir, composeFile: 'docker-compose.yml', source: 'git' }));
+  fs.writeFileSync(path.join(dir, '.env'), 'SECRET=keep\n');
+  const push = (text, branch = 'main') => { if (branch !== 'main') sh(src, `git checkout -q -B ${branch}`); fs.writeFileSync(path.join(src, 'app.txt'), text); sh(src, `${G} commit -qam next && git push -q ${bare} ${branch}`); if (branch !== 'main') sh(src, 'git checkout -q main'); return sh(src, `git rev-parse ${branch}`); };
+  const meta = () => JSON.parse(fs.readFileSync(path.join(dir, '.dockgate-git.json'), 'utf8'));
+  return { dir, c1, push, meta, head: () => sh(dir, 'git rev-parse HEAD'), read: (f) => fs.readFileSync(path.join(dir, f), 'utf8') };
+}
+const api = (p) => `/api/compose/${p}`;
+async function waitJob(id) {
+  let job;
+  for (let i = 0; i < 300; i++) { job = (await request(app).get(api(`deploy-job/${id}`))).body; if (job.status !== 'running') break; await new Promise(x => setTimeout(x, 50)); }
+  return job;
+}
+async function update(project, body) {
+  const r = await request(app).post(api(`${project}/git/update`)).send(body);
+  if (r.status !== 200) return { status: r.status, body: r.body };
+  return { status: 200, job: await waitJob(r.body.jobId) };
+}
+const history = async (p) => (await request(app).get(api(`${p}/git/history`))).body.updates;
+
+test('git window: preview shows what comes, Pull moves the checkout, the history has the row', async () => {
+  const p = managed('gw1');
+  const c2 = p.push('v2\n');
+  const pv = await request(app).post(api('gw1/git/preview')).send({});
+  assert.strictEqual(pv.status, 200, JSON.stringify(pv.body));
+  assert.strictEqual(pv.body.canPull, true, pv.body.reason);
+  assert.strictEqual(pv.body.fetched, c2);
+  assert.deepStrictEqual(pv.body.files, [{ status: 'M', path: 'app.txt' }]);
+  assert.strictEqual(pv.body.branch, 'main');
+  const u = await update('gw1', { previewId: pv.body.previewId, mode: 'pull', redeploy: false });
+  assert.strictEqual(u.job.status, 'done', u.job.log);
+  assert.strictEqual(p.head(), c2);
+  assert.strictEqual(p.meta().deployedCommit, p.c1, 'files only: not recorded as deployed');
+  assert.strictEqual(p.meta().checkoutCommit, c2);
+  const h = await history('gw1');
+  assert.strictEqual(h[0].mode, 'pull'); assert.strictEqual(h[0].source, 'button'); assert.strictEqual(h[0].result, 'done');
+  assert.strictEqual(h[0].from_commit, p.c1); assert.strictEqual(h[0].to_commit, c2);
+  assert.deepStrictEqual(h[0].files, [{ status: 'M', path: 'app.txt' }]);
+});
+
+test('git window: Pull refused when the file changed here too; Force pull keeps a backup; Undo brings the change back', async () => {
+  const p = managed('gw2');
+  p.push('v2\n');
+  fs.writeFileSync(path.join(p.dir, 'app.txt'), 'edited here\n');
+  const pv = (await request(app).post(api('gw2/git/preview')).send({})).body;
+  assert.strictEqual(pv.canPull, false); assert.match(pv.reason, /app\.txt/);
+  const refused = await update('gw2', { previewId: pv.previewId, mode: 'pull' });
+  assert.strictEqual(refused.job.status, 'error'); assert.match(refused.job.error, /Force pull/);
+  const pv2 = (await request(app).post(api('gw2/git/preview')).send({})).body;
+  const forced = await update('gw2', { previewId: pv2.previewId, mode: 'force' });
+  assert.strictEqual(forced.job.status, 'done', forced.job.log);
+  assert.strictEqual(p.read('app.txt'), 'v2\n'); assert.strictEqual(p.read('.env'), 'SECRET=keep\n');
+  const h = await history('gw2');
+  assert.strictEqual(h[0].mode, 'force'); assert.match(h[0].backup_branch, /^dockgate-backup-/); assert.ok(h[0].backup_patch);
+  const undo = await request(app).post(api('gw2/git/undo')).send({ historyId: h[0].id });
+  assert.strictEqual(undo.status, 200, JSON.stringify(undo.body));
+  const uj = await waitJob(undo.body.jobId);
+  assert.strictEqual(uj.status, 'done', uj.log);
+  assert.strictEqual(p.read('app.txt'), 'edited here\n');
+  assert.strictEqual((await history('gw2'))[0].mode, 'undo');
+});
+
+test('git window: a preview is refused when the checkout changed after it', async () => {
+  const p = managed('gw3');
+  p.push('v2\n');
+  const pv = (await request(app).post(api('gw3/git/preview')).send({})).body;
+  fs.writeFileSync(path.join(p.dir, 'x.txt'), 'x'); sh(p.dir, `${G} add x.txt && ${G} commit -qm 'meanwhile on the server'`);
+  const u = await update('gw3', { previewId: pv.previewId, mode: 'pull' });
+  assert.strictEqual(u.status, 409); assert.match(u.body.error, /changed since the preview/);
+  assert.strictEqual((await update('gw3', { previewId: 'nope', mode: 'pull' })).status, 410);
+});
+
+test('git window: Pull with redeploy - Compose fails here, so the commit is not recorded as deployed', async () => {
+  const p = managed('gw4');
+  const c2 = p.push('v2\n');
+  const pv = (await request(app).post(api('gw4/git/preview')).send({})).body;
+  const u = await update('gw4', { previewId: pv.previewId, mode: 'pull', redeploy: true });
+  assert.strictEqual(u.job.status, 'error'); assert.match(u.job.log, /docker compose/);
+  assert.strictEqual(p.head(), c2, 'the files were updated');
+  assert.strictEqual(p.meta().deployedCommit, p.c1);
+  const h = await history('gw4');
+  assert.strictEqual(h[0].result, 'done'); assert.strictEqual(h[0].deploy, 'failed');
+});
+
+test('git window: change branch - preview against the branch, update checks it out and remembers it', async () => {
+  const p = managed('gw5');
+  const dev = p.push('dev work\n', 'dev');
+  const pv = (await request(app).post(api('gw5/git/preview')).send({ branch: 'dev' })).body;
+  assert.strictEqual(pv.switching, true); assert.strictEqual(pv.branch, 'dev'); assert.strictEqual(pv.canPull, true, pv.reason);
+  const u = await update('gw5', { previewId: pv.previewId, mode: 'pull' });
+  assert.strictEqual(u.job.status, 'done', u.job.log);
+  assert.strictEqual(p.head(), dev); assert.strictEqual(sh(p.dir, 'git rev-parse --abbrev-ref HEAD'), 'dev');
+  assert.strictEqual(p.meta().branch, 'dev');
+  assert.strictEqual((await history('gw5'))[0].mode, 'branch');
+  assert.strictEqual((await request(app).post(api('gw5/git/preview')).send({ branch: 'nope' })).status, 400);
+});
+
+test('git window: go back to the commit before an update (force, with a backup)', async () => {
+  const p = managed('gw6');
+  const c2 = p.push('v2\n');
+  const pv = (await request(app).post(api('gw6/git/preview')).send({})).body;
+  await update('gw6', { previewId: pv.previewId, mode: 'pull' });
+  const row = (await history('gw6'))[0];
+  const back = (await request(app).post(api('gw6/git/preview')).send({ target: row.from_commit })).body;
+  assert.strictEqual(back.fetched, p.c1); assert.strictEqual(back.canPull, false);
+  const u = await update('gw6', { previewId: back.previewId, mode: 'force' });
+  assert.strictEqual(u.job.status, 'done', u.job.log);
+  assert.strictEqual(p.head(), p.c1); assert.notStrictEqual(p.head(), c2);
+  assert.strictEqual((await history('gw6'))[0].mode, 'back');
+  assert.strictEqual((await request(app).post(api('gw6/git/preview')).send({ target: 'zz;rm' })).status, 400);
+});

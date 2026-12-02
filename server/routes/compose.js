@@ -2520,6 +2520,210 @@ router.post('/:project/git-access/test', async (req, res) => {
 });
 
 // Unified Git Sync (Pull latest + docker compose up -d --build --force-recreate)
+// ---------------------------------------------------------------- Update from Git (Deploy Phase 1)
+// One window for every Git update: preview -> Pull (fast-forward) / Force pull (backup + Undo) / branch / go back,
+// optional redeploy, and a history row per update (git_updates). The Git work is server/git-engine.js.
+const GE = require('../git-engine');
+const gitPreviews = new Map(); // previewId -> what the user saw: { project, serverId, head, fetched, branch, switching, target, files, at }
+const GIT_PREVIEW_TTL_MS = 10 * 60 * 1000;
+const COMMIT_RE = /^[0-9a-f]{7,40}$/i;
+
+/** git(args) bound to the project's checkout, on its own server, with the key DockGate keeps for it. */
+function engineGitFor(ctx) { return (args) => gitInDir(ctx.server, ctx.repoRoot, args, null, ctx.keyId || null).then(String); }
+
+/** Where to fetch from: origin, or origin with the token / as SSH when DockGate keeps the access (like gitUpdate). */
+async function gitSourceFor(ctx, git) {
+  const GA = require('../git-access');
+  let origin = ''; try { origin = (await git(['remote', 'get-url', 'origin'])).trim(); } catch (e) { /* no origin: fetch fails with its own message */ }
+  const originHasAuth = /^https:\/\/[^/@]+@/i.test(origin);
+  let src = 'origin';
+  if (ctx.token && origin && !originHasAuth) src = GA.withToken(origin, ctx.token);
+  else if (ctx.keyId && /^https:\/\//i.test(origin) && !originHasAuth) src = GA.toSsh(origin);
+  await persistSshConfigForRepo(ctx.server, ctx.repoRoot, ctx.keyId || null);
+  return src;
+}
+
+function gitHistoryAdd(ctx, project, row) {
+  const { stmts } = require('../db');
+  const r = stmts.insertGitUpdate.run({ project, server_id: ctx.serverId || 'local', mode: row.mode, source: row.source || 'button', branch: row.branch || null,
+    from_commit: row.from || null, to_commit: row.to || null, files: row.files ? JSON.stringify(row.files.slice(0, 500)) : null, result: row.result,
+    message: row.message ? String(row.message).slice(0, 1000) : null, backup_branch: (row.backup && row.backup.branch) || null, backup_patch: (row.backup && row.backup.patch) || null,
+    deploy: row.deploy || null, source_ip: row.ip || null, created_at: Date.now() });
+  return r.lastInsertRowid;
+}
+
+/** Start the project again after its files changed: its stored plan / compose file (managed), else its compose files. */
+async function redeployAfterGitUpdate(project, ctx, onData, log) {
+  if (ctx.type === 'managed') return upAfterGitUpdate(project, ctx, readGitMeta(project), onData, log);
+  const r = await resolveComposeFiles(project);
+  const fileArgs = r.files && r.files.length ? r.files.flatMap(f => ['-f', f]) : ['-f', ctx.server ? path.posix.basename(ctx.composeFile || 'docker-compose.yml') : (ctx.composeFile || 'docker-compose.yml')];
+  const cwd = r.cwd || ctx.workingDir;
+  const args = [...fileArgs, 'up', '-d', '--build', '--force-recreate'];
+  log(`\n$ docker compose ${args.join(' ')} (in ${cwd})\n`);
+  if (ctx.server) return remoteCompose.runComposeInRemoteDir(ctx.server, cwd, project, args, onData);
+  return dockerService.withServer('local', () => runCompose(project, args, cwd, onData));
+}
+
+function writeManagedGitMeta(project, patch) {
+  const meta = readGitMeta(project);
+  if (meta) fs.writeFileSync(gitMetaPath(project), JSON.stringify({ ...meta, ...patch }, null, 2), { mode: 0o600 });
+}
+const projectBusy = (project) => [...deployJobs.values()].some(j => j.project === project && j.status === 'running');
+async function gitWindowContext(req) {
+  const project = req.params.project;
+  if (!validateProjectName(project)) throw Object.assign(new Error('Invalid project name'), { statusCode: 400 });
+  const ctx = await resolveProjectGitContext(project);
+  if (!ctx || !ctx.isGit) throw Object.assign(new Error('Not a Git-managed or Git-connected project'), { statusCode: 400 });
+  const git = engineGitFor(ctx);
+  await GE.assertRoot(git);
+  return { project, ctx, git };
+}
+const gitRouteError = (res, err, ctx) => res.status(err.statusCode || 500).json({ error: redactToken(String(err.message || err), ctx && ctx.token) });
+
+// body { branch? (change to it), target? (a commit to go back to) } -> what the update would do, and a previewId
+router.post('/:project/git/preview', async (req, res) => {
+  let ctx;
+  try {
+    const w = await gitWindowContext(req); ctx = w.ctx;
+    const { git, project } = w;
+    const b = req.body || {};
+    let currentBranch = '';
+    try { currentBranch = (await git(['rev-parse', '--abbrev-ref', 'HEAD'])).trim(); } catch (e) { /* detached */ }
+    let fetched, branch, target = false;
+    if (b.target) {
+      if (!COMMIT_RE.test(String(b.target))) throw Object.assign(new Error('Not a commit hash'), { statusCode: 400 });
+      try { await git(['cat-file', '-e', `${b.target}^{commit}`]); }
+      catch (e) {
+        try { await git(['fetch', '--quiet', await gitSourceFor(ctx, git), String(b.target)]); }
+        catch (e2) { throw Object.assign(new Error(`Commit ${String(b.target).slice(0, 7)} is not in this checkout and the repository did not give it`), { statusCode: 404 }); }
+      }
+      fetched = (await git(['rev-parse', `${b.target}^{commit}`])).trim(); branch = currentBranch; target = true;
+    } else {
+      ({ fetched, branch } = await GE.fetch(git, { src: await gitSourceFor(ctx, git), branch: b.branch ? String(b.branch) : '' }));
+    }
+    const p = await GE.preview(git, { fetched });
+    const switching = !target && !!b.branch && branch !== currentBranch;
+    if (switching) {
+      // a branch change does not need a fast-forward - only that nothing changed here is overwritten
+      const touched = new Set(p.files.map(f => f.path));
+      const conflict = p.changedHere.filter(x => touched.has(x));
+      p.reason = conflict.length ? `Changed here and on ${branch}: ${conflict.slice(0, 10).join(', ')}` : (p.untrackedInTheWay.length ? `${branch} has files that exist here outside Git: ${p.untrackedInTheWay.slice(0, 10).join(', ')}` : '');
+      p.canPull = !p.reason; p.upToDate = false;
+    }
+    const previewId = crypto.randomBytes(12).toString('hex');
+    for (const [id, v] of gitPreviews) if (Date.now() - v.at > GIT_PREVIEW_TTL_MS) gitPreviews.delete(id);
+    gitPreviews.set(previewId, { project, serverId: ctx.serverId, head: p.head, fetched, branch, switching, target, files: p.files, at: Date.now() });
+    res.json({ previewId, branch, currentBranch, switching, target, repoUrl: redactRemoteUrl(ctx.repoUrl || ''), managed: ctx.type === 'managed', ...p });
+  } catch (err) { gitRouteError(res, err, ctx); }
+});
+
+// body { previewId, mode: 'pull' | 'force', redeploy } -> a job; the update is the one the preview showed
+router.post('/:project/git/update', async (req, res) => {
+  let ctx;
+  try {
+    const b = req.body || {};
+    const pv = gitPreviews.get(String(b.previewId || ''));
+    if (!pv || Date.now() - pv.at > GIT_PREVIEW_TTL_MS) return res.status(410).json({ error: 'The preview is too old - preview again' });
+    const w = await gitWindowContext(req); ctx = w.ctx;
+    const { git, project } = w;
+    if (pv.project !== project || pv.serverId !== ctx.serverId) return res.status(400).json({ error: 'That preview is for another project' });
+    const mode = b.mode === 'force' ? 'force' : 'pull';
+    if (projectBusy(project)) return res.status(409).json({ error: `A job for ${project} is running - wait for it to finish` });
+    if ((await git(['rev-parse', 'HEAD'])).trim() !== pv.head) return res.status(409).json({ error: 'The checkout changed since the preview - preview again' });
+    gitPreviews.delete(String(b.previewId));
+    const redeploy = !!b.redeploy;
+    gcDeployJobs();
+    const job = { id: crypto.randomBytes(8).toString('hex'), project, status: 'running', phase: 'update', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null,
+      steps: [{ id: 'update', label: pv.switching ? `Change to ${pv.branch}` : (mode === 'force' ? 'Force pull (backup first)' : 'Pull (fast-forward)'), status: 'running' }, ...(redeploy ? [{ id: 'up', label: 'docker compose up -d --build', status: 'pending' }] : [])] };
+    deployJobs.set(job.id, job);
+    res.json({ jobId: job.id });
+    (async () => {
+      const kind = pv.switching ? 'branch' : (pv.target ? 'back' : mode);
+      let hid = null, r = null;
+      try {
+        if (pv.switching) r = await GE.switchBranch(git, { branch: pv.branch, fetched: pv.fetched, force: mode === 'force' });
+        else if (mode === 'force') r = await GE.forcePull(git, { target: pv.fetched });
+        else r = await GE.pull(git, { fetched: pv.fetched });
+        if (r.backup) jobLog(job, `Backup: branch ${r.backup.branch}${r.backup.patch ? `, uncommitted changes in ${r.backup.patch}` : ''}\n`);
+        await logGitChanges(job, ctx.server, ctx.repoRoot, r.before, r.after, ctx.keyId);
+        if (ctx.type === 'managed') writeManagedGitMeta(project, { checkoutCommit: r.after, ...(pv.switching ? { branch: pv.branch } : {}) });
+        setStep(job, 'update', 'done');
+        hid = gitHistoryAdd(ctx, project, { mode: kind, branch: pv.branch, from: r.before, to: r.after, files: pv.files, result: 'done', backup: r.backup, deploy: redeploy ? 'running' : null, ip: req.ip });
+        logAction({ req, resourceId: project, resourceType: 'compose', resourceName: project, action: `git-${kind}`, details: { from: r.before, to: r.after, backup: r.backup ? r.backup.branch : undefined } });
+        if (redeploy) {
+          setStep(job, 'up', 'running'); job.phase = 'up';
+          try { await redeployAfterGitUpdate(project, ctx, (c) => jobStream(job, c), (m) => jobLog(job, m)); }
+          catch (e) { require('../db').stmts.setGitUpdateDeploy.run('failed', hid); throw e; }
+          require('../db').stmts.setGitUpdateDeploy.run('done', hid);
+          if (ctx.type === 'managed') writeManagedGitMeta(project, { deployedCommit: r.after });
+          setStep(job, 'up', 'done');
+        }
+        job.status = 'done'; job.phase = 'done'; job.result = { before: r.before, after: r.after, historyId: hid }; jobLog(job, '\n✓ Done'); job.finishedAt = Date.now();
+      } catch (err) {
+        const msg = redactToken(String(err.message || err), ctx.token);
+        if (!hid) gitHistoryAdd(ctx, project, { mode: kind, branch: pv.branch, from: pv.head, to: pv.fetched, files: pv.files, result: 'error', message: msg, ip: req.ip });
+        const cur = (job.steps || []).find(st => st.status === 'running'); if (cur) cur.status = 'failed';
+        job.status = 'error'; job.phase = 'error'; job.error = msg; jobLog(job, '\n✗ ' + msg); job.finishedAt = Date.now();
+      }
+    })();
+  } catch (err) { gitRouteError(res, err, ctx); }
+});
+
+// body { historyId, redeploy } -> a job: back to the backup that Force pull / a forced branch change kept
+router.post('/:project/git/undo', async (req, res) => {
+  let ctx;
+  try {
+    const w = await gitWindowContext(req); ctx = w.ctx;
+    const { git, project } = w;
+    const row = require('../db').stmts.getGitUpdate.get(Number((req.body || {}).historyId));
+    if (!row || row.project !== project || row.server_id !== (ctx.serverId || 'local')) return res.status(404).json({ error: 'That update is not in this project\'s history' });
+    if (!row.backup_branch) return res.status(400).json({ error: 'That update kept no backup - only a Force pull or a forced branch change can be undone' });
+    if (projectBusy(project)) return res.status(409).json({ error: `A job for ${project} is running - wait for it to finish` });
+    const redeploy = !!(req.body || {}).redeploy;
+    gcDeployJobs();
+    const job = { id: crypto.randomBytes(8).toString('hex'), project, status: 'running', phase: 'undo', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null,
+      steps: [{ id: 'update', label: `Undo: back to ${row.backup_branch}`, status: 'running' }, ...(redeploy ? [{ id: 'up', label: 'docker compose up -d --build', status: 'pending' }] : [])] };
+    deployJobs.set(job.id, job);
+    res.json({ jobId: job.id });
+    (async () => {
+      let hid = null;
+      try {
+        const r = await GE.undo(git, { backup: { branch: row.backup_branch, patch: row.backup_patch } });
+        await logGitChanges(job, ctx.server, ctx.repoRoot, r.before, r.after, ctx.keyId);
+        if (ctx.type === 'managed') writeManagedGitMeta(project, { checkoutCommit: r.after });
+        setStep(job, 'update', 'done');
+        hid = gitHistoryAdd(ctx, project, { mode: 'undo', branch: row.branch, from: r.before, to: r.after, result: 'done', message: `undo of update #${row.id}`, deploy: redeploy ? 'running' : null, ip: req.ip });
+        logAction({ req, resourceId: project, resourceType: 'compose', resourceName: project, action: 'git-undo', details: { of: row.id, to: r.after } });
+        if (redeploy) {
+          setStep(job, 'up', 'running'); job.phase = 'up';
+          try { await redeployAfterGitUpdate(project, ctx, (c) => jobStream(job, c), (m) => jobLog(job, m)); }
+          catch (e) { require('../db').stmts.setGitUpdateDeploy.run('failed', hid); throw e; }
+          require('../db').stmts.setGitUpdateDeploy.run('done', hid);
+          if (ctx.type === 'managed') writeManagedGitMeta(project, { deployedCommit: r.after });
+          setStep(job, 'up', 'done');
+        }
+        job.status = 'done'; job.phase = 'done'; job.result = { after: r.after, historyId: hid }; jobLog(job, '\n✓ Done'); job.finishedAt = Date.now();
+      } catch (err) {
+        const msg = redactToken(String(err.message || err), ctx.token);
+        if (!hid) gitHistoryAdd(ctx, project, { mode: 'undo', branch: row.branch, result: 'error', message: msg, ip: req.ip });
+        const cur = (job.steps || []).find(st => st.status === 'running'); if (cur) cur.status = 'failed';
+        job.status = 'error'; job.phase = 'error'; job.error = msg; jobLog(job, '\n✗ ' + msg); job.finishedAt = Date.now();
+      }
+    })();
+  } catch (err) { gitRouteError(res, err, ctx); }
+});
+
+router.get('/:project/git/history', async (req, res) => {
+  try {
+    const project = req.params.project;
+    if (!validateProjectName(project)) return res.status(400).json({ error: 'Invalid project name' });
+    const ctx = await resolveProjectGitContext(project);
+    const serverId = (ctx && ctx.serverId) || 'local';
+    const rows = require('../db').stmts.getGitUpdates.all(serverId, project, Math.min(parseInt(req.query.limit, 10) || 50, 200));
+    res.json({ updates: rows.map(r => ({ ...r, files: r.files ? JSON.parse(r.files) : [] })) });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 router.post('/:project/git-sync', async (req, res) => {
   const project = req.params.project;
   try {

@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.71] - 2026-12-02
+
+### Added
+- **API: Update from Git** (the window comes next): `POST /api/compose/:project/git/preview` shows what an update would do (incoming commits, changed files, the server copy's own changes; also for another branch or an earlier commit), `POST .../git/update` runs the previewed Pull or Force pull (with backup) and optionally redeploys, `POST .../git/undo` restores a Force pull's backup, and `GET .../git/history` lists every update of the project.
+
+---
+
 ## [2.93.70] - 2026-12-02
 
 ### Added
