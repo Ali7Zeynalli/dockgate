@@ -135,3 +135,51 @@ test('engine: works only at the checkout\'s top level - a folder inside another 
   const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-plain-'));
   await assert.rejects(E.assertRoot(gitIn(plain)), e => e.statusCode === 400);
 });
+
+// ---------------------------------------------------------------- final review fixes
+test('engine: Undo keeps what changed after the force in a new backup (nothing is lost), and that Undo can be undone', async () => {
+  const r = setup();
+  r.commit('app.txt', 'v2\n');
+  const f = await E.fetch(r.git, { src: 'origin', branch: '' });
+  const fp = await E.forcePull(r.git, { target: f.fetched, now: NOW });
+  fs.writeFileSync(path.join(r.co, 'b.txt'), 'edited after the force\n');
+  const u = await E.undo(r.git, { backup: fp.backup, now: new Date('2026-12-02T16:00:00Z') });
+  assert.ok(u.backup && u.backup.branch && u.backup.patch, 'the state before the undo is kept');
+  assert.notEqual(u.backup.branch, fp.backup.branch);
+  assert.equal(r.read('b.txt'), 'b1\n');
+  await E.undo(r.git, { backup: u.backup, now: new Date('2026-12-02T16:00:01Z') });
+  assert.equal(r.read('b.txt'), 'edited after the force\n', 'undoing the undo brings the edit back');
+});
+
+test('engine: two backups in the same second get two names - the first is not overwritten', async () => {
+  const r = setup();
+  const a = await E.forcePull(r.git, { target: r.head(), now: NOW });
+  const b = await E.forcePull(r.git, { target: r.head(), now: NOW });
+  assert.notEqual(a.backup.branch, b.backup.branch);
+});
+
+test('engine: a file here where the update adds a folder of the same name is in the way - Pull and Force pull refuse, it stays', async () => {
+  const r = setup();
+  fs.writeFileSync(path.join(r.src, '.gitignore'), 'data\n'); run(r.src, 'add', '.gitignore'); run(r.src, 'commit', '-qm', 'ignore data'); run(r.src, 'push', '-q', r.bare, 'HEAD:main');
+  const f0 = await E.fetch(r.git, { src: 'origin', branch: '' }); await E.pull(r.git, { fetched: f0.fetched });
+  fs.writeFileSync(path.join(r.co, 'data'), 'ignored file\n');
+  fs.writeFileSync(path.join(r.co, 'logs'), 'untracked file\n');
+  fs.mkdirSync(path.join(r.src, 'data')); fs.writeFileSync(path.join(r.src, 'data', 'seed.sql'), 'seed\n');
+  fs.mkdirSync(path.join(r.src, 'logs')); fs.writeFileSync(path.join(r.src, 'logs', 'a.log'), 'x\n');
+  run(r.src, 'add', '-f', 'data/seed.sql', 'logs/a.log'); run(r.src, 'commit', '-qm', 'folders'); run(r.src, 'push', '-q', r.bare, 'HEAD:main');
+  const f = await E.fetch(r.git, { src: 'origin', branch: '' });
+  const p = await E.preview(r.git, { fetched: f.fetched });
+  assert.equal(p.canPull, false, p.reason);
+  assert.deepEqual([...p.untrackedInTheWay].sort(), ['data', 'logs']);
+  await assert.rejects(E.forcePull(r.git, { target: f.fetched, now: NOW }), e => e.statusCode === 409);
+  assert.equal(r.read('data'), 'ignored file\n'); assert.equal(r.read('logs'), 'untracked file\n');
+});
+
+test('engine: an untracked folder where the update adds a file of the same name is in the way too', async () => {
+  const r = setup();
+  fs.mkdirSync(path.join(r.co, 'cache')); fs.writeFileSync(path.join(r.co, 'cache', 'x'), 'mine\n');
+  r.commit('cache', 'now a file\n');
+  const f = await E.fetch(r.git, { src: 'origin', branch: '' });
+  const p = await E.preview(r.git, { fetched: f.fetched });
+  assert.equal(p.canPull, false); assert.deepEqual([...p.untrackedInTheWay], ['cache']);
+});

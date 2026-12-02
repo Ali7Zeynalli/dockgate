@@ -2,6 +2,48 @@
 
 ---
 
+## [2.93.81] - 2026-12-02
+
+### Fixed
+- **Two Git updates of one stack could run at the same time.** The same update sent twice (a double click), or a webhook / schedule arriving during an update, ran git twice on the same folder: a second backup, or a failure on git's `index.lock`. Now one Git update runs per stack at a time; the other is refused with "A Git update of ... is running" (a preview is used once).
+
+---
+
+## [2.93.80] - 2026-12-02
+
+### Fixed
+- **Access errors lost their hint** (since 2.93.72). When the repository refused DockGate (an expired token, no SSH key), Sync, Pull, the schedule, the webhook and the Update from Git window showed only git's text again. They now say what to do, as before: Git > Access... on the stack's page.
+
+---
+
+## [2.93.79] - 2026-12-02
+
+### Fixed
+- **Skipped updates filled the Git history.** A schedule that could not update a stack (its copy has changes of its own) wrote a new "skipped" row every run, and after a day or two the rows with **Undo** were out of reach. The same refusal again - same commits, same reason - no longer adds a row; a new commit upstream does.
+
+---
+
+## [2.93.78] - 2026-12-02
+
+### Fixed
+- **Go back was undone by the next scheduled sync.** After going back to an earlier commit (or an Undo), the schedule, a webhook or Update all pulled the newer commit again within the hour. Now such a stack is **held** at the commit it was put back to: automatic updates leave it (and report it as held, not as a failure), the Git tab shows the hold, and an update by hand in Update from Git ends it.
+
+---
+
+## [2.93.77] - 2026-12-02
+
+### Fixed
+- **An update could delete a file outside Git that was in the way of a new folder.** When the new commits add a folder (say `data/seed.sql`) and the server has a file outside Git with that folder's name (`data`, even an ignored one), Pull or Force pull removed the file. Such files - and a folder outside Git where the update adds a file of that name - now block the update with their names, and nothing is changed.
+
+---
+
+## [2.93.76] - 2026-12-02
+
+### Fixed
+- **Undo of a Force pull could lose changes made after it.** Undo went back to the backup without keeping what the copy had at that moment, so a file edited on the server after the Force pull was lost. Undo now keeps the current state in a new backup first (it shows in the history, so an Undo can be undone too). Two backups made in the same second also get two names instead of the second replacing the first.
+
+---
+
 ## [2.93.75] - 2026-12-02
 
 ### Added

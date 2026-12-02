@@ -175,8 +175,9 @@ async function runGitSync(serverId, p) {
   const deployed = r.filter(x => x.status === 'deployed');
   // skipped: the server copy has its own changes, a schedule never forces - someone has to look (Update from Git)
   const skipped = r.filter(x => x.status === 'skipped');
+  const held = r.filter(x => x.status === 'held'); // put back by hand on purpose - not a failure
   const msg = [deployed.length ? `deployed ${deployed.map(x => `${x.project} ${x.commit}`).join(', ')}` : '', r.filter(x => x.status === 'unchanged').length ? `${r.filter(x => x.status === 'unchanged').length} without a new commit` : '',
-    skipped.length ? `skipped ${skipped.map(x => x.project).join(', ')} (the server copy has its own changes - open Update from Git)` : '', failed.map(x => `${x.project}: ${x.message}`).join('; ')].filter(Boolean).join(', ');
+    skipped.length ? `skipped ${skipped.map(x => x.project).join(', ')} (the server copy has its own changes - open Update from Git)` : '', held.length ? `held ${held.map(x => x.project).join(', ')} (put back by hand)` : '', failed.map(x => `${x.project}: ${x.message}`).join('; ')].filter(Boolean).join(', ');
   return { ok: !failed.length && !skipped.length, message: msg || 'nothing to do' };
 }
 

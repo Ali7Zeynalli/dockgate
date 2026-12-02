@@ -92,7 +92,9 @@ test('git window: Pull refused when the file changed here too; Force pull keeps 
   const uj = await waitJob(undo.body.jobId);
   assert.strictEqual(uj.status, 'done', uj.log);
   assert.strictEqual(p.read('app.txt'), 'edited here\n');
-  assert.strictEqual((await history('gw2'))[0].mode, 'undo');
+  const urow = (await history('gw2'))[0];
+  assert.strictEqual(urow.mode, 'undo');
+  assert.match(urow.backup_branch || '', /^dockgate-backup-/, 'the undo kept what the copy had - it can be undone too');
 });
 
 test('git window: a preview is refused when the checkout changed after it', async () => {
@@ -209,4 +211,85 @@ test('engine everywhere: a Git sync schedule names the skipped project in its re
   const r = await SCH.runOne(id, { manual: true });
   assert.strictEqual(r.result.ok, false, 'a project that could not update needs attention');
   assert.match(r.result.message, /skipped gw12/);
+});
+
+// ---------------------------------------------------------------- final review fixes
+test('hold: after Go back the schedule and the webhook leave the project where it is, until an update by hand', async () => {
+  const p = managed('gw13');
+  const m = p.meta(); fs.writeFileSync(path.join(p.dir, '.dockgate-git.json'), JSON.stringify({ ...m, secret: 'k3y' }));
+  const c2 = p.push('v2\n');
+  const pv = (await request(app).post(api('gw13/git/preview')).send({})).body;
+  await update('gw13', { previewId: pv.previewId, mode: 'pull' });
+  const row = (await history('gw13'))[0];
+  const back = (await request(app).post(api('gw13/git/preview')).send({ target: row.from_commit })).body;
+  await update('gw13', { previewId: back.previewId, mode: 'force' });
+  assert.strictEqual(p.head(), p.c1);
+  const h = (await request(app).get(api('gw13/git/history'))).body;
+  assert.strictEqual(h.hold && h.hold.commit, p.c1, 'the Git tab knows the project is held');
+  const out = await compose.scheduledGitSync('local', ['gw13']);
+  assert.strictEqual(out[0].status, 'held', JSON.stringify(out));
+  const wh = await request(app).post(api('webhook/gw13') + '?key=k3y').send({});
+  assert.strictEqual(wh.status, 200); assert.strictEqual(wh.body.held, true);
+  assert.strictEqual(p.head(), p.c1, 'still where it was put back');
+  const n = (await history('gw13')).length;
+  await compose.scheduledGitSync('local', ['gw13']);
+  assert.strictEqual((await history('gw13')).length, n, 'a held project adds no rows');
+  const again = (await request(app).post(api('gw13/git/preview')).send({})).body;
+  await update('gw13', { previewId: again.previewId, mode: 'pull' });
+  assert.strictEqual(p.head(), c2);
+  assert.strictEqual((await request(app).get(api('gw13/git/history'))).body.hold, null, 'an update by hand ends the hold');
+});
+
+test('history: the same skip again (same commit, same reason) is not a new row - the Undo rows stay in reach', async () => {
+  const p = managed('gw14');
+  p.push('v2\n'); diverge(p);
+  await compose.scheduledGitSync('local', ['gw14']);
+  await compose.scheduledGitSync('local', ['gw14']);
+  await compose.scheduledGitSync('local', ['gw14']);
+  const h = await history('gw14');
+  assert.strictEqual(h.filter(r => r.result === 'skipped').length, 1, JSON.stringify(h.map(r => [r.result, r.message])));
+  p.push('v3\n');
+  await compose.scheduledGitSync('local', ['gw14']);
+  assert.strictEqual((await history('gw14')).filter(r => r.result === 'skipped').length, 2, 'a new commit upstream is a new row');
+});
+
+test('access errors keep saying what to do (Git > Access...) in Sync and in the preview', async () => {
+  const p = managed('gw15');
+  sh(p.dir, 'git remote set-url origin /nonexistent/r.git');
+  const r = await request(app).post(api('gw15/git-sync')).send({});
+  const job = await waitJob(r.body.jobId);
+  assert.strictEqual(job.status, 'error');
+  assert.match(job.error, /Git > Access/, job.error);
+  const pv = await request(app).post(api('gw15/git/preview')).send({});
+  assert.match(pv.body.error, /Git > Access/, pv.body.error);
+});
+
+test('one Git update at a time per stack: the same preview sent twice at once starts one update - one backup, no index.lock', async () => {
+  const p = managed('gw16');
+  p.push('v2\n');
+  fs.writeFileSync(path.join(p.dir, 'app.txt'), 'edited here\n');
+  const pv = (await request(app).post(api('gw16/git/preview')).send({})).body;
+  const [a, b] = await Promise.all([
+    request(app).post(api('gw16/git/update')).send({ previewId: pv.previewId, mode: 'force' }),
+    request(app).post(api('gw16/git/update')).send({ previewId: pv.previewId, mode: 'force' }),
+  ]);
+  // the first takes the lock and uses up the preview at once: the second is refused (409 busy, or 410 preview used)
+  const st = [a.status, b.status].sort();
+  assert.strictEqual(st[0], 200, JSON.stringify([a.body, b.body]));
+  assert.ok([409, 410].includes(st[1]), JSON.stringify([a.body, b.body]));
+  const job = await waitJob((a.status === 200 ? a : b).body.jobId);
+  assert.strictEqual(job.status, 'done', job.log);
+  assert.strictEqual(sh(p.dir, 'git branch --list "dockgate-backup-*"').split('\n').filter(Boolean).length, 1, 'one backup');
+});
+
+test('one Git update at a time per stack: a webhook while an update runs is refused (409), not run beside it', async () => {
+  const p = managed('gw17');
+  const m = p.meta(); fs.writeFileSync(path.join(p.dir, '.dockgate-git.json'), JSON.stringify({ ...m, secret: 'k3y' }));
+  p.push('v2\n');
+  const pv = (await request(app).post(api('gw17/git/preview')).send({})).body;
+  const u = await request(app).post(api('gw17/git/update')).send({ previewId: pv.previewId, mode: 'pull', redeploy: true });
+  assert.strictEqual(u.status, 200);
+  const w = await request(app).post(api('webhook/gw17') + '?key=k3y').send({});
+  assert.strictEqual(w.status, 409, JSON.stringify(w.body));
+  await waitJob(u.body.jobId);
 });

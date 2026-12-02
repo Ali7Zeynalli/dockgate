@@ -75,11 +75,24 @@ async function localState(git) {
   return { changedHere, untracked: untracked.length };
 }
 
-/** Files the update adds that exist in the folder untracked or ignored - an update would write over them. */
+/**
+ * Untracked or ignored things in the folder an update would write over (git reset --hard does it silently):
+ * a file at a path the update adds, a file where the update needs a folder (it adds data/seed.sql, the folder has
+ * a file called data), or a folder where the update adds a file of that name. Returns those paths.
+ */
 async function untrackedInTheWay(git, files) {
   const added = files.filter(f => f.status === 'A').map(f => f.path).slice(0, MAX_IN_THE_WAY_CHECK);
   if (!added.length) return [];
-  return lines(await git(['ls-files', '--others', '-z', '--', ...added]).then(s => s.split('\0').join('\n')));
+  const candidates = new Set();
+  for (const p of added) {
+    const parts = p.split('/');
+    for (let i = 1; i <= parts.length; i++) candidates.add(parts.slice(0, i).join('/'));
+  }
+  // one call: the pathspecs list untracked / ignored files AT those paths and INSIDE folders of those names
+  const others = zParts(await git(['ls-files', '--others', '-z', '--', ...candidates]));
+  const hit = new Set(others.filter(o => candidates.has(o)));          // a file sits at an added path or a needed folder
+  for (const p of added) if (others.some(o => o.startsWith(p + '/'))) hit.add(p); // a folder sits where a file comes
+  return [...hit].sort();
 }
 
 /**
@@ -125,8 +138,12 @@ const stamp = (now) => { const d = new Date(now || Date.now()); const p = (n) =>
  * files as a patch inside .git (git writes it itself: --output, at --git-path). Returns { branch, patch|null }.
  */
 async function backup(git, now) {
-  const name = `dockgate-backup-${stamp(now)}`;
-  await git(['branch', '-f', name, 'HEAD']);
+  // a new name every time: two backups in the same second must not overwrite each other
+  let name = `dockgate-backup-${stamp(now)}`;
+  for (let i = 2; ; i++) {
+    try { await git(['branch', name, 'HEAD']); break; }
+    catch (e) { if (i > 50) throw httpError(500, `Could not make a backup branch: ${gitText(e)}`); name = `dockgate-backup-${stamp(now)}-${i}`; }
+  }
   const dirty = lines(await git(['status', '--porcelain=v1', '--untracked-files=no']));
   let patch = null;
   if (dirty.length) {
@@ -148,14 +165,18 @@ async function forcePull(git, { target, now }) {
   return { before: p.head, after: (await git(['rev-parse', 'HEAD'])).trim(), backup: b };
 }
 
-/** Undo a force: back to the backup branch, then the saved uncommitted changes on top. */
-async function undo(git, { backup: b }) {
+/**
+ * Undo a force: back to the backup branch, then the saved uncommitted changes on top. What the copy has now (also
+ * changes made after the force) is kept in a new backup first, so an Undo loses nothing and can itself be undone.
+ */
+async function undo(git, { backup: b, now }) {
   if (!b || !b.branch) throw httpError(400, 'This update kept no backup');
   try { await git(['rev-parse', '--verify', `refs/heads/${b.branch}`]); } catch (e) { throw httpError(410, `The backup ${b.branch} is not in this checkout any more`); }
   const before = (await git(['rev-parse', 'HEAD'])).trim();
+  const kept = await backup(git, now);
   await git(['reset', '--hard', b.branch]);
-  if (b.patch) { try { await git(['apply', '--binary', b.patch]); } catch (e) { throw httpError(409, `Back at ${b.branch}, but the saved changes did not apply: ${gitText(e)}`); } }
-  return { before, after: (await git(['rev-parse', 'HEAD'])).trim() };
+  if (b.patch) { try { await git(['apply', '--binary', b.patch]); } catch (e) { throw httpError(409, `Back at ${b.branch}, but the saved changes did not apply: ${gitText(e)} (what the copy had before the undo is in ${kept.branch})`); } }
+  return { before, after: (await git(['rev-parse', 'HEAD'])).trim(), backup: kept };
 }
 
 /** Change the checkout to `branch` at `fetched`. Without force it refuses local changes (git's own check). */
