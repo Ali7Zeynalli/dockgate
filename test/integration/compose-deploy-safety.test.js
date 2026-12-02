@@ -291,3 +291,14 @@ test('sync: a project deployed with the branch field left empty follows the repo
   assert.doesNotMatch(String(job.error || ''), /couldn't find remote ref/, job.log);
   assert.strictEqual(p.head(), c2);
 });
+
+test('sync, connected local project: with a remote server in the header, Compose still runs on the local daemon', async () => {
+  const p = connectedGitProject('conn3');
+  p.push('v2\n');
+  dockerService.setActiveServer('srvb');
+  try {
+    const job = await syncJob('conn3');
+    assert.match(job.log, /docker compose/, `reached the compose step: ${job.log}`);
+    assert.doesNotMatch(String(job.error || ''), /key-based SSH server/, 'not sent to the remote server in the header');
+  } finally { dockerService.setActiveServer('local'); }
+});

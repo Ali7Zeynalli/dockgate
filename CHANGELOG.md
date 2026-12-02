@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.67] - 2026-12-02
+
+### Fixed
+- **Sync of a project connected to Git on this host could start it on another server.** For a project adopted or connected from a folder (and for Pull of a folder path), the Compose start read the server from the header at that moment; with another server in the header (or a switch during the pull) the containers started there. Local projects now always start on DockGate's own Docker.
+
+---
+
 ## [2.93.66] - 2026-12-02
 
 ### Fixed

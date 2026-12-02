@@ -2534,7 +2534,8 @@ router.post('/:project/git-sync', async (req, res) => {
         if (server) {
           await remoteCompose.runComposeInRemoteDir(server, workingDir, project, upArgs, stream);
         } else {
-          await runCompose(project, upArgs, workingDir, stream);
+          // a local project runs on the local daemon even when the header shows (or switches to) another server
+          await dockerService.withServer('local', () => runCompose(project, upArgs, workingDir, stream));
         }
         setStep(job, 'up', 'done');
 
@@ -2773,7 +2774,7 @@ router.post('/git-pull-path', async (req, res) => {
           if (server) {
             await remoteCompose.runComposeInRemoteDir(server, composeDir, path.posix.basename(root), ['-f', composeFileBase, 'up', '-d', '--build', '--force-recreate'], stream);
           } else {
-            await runCompose(path.basename(root), ['-f', composeFileBase, 'up', '-d', '--build', '--force-recreate'], composeDir, stream);
+            await dockerService.withServer('local', () => runCompose(path.basename(root), ['-f', composeFileBase, 'up', '-d', '--build', '--force-recreate'], composeDir, stream));
           }
           setStep(job, 'up', 'done');
         }
