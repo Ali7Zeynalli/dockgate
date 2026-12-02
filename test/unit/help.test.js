@@ -16,6 +16,14 @@ test('index follows guide/README.md; every page it names exists', () => {
   assert.ok(i.groups.some(g => g.pages.some(p => p.doc === 'proxies')));
 });
 
+test('Servers > Users is in the guide: search finds its section, the page title names it', () => {
+  const r = H.search('add a key remove a key servers users fingerprint');
+  assert.ok(r.length);
+  assert.equal(r[0].doc, 'servers');
+  assert.equal(r[0].anchor, 'users');
+  assert.match(H.doc('servers').title, /Users/);
+});
+
 test('a page by name only; no way out of the guide folder', () => {
   assert.match(H.doc('proxies').title, /Proxies/);
   for (const bad of ['../package', '..%2fserver', 'proxies.md', '', 'a/b']) assert.throws(() => H.doc(bad), /Not a guide page|not found/);

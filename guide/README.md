@@ -48,7 +48,7 @@ The pages follow the sidebar, so the name you see on screen is the name of the p
 
 ## Servers
 
-- [Servers > Servers, SSH keys, Edge agent](servers.md) - add a server, host keys, deploy keys, the outbound agent
+- [Servers > Servers, Users, SSH keys, Edge agent](servers.md) - add a server, host keys, users and one SSH key across servers, deploy keys, the outbound agent
 - [Edge agent > How DockGate commands it, safely](agent-security.md) - signed rules and commands, no port, what the agent may do
 - [Server > Status, Security, System, Software, Automation](server-console.md) - the server in use: state, graphs and alerts, SSH access, users, firewall, fail2ban, names and network, time, disks, kernel, setup, services, Docker engine, updates, cron, timers, scripts, schedules
 

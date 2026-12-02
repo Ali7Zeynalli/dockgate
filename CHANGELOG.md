@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.55] - 2026-12-02
+
+### Fixed
+- **Help: Servers > Users was missing from the guide.** The Servers page of the guide now has a Users section (the table, Add a key..., Remove a key..., what is never removed, locked and unreadable servers) and its errors with fixes; the access password notes say it covers Servers > Users too.
+
+---
+
 ## [2.93.54] - 2026-12-02
 
 ### Fixed
