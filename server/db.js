@@ -339,6 +339,7 @@ migrate(`CREATE TABLE IF NOT EXISTS users_watch (
   last_root_login INTEGER,
   checked_at INTEGER NOT NULL
 )`);
+migrate('ALTER TABLE users_watch ADD COLUMN target TEXT'); // host:port - another machine behind the same id starts a new picture
 insertHealthRule.run('compose_autoscale', 'Auto Scaling changed a Compose service, or the server was full', 0, 1, '{}');
 // "Newer image available" is opt-in: it was just inserted by defaultRules (enabled = 1) on databases that
 // did not have it yet - turn it off once, then leave it to the user.
@@ -487,9 +488,10 @@ const stmts = {
   insertGeneratedKey: db.prepare('INSERT INTO generated_keys (server_id, username, fingerprint, key_path) VALUES (?, ?, ?, ?)'),
   getGeneratedKeys: db.prepare('SELECT * FROM generated_keys WHERE server_id = ?'),
   getUsersWatch: db.prepare('SELECT * FROM users_watch WHERE server_id = ?'),
-  setUsersWatch: db.prepare('INSERT OR REPLACE INTO users_watch (server_id, users, last_root_login, checked_at) VALUES (?, ?, ?, ?)'),
+  setUsersWatch: db.prepare('INSERT OR REPLACE INTO users_watch (server_id, users, last_root_login, checked_at, target) VALUES (?, ?, ?, ?, ?)'),
+  deleteUsersWatch: db.prepare('DELETE FROM users_watch WHERE server_id = ?'),
   // DockGate's own user / key changes on a server since a time (created_at is "YYYY-MM-DD HH:MM:SS" UTC)
-  getUserAuditSince: db.prepare("SELECT action, details FROM activity WHERE server = ? AND created_at >= ? AND (action LIKE 'user-%' OR action = 'deploy-user')"),
+  getUserAuditSince: db.prepare("SELECT action, details FROM activity WHERE server = ? AND created_at >= ? AND (action LIKE 'user-%' OR action LIKE 'deploy-user%')"), // deploy-user-failed leaves the user too
   renameGeneratedKeys: db.prepare('UPDATE generated_keys SET username = ? WHERE server_id = ? AND username = ?'), // Users > Rename
   getGeneratedKey: db.prepare('SELECT * FROM generated_keys WHERE server_id = ? AND username = ? AND fingerprint = ?'),
   deleteGeneratedKey: db.prepare('DELETE FROM generated_keys WHERE id = ?'),

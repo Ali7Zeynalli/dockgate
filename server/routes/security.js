@@ -260,7 +260,11 @@ router.post('/:id/users', send(async (req) => {
   else if (keyMode === 'generate') { gen = generateKey(row.id, name); keys = [gen.pub]; }
   else if (keyMode !== 'none') throw P.httpError(400, 'keyMode must be generate, paste or none');
   try { await runOrThrow(row, plans.createUserPlan({ username: name, sudo: !!sudo, docker: !!docker, keys }), `Create user ${name}`); }
-  catch (e) { if (gen) removeKeyFile(gen.privatePath); throw e; }
+  catch (e) {
+    if (gen) removeKeyFile(gen.privatePath);
+    audit(req, row, 'user-create-failed', { name }); // the account may exist already (a later step failed) - DockGate's, not "outside"
+    throw e;
+  }
   if (gen) stmts.insertGeneratedKey.run(row.id, name, gen.pub.fingerprint, gen.privatePath);
   audit(req, row, 'user-create', { name, sudo: !!sudo, docker: !!docker, keyMode });
   return { success: true, generated: gen ? { fingerprint: gen.pub.fingerprint } : null };

@@ -2,6 +2,17 @@
 
 ---
 
+## [2.93.36] - 2026-12-02
+
+### Fixed
+- **A look at a server that timed out or could not use sudo was taken as "no users, no keys"**: the next good look then alerted every account as "added outside DockGate". A look that did not finish now changes nothing; a key file that could not be read keeps its last known keys.
+- **A key with a forced command such as `command="/bin/bash"` was not watched** (it is a full shell). Only git-hosting keys (gitlab-shell, Gitea, Forgejo, Gogs, gitolite, git-shell) are left out now.
+- No duplicate alerts when a look takes longer than 10 minutes; a server is not looked at while a DockGate job is changing it; a failed deploy-user wizard or Add user counts as DockGate's own change; another machine behind the same server id (or a deleted and re-added server) starts a new picture.
+- Root logins are read from journald (root-run sshd only, precise times) whenever it answers, looking 30 minutes back so a server clock behind DockGate's does not hide one; a root key connection whose key DockGate cannot read turns root-login alerts off for that server.
+- One message per kind and server per look (with a list), retried when sending fails; Telegram text is escaped (a user name like `x<y` no longer stops the alert); one `sudo` call per look instead of one per user; a server that cannot be reached is logged once, not every 10 minutes; servers with notifications off are not looked at.
+
+---
+
 ## [2.93.35] - 2026-12-02
 
 ### Added
@@ -12,7 +23,7 @@
 ## [2.93.34] - 2026-12-02
 
 ### Added
-- **Account alerts** (Settings > Notifications, all on): *Root logged in over SSH*, *User account added outside DockGate* and *SSH keys changed outside DockGate*. Every SSH server is looked at every few minutes with one light read (no sudo log noise); changes DockGate made itself and its own root logins are left out (when DockGate logs in as root with a password, root logins cannot be told apart and are not alerted). Keys with a forced command (git hosting) are not counted. The first look of a server only remembers what is there.
+- **Account alerts** (Settings > Notifications, all on): *Root logged in over SSH*, *User account added outside DockGate* and *SSH keys changed outside DockGate*. Every SSH server is looked at every few minutes with one light read (no `sudo -l`); changes DockGate made itself and its own root logins are left out (when DockGate logs in as root with a password, root logins cannot be told apart and are not alerted). The first look of a server only remembers what is there.
 
 ---
 

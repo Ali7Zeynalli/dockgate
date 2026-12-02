@@ -382,6 +382,7 @@ router.delete('/:id', (req, res) => {
     stmts.deleteServer.run(id);
     require('../ssh-pool').invalidate(id); // close any pooled SSH connection to the removed server
     try { stmts.deleteHostMetrics.run(id); } catch (e) { console.warn('[host-metrics] cleanup failed:', e.message); }
+    try { stmts.deleteUsersWatch.run(id); } catch (e) { console.warn('[users-watch] cleanup failed:', e.message); } // its account-alert picture
     try { stmts.deleteAlertOverrides.run(id); require('../notifications/health-monitor').forget(id); } catch (e) { /* best effort */ }
     try { require('../schedules').q.delServer.run(id); } catch (e) { /* best effort */ }
     try { require('../honeypot-fleet').forget(id); } catch (e) { /* best effort */ }
