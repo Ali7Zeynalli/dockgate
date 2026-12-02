@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.85] - 2026-12-02
+
+### Added
+- **"Files live" in every new-project flow.** Deploy from Git, Deploy from folder and the compose editor (also for app templates) ask where the files live on DockGate's own host: **On this host** (`/opt/stacks/<name>`, or another folder inside it - the default when it is mounted) or **In DockGate** (with the note that `./data` bind mounts do not reach the host there). On an SSH server the files live in the server's folder. The remote banner and the Git deploy text now say what really happens (the server clones and runs the project).
+
+---
+
 ## [2.93.84] - 2026-12-02
 
 ### Added
