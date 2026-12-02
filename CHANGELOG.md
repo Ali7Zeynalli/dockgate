@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.77] - 2026-12-02
+
+### Fixed
+- **An update could delete a file outside Git that was in the way of a new folder.** When the new commits add a folder (say `data/seed.sql`) and the server has a file outside Git with that folder's name (`data`, even an ignored one), Pull or Force pull removed the file. Such files - and a folder outside Git where the update adds a file of that name - now block the update with their names, and nothing is changed.
+
+---
+
 ## [2.93.76] - 2026-12-02
 
 ### Fixed

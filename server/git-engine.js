@@ -75,11 +75,24 @@ async function localState(git) {
   return { changedHere, untracked: untracked.length };
 }
 
-/** Files the update adds that exist in the folder untracked or ignored - an update would write over them. */
+/**
+ * Untracked or ignored things in the folder an update would write over (git reset --hard does it silently):
+ * a file at a path the update adds, a file where the update needs a folder (it adds data/seed.sql, the folder has
+ * a file called data), or a folder where the update adds a file of that name. Returns those paths.
+ */
 async function untrackedInTheWay(git, files) {
   const added = files.filter(f => f.status === 'A').map(f => f.path).slice(0, MAX_IN_THE_WAY_CHECK);
   if (!added.length) return [];
-  return lines(await git(['ls-files', '--others', '-z', '--', ...added]).then(s => s.split('\0').join('\n')));
+  const candidates = new Set();
+  for (const p of added) {
+    const parts = p.split('/');
+    for (let i = 1; i <= parts.length; i++) candidates.add(parts.slice(0, i).join('/'));
+  }
+  // one call: the pathspecs list untracked / ignored files AT those paths and INSIDE folders of those names
+  const others = zParts(await git(['ls-files', '--others', '-z', '--', ...candidates]));
+  const hit = new Set(others.filter(o => candidates.has(o)));          // a file sits at an added path or a needed folder
+  for (const p of added) if (others.some(o => o.startsWith(p + '/'))) hit.add(p); // a folder sits where a file comes
+  return [...hit].sort();
 }
 
 /**
