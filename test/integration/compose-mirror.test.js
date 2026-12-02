@@ -21,7 +21,8 @@ stmts.insertServer.run('srvm', 'ssh', SERVER.host, 22, 'deploy', null, null, nul
 remoteCompose.getActiveRemoteServer = () => SERVER;
 remoteCompose.resolveRemotePath = async (s, p) => String(p).replace(/^~\//, '/home/deploy/');
 const composeCalls = [];
-remoteCompose.runComposeInRemoteDir = async (s, cwd, proj, args) => { composeCalls.push({ cwd, proj, args: args.join(' ') }); return ''; };
+const configFor = {}; // server folder -> its `compose config --format json`
+remoteCompose.runComposeInRemoteDir = async (s, cwd, proj, args) => { composeCalls.push({ cwd, proj, args: args.join(' ') }); return args.includes('--format') ? `WARN a warning line\n${JSON.stringify(configFor[cwd] || { services: {} })}` : ''; };
 remoteCompose.execRemote = async () => ({ code: 0, stdout: '', stderr: '' }); // the server's folders are empty
 remoteCompose.checkComposeAvailable = async () => true;
 dockerService.getComposeProject = async () => ({ total: 0 });
@@ -250,4 +251,60 @@ test('kept in DockGate: Redeploy a version from the history writes it into DockG
   assert.strictEqual(job.status, 'done', job.log);
   assert.match(fs.readFileSync(path.join(p.dir, 'docker-compose.yml'), 'utf8'), /httpd/, 'DockGate\'s copy has that version');
   assert.match(fs.readFileSync(path.join(p.there, 'docker-compose.yml'), 'utf8'), /httpd/, 'and the server got it');
+});
+
+// ---------------------------------------------------------------- Task 7: Move files between an SSH server and DockGate
+const PM = require('../../server/project-move');
+/** The server folder's files the way the move lists them (stands in for find + stat over SSH). */
+composeRoutes.moveRemoteList = async (server, root) => {
+  const base = serverDir(root), out = [];
+  const walk = (d, rel) => { for (const n of fs.readdirSync(d)) { const a = path.join(d, n), r = rel ? `${rel}/${n}` : n; if (fs.statSync(a).isDirectory()) walk(a, r); else out.push({ rel: r, size: fs.statSync(a).size, mode: fs.statSync(a).mode & 0o777 }); } };
+  walk(base, '');
+  return out;
+};
+
+test('bindSourcesUnder: only bind mounts inside the project folder, relative to it', () => {
+  const cfg = { services: { db: { volumes: [{ type: 'bind', source: '/srv/p/data', target: '/x' }, { type: 'volume', source: 'pg', target: '/y' }] },
+    web: { volumes: [{ type: 'bind', source: '/srv/p/nginx.conf', target: '/z' }, { type: 'bind', source: '/etc/hosts', target: '/h' }, { type: 'bind', source: '/srv/p', target: '/app' }] } } };
+  assert.deepStrictEqual(PM.bindSourcesUnder(JSON.stringify(cfg), '/srv/p'), ['data', 'nginx.conf']);
+});
+
+test('move: an SSH server project to DockGate - code and .git come over, the data folder of a bind mount stays on the server', async () => {
+  dockerService.setActiveServer('srvm');
+  const remote = '/srv/onsrv';
+  const there = serverDir(remote);
+  for (const [rel, text] of Object.entries({ 'docker-compose.yml': 'services: {}\n', 'run.sh': '#!/bin/sh\n', '.git/HEAD': 'ref: refs/heads/main\n', 'data/db.sqlite': 'DATA' })) { fs.mkdirSync(path.dirname(path.join(there, rel)), { recursive: true }); fs.writeFileSync(path.join(there, rel), text); }
+  fs.chmodSync(path.join(there, 'run.sh'), 0o755);
+  configFor[remote] = { services: { db: { volumes: [{ type: 'bind', source: `${remote}/data`, target: '/data' }] } } };
+  writeDeployMeta('onsrv', { mode: 'remote', serverId: 'srvm', remotePath: remote, composeFile: 'docker-compose.yml', source: 'folder' });
+  const r = await request(app).post('/api/compose/onsrv/move').send({ to: 'dockgate' });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  const job = await waitJob(r.body.jobId);
+  assert.strictEqual(job.status, 'done', job.log);
+  const dir = managedDir('onsrv');
+  assert.ok(fs.existsSync(path.join(dir, 'docker-compose.yml')) && fs.existsSync(path.join(dir, '.git', 'HEAD')));
+  assert.strictEqual(fs.statSync(path.join(dir, 'run.sh')).mode & 0o777, 0o755);
+  assert.ok(!fs.existsSync(path.join(dir, 'data')), 'the data stays on the server');
+  const meta = JSON.parse(fs.readFileSync(path.join(dir, '.dockgate-deploy.json'), 'utf8'));
+  assert.deepStrictEqual([meta.primary, meta.mirrorRoot, meta.localDir], ['dockgate', remote, dir]);
+  const st = await request(app).get('/api/compose/onsrv/mirror');
+  assert.deepStrictEqual([st.body.upload.length, st.body.remove.length, st.body.drift.length], [0, 0, 0], 'in step: nothing to copy, no drift');
+  assert.strictEqual(fs.readFileSync(path.join(there, 'data/db.sqlite'), 'utf8'), 'DATA');
+});
+
+test('move: a project kept in DockGate back to its SSH server - files and .git uploaded, the records point at the server', async () => {
+  dockerService.setActiveServer('srvm');
+  const p = mirrored('backsrv', { 'docker-compose.yml': 'services: {}\n', '.git/HEAD': 'ref: refs/heads/main\n' });
+  await waitJob((await request(app).post('/api/compose/backsrv/up').send({})).body.jobId);
+  fs.writeFileSync(path.join(p.dir, 'docker-compose.yml'), 'services: {} # newer\n');
+  const r = await request(app).post('/api/compose/backsrv/move').send({ to: 'server' });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  const job = await waitJob(r.body.jobId);
+  assert.strictEqual(job.status, 'done', job.log);
+  assert.match(fs.readFileSync(path.join(p.there, 'docker-compose.yml'), 'utf8'), /newer/);
+  assert.ok(fs.existsSync(path.join(p.there, '.git', 'HEAD')), '.git is on the server now');
+  const meta = JSON.parse(fs.readFileSync(path.join(p.dir, '.dockgate-deploy.json'), 'utf8'));
+  assert.deepStrictEqual([meta.mode, meta.remotePath, meta.primary, meta.localDir, meta.mirrorRoot], ['remote', p.remote, undefined, undefined, undefined]);
+  assert.ok(!fs.existsSync(path.join(p.dir, 'docker-compose.yml')), 'DockGate\'s copy is set aside');
+  assert.strictEqual((await request(app).get('/api/compose/backsrv/mirror')).body.mirrored, false);
 });

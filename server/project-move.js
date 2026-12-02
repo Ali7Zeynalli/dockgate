@@ -36,4 +36,27 @@ function setAside(dir, stamp = Date.now()) {
   return aside;
 }
 
-module.exports = { hostDataCopyArgs, movableEntries, copyEntries, setAside };
+/**
+ * The bind-mount sources of a compose config (`compose config --format json`, warnings before the JSON allowed)
+ * that lie inside `root`, relative to it, sorted. Named volumes, paths outside and `root` itself are left out.
+ * Throws 400 when the config can not be read (a move must not guess which folders hold data).
+ */
+function bindSourcesUnder(configJson, root) {
+  let cfg = configJson;
+  if (typeof cfg === 'string') {
+    const s = cfg.indexOf('{'), e = cfg.lastIndexOf('}');
+    try { cfg = JSON.parse(cfg.slice(s, e + 1)); } catch (err) { throw Object.assign(new Error('The compose config of the project could not be read - fix the compose file first'), { statusCode: 400, cause: err }); }
+  }
+  const base = String(root).replace(/\/+$/, '');
+  const out = new Set();
+  for (const svc of Object.values((cfg && cfg.services) || {})) {
+    for (const v of (svc && svc.volumes) || []) {
+      if (!v || v.type !== 'bind' || typeof v.source !== 'string') continue;
+      const src = v.source.replace(/\/+$/, '');
+      if (src.startsWith(base + '/')) out.add(src.slice(base.length + 1));
+    }
+  }
+  return [...out].sort();
+}
+
+module.exports = { hostDataCopyArgs, movableEntries, copyEntries, setAside, bindSourcesUnder };

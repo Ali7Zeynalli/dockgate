@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.99] - 2026-12-03
+
+### Added
+- **Move files for SSH server projects, both ways.** *On the server -> In DockGate* copies the server folder's files (with `.git`) into DockGate, except the folders its bind mounts use - that data stays on the server and is never copied back; at most 5000 files / 200 MB, otherwise the biggest folders are named. *In DockGate -> On the server* copies DockGate's files and `.git` to the server folder (asking first when a file there was changed by hand), takes an access token out of the server's `.git/config`, and from then on Git runs on the server. Neither direction restarts the project; DockGate's old copy is kept aside until the project is deleted. Adopted projects and multi-stack deploys do not move.
+
+---
+
 ## [2.93.98] - 2026-12-03
 
 ### Added

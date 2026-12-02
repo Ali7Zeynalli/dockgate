@@ -65,13 +65,20 @@ function sshAdapter(server, root, deps = {}) {
       });
     },
     async put(rel, abs, mode) { return this.putAll([{ rel, abs, mode }]); },
-    async get(rel, abs) {
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
-      await sftpSession(server, (sftp) => new Promise((resolve, reject) => {
-        const ws = fs.createWriteStream(abs);
-        ws.on('close', resolve); ws.on('error', reject);
-        sftp.createReadStream(at(rel)).on('error', reject).pipe(ws);
-      }));
+    async get(rel, abs) { return this.getAll([{ rel, abs }]); },
+    /** Download [{ rel, abs }] over one SFTP session (a Move files of thousands of files is one handshake). */
+    async getAll(items) {
+      if (!items.length) return;
+      await sftpSession(server, async (sftp) => {
+        for (const i of items) {
+          fs.mkdirSync(path.dirname(i.abs), { recursive: true });
+          await new Promise((resolve, reject) => {
+            const ws = fs.createWriteStream(i.abs);
+            ws.on('close', resolve); ws.on('error', reject);
+            sftp.createReadStream(at(i.rel)).on('error', reject).pipe(ws);
+          });
+        }
+      });
     },
     async remove(rels) {
       for (const part of chunks(rels, BATCH)) await run(`cd ${shq(base)} && rm -f -- ${part.map(shq).join(' ')}`);

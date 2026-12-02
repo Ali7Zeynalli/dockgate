@@ -57,6 +57,15 @@ test('putAll: the parent folders made by one mkdir, the files written in one SFT
   assert.deepEqual(f.chmods, [{ path: '/srv/app/conf/a', mode: 0o644 }, { path: '/srv/app/conf/b', mode: 0o755 }]);
 });
 
+test('getAll: many files come down in one SFTP session, into their folders', async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'mssh-get-'));
+  let sessions = 0;
+  const sftp = async (server, fn) => { sessions++; return fn({ createReadStream: (p) => require('stream').Readable.from([`content of ${p}`]) }); };
+  await sshAdapter({ id: 's' }, '/srv/app', { exec: async () => ({ code: 0 }), sftp }).getAll([{ rel: 'a.yml', abs: path.join(d, 'a.yml') }, { rel: 'x/b', abs: path.join(d, 'x', 'b') }]);
+  assert.equal(sessions, 1);
+  assert.equal(fs.readFileSync(path.join(d, 'x', 'b'), 'utf8'), 'content of /srv/app/x/b');
+});
+
 test('remove: rm -f in the server folder with quoted names', async () => {
   const f = fakes();
   await sshAdapter({ id: 's' }, '/srv/app', { exec: f.exec, sftp: f.sftp }).remove(['old file.txt']);

@@ -3547,7 +3547,7 @@ router.post('/:project/move', async (req, res) => {
     if (to !== 'server' && to !== 'dockgate') return res.status(400).json({ error: 'to must be "server" or "dockgate"' });
     if (projectBusy(project)) return res.status(409).json({ error: `A job for ${project} is running - wait for it to finish` });
     const dm = readDeployMeta(project), gm = readGitMeta(project);
-    if (dm && dm.mode === 'remote') return res.status(400).json({ error: 'Moving the files of a project on an SSH server is not available yet' });
+    if (dm && dm.mode === 'remote') return startRemoteMove(req, res, { project, to, dm, gm });
     if (to !== 'server') return res.status(400).json({ error: `A project on this host moves to ${STACKS_DIR}; its files are not moved back into DockGate's folder (relative bind mounts would point at a folder the host does not see)` });
     const oldDir = managedDir(project);
     if (dm && dm.workingDir && path.resolve(dm.workingDir).startsWith(STACKS_DIR + path.sep)) return res.status(400).json({ error: `${project} is already in ${dm.workingDir}` });
@@ -3612,6 +3612,142 @@ async function runLocalMove(job, { project, dm, gm, oldDir, newDir, composeFile,
     } else jobLog(job, `DockGate now uses ${newDir}; the old files are still in ${oldDir}.`);
     job.status = 'error'; job.phase = 'error'; job.finishedAt = Date.now();
   }
+}
+
+// An SSH server project moving to DockGate brings at most this much (its data stays on the server anyway).
+const MOVE_MAX_FILES = 5000, MOVE_MAX_BYTES = 200 * 1024 * 1024;
+/** The files of a server folder: [{ rel, size, mode }] (find + stat over SSH) - replaced in tests. */
+router.moveRemoteList = async (server, root) => {
+  const r = await remoteCompose.execRemote(server, `cd ${remoteCompose.shq(root)} && find . -type f -exec stat -c '%s|%a|%n' {} +`);
+  if (r.code !== 0) throw Object.assign(new Error(`Listing ${root} on the server failed: ${String(r.stderr || r.stdout).trim()}`), { statusCode: 502 });
+  return String(r.stdout || '').split('\n').filter(Boolean).map(line => {
+    const [size, mode, ...name] = line.split('|');
+    return { rel: name.join('|').replace(/^\.\//, ''), size: Number(size) || 0, mode: parseInt(mode, 8) || 0o644 };
+  });
+};
+/** Regular files under dir as [{ rel, abs, mode }] (symlinks left out), rel prefixed with `prefix`. */
+function filesUnder(dir, prefix) {
+  const out = [];
+  const walk = (d, rel) => {
+    for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+      const abs = path.join(d, ent.name), r = `${rel}/${ent.name}`;
+      if (ent.isDirectory()) walk(abs, r); else if (ent.isFile()) out.push({ rel: r, abs, mode: fs.statSync(abs).mode & 0o777 });
+    }
+  };
+  walk(dir, prefix);
+  return out;
+}
+
+/** Move files of a project on an SSH server: On the server -> In DockGate, or back. Answers { jobId } or an error. */
+async function startRemoteMove(req, res, { project, to, dm, gm }) {
+  const server = require('../db').stmts.getServer.get(dm.serverId);
+  if (!server) return res.status(400).json({ error: `The server of ${project} ("${dm.serverId}") is not in DockGate any more` });
+  if (gm && gm.plan && Array.isArray(gm.plan.stacks) && gm.plan.stacks.length > 1) return res.status(400).json({ error: 'A project deployed as several stacks does not move as a whole yet' });
+  const mo = mirrorOf(project), choice = (req.body || {}).mirror;
+  if (to === 'dockgate') {
+    if (mo) return res.status(400).json({ error: `${project} is kept in DockGate already` });
+    if (dm.source === 'adopt') return res.status(400).json({ error: 'An adopted project is the server\'s own folder - it stays there' });
+    if (PM.movableEntries(managedDir(project)).length) return res.status(409).json({ error: `DockGate's folder of ${project} holds files already (${managedDir(project)})` });
+  } else {
+    if (!mo) return res.status(400).json({ error: `The files of ${project} are on the server already` });
+    try { await mirrorPrecheck(project, choice); } catch (err) { return res.status(err.statusCode || 500).json(errorBody(err)); }
+  }
+  gcDeployJobs();
+  const labels = to === 'dockgate'
+    ? { list: 'List the server folder', config: 'Find the data folders of its bind mounts', download: 'Copy the files into DockGate', records: 'Keep it in DockGate' }
+    : { copy: 'Copy DockGate\'s files to the server', git: 'Copy .git to the server', records: 'Keep it on the server', aside: 'Set DockGate\'s copy aside' };
+  const job = { id: crypto.randomBytes(8).toString('hex'), project, kind: 'move files', status: 'running', phase: 'starting', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null,
+    steps: Object.entries(labels).map(([id, label]) => ({ id, label, status: 'pending' })) };
+  deployJobs.set(job.id, job);
+  (to === 'dockgate' ? runServerToDockGate : runDockGateToServer)(job, { project, server, dm, gm, mo, choice, reqIp: req.ip });
+  res.json({ jobId: job.id, project });
+}
+
+/** Job steps of a move: one running at a time, the failed one marked. */
+function moveSteps(job) {
+  let current = null;
+  return {
+    step(id) { if (current) setStep(job, current, 'done'); current = id; setStep(job, id, 'running'); job.phase = id; },
+    done() { if (current) setStep(job, current, 'done'); current = null; job.status = 'done'; job.phase = 'done'; job.finishedAt = Date.now(); jobLog(job, '✓ Done'); },
+    fail(err) { if (current) setStep(job, current, 'failed'); job.error = (err.stderr || err.message || 'move failed').toString(); jobLog(job, '✗ ' + job.error); job.status = 'error'; job.phase = 'error'; job.finishedAt = Date.now(); },
+  };
+}
+
+/**
+ * On the server -> In DockGate: the server folder's files come into DockGate's folder (.git included), except the
+ * folders its bind mounts use (data stays on the server, never in the manifest). Nothing restarts: the server copy is
+ * the same. A failure before the records change removes what came down.
+ */
+async function runServerToDockGate(job, { project, server, dm, gm, reqIp }) {
+  const s = moveSteps(job), root = String(dm.remotePath).replace(/\/+$/, ''), dir = managedDir(project);
+  let recorded = false;
+  try {
+    s.step('list');
+    const files = await router.moveRemoteList(server, root);
+    s.step('config');
+    const out = await remoteCompose.runComposeInRemoteDir(server, root, project, ['-f', dm.composeFile || 'docker-compose.yml', 'config', '--format', 'json']);
+    const dataDirs = PM.bindSourcesUnder(out, root).filter(src => files.some(f => f.rel.startsWith(src + '/'))); // a file mount (nginx.conf) is config: it comes
+    if (dataDirs.length) jobLog(job, `Stays on the server (bind-mount data): ${dataDirs.join(', ')}`);
+    const take = files.filter(f => !dataDirs.some(d => f.rel.startsWith(d + '/')) && !/^\.dockgate-/.test(f.rel));
+    const bytes = take.reduce((n, f) => n + f.size, 0);
+    if (take.length > MOVE_MAX_FILES || bytes > MOVE_MAX_BYTES) {
+      const byTop = {};
+      for (const f of take) { const t = f.rel.split('/')[0]; byTop[t] = (byTop[t] || 0) + f.size; }
+      const big = Object.entries(byTop).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([n, b]) => `${n} (${Math.round(b / 1048576)} MB)`).join(', ');
+      throw Object.assign(new Error(`Too much to keep in DockGate: ${take.length} files, ${Math.round(bytes / 1048576)} MB (at most ${MOVE_MAX_FILES} files / ${MOVE_MAX_BYTES / 1048576} MB). Biggest: ${big}. Data belongs in a bind-mount folder or a volume.`), { statusCode: 400 });
+    }
+    take.forEach(f => Mirror.assertSafeRel(f.rel));
+    s.step('download');
+    const items = take.map(f => ({ rel: f.rel, abs: path.join(dir, f.rel), mode: f.mode }));
+    const adapter = router.mirrorAdapterFor(server, root);
+    if (adapter.getAll) await adapter.getAll(items); else for (const i of items) await adapter.get(i.rel, i.abs);
+    for (const i of items) fs.chmodSync(i.abs, i.mode || 0o644);
+    jobLog(job, `${items.length} file(s), ${Math.round(bytes / 1024)} KB copied into ${dir}`);
+    s.step('records');
+    Mirror.writeManifest(dir, Object.fromEntries([...Mirror.localFiles(dir)].map(([rel, f]) => [rel, f.sha]))); // the same as the server's: no drift
+    writeDeployMeta(project, { ...dm, primary: 'dockgate', localDir: dir, mirrorRoot: root });
+    if (gm) writeManagedGitMeta(project, { primary: 'dockgate', localDir: dir });
+    recorded = true;
+    s.done();
+    logAction({ sourceIp: reqIp, server: server.id, resourceId: project, resourceType: 'compose', resourceName: project, action: 'move-files', details: { to: 'dockgate', files: items.length } });
+  } catch (err) {
+    s.fail(err);
+    if (!recorded) { for (const n of PM.movableEntries(dir)) { try { fs.rmSync(path.join(dir, n), { recursive: true, force: true }); } catch (e) { jobLog(job, `Could not remove ${n}: ${e.message}`); } } }
+  }
+}
+
+/**
+ * In DockGate -> On the server: DockGate's files are copied (the request's drift choice), then .git, the records point
+ * at the server folder (Git runs there from now on) and DockGate's copy is set aside. Nothing restarts.
+ */
+async function runDockGateToServer(job, { project, server, dm, gm, mo, choice, reqIp }) {
+  const s = moveSteps(job), dir = mo.localDir, root = mo.mirrorRoot;
+  try {
+    s.step('copy');
+    await pushMirror({ server, localDir: dir, mirrorRoot: root }, { choice, onData: (c) => jobStream(job, c) });
+    s.step('git');
+    if (fs.existsSync(path.join(dir, '.git'))) {
+      const rm = await remoteCompose.execRemote(server, `rm -rf ${remoteCompose.shq(root + '/.git')}`);
+      if (rm.code !== 0) throw new Error(`Removing an old ${root}/.git failed: ${String(rm.stderr || rm.stdout).trim()}`);
+      const items = filesUnder(path.join(dir, '.git'), '.git');
+      const adapter = router.mirrorAdapterFor(server, root);
+      if (adapter.putAll) await adapter.putAll(items); else for (const i of items) await adapter.put(i.rel, i.abs, i.mode);
+      jobLog(job, `.git copied (${items.length} files)`);
+      // the checkout on the server is the project's own folder: no access token in its .git/config, the key for pulls
+      if (gm && gm.token && gm.repoUrl) await remoteCompose.runGitOnRemote(server, null, root, ['remote', 'set-url', 'origin', gm.repoUrl]);
+      if (gm && gm.keyId) await persistSshConfigForRepo(server, root, gm.keyId);
+    } else jobLog(job, 'Not a Git checkout.');
+    s.step('records');
+    const { primary, localDir, mirrorRoot, ...rest } = dm; // eslint-disable-line no-unused-vars
+    writeDeployMeta(project, { ...rest, mode: 'remote', serverId: server.id, remotePath: root });
+    if (gm) { const { primary: p2, localDir: l2, ...g } = gm; fs.writeFileSync(gitMetaPath(project), JSON.stringify({ ...g, deployMode: 'remote', remotePath: root, serverId: server.id }, null, 2), { mode: 0o600 }); } // eslint-disable-line no-unused-vars
+    fs.rmSync(path.join(dir, Mirror.MANIFEST), { force: true });
+    s.step('aside');
+    const aside = PM.setAside(dir);
+    jobLog(job, `DockGate's copy is kept in ${aside} until the project is deleted.`);
+    s.done();
+    logAction({ sourceIp: reqIp, server: server.id, resourceId: project, resourceType: 'compose', resourceName: project, action: 'move-files', details: { to: 'server' } });
+  } catch (err) { s.fail(err); }
 }
 
 router.scheduledGitSync = scheduledGitSync;
