@@ -585,7 +585,7 @@ Router.register('compose', async (content, params = {}) => {
       <div class="input-group"><label>Repository URL *</label><input class="input" id="gd-url" placeholder="https://github.com/user/repo"></div>
       <div class="input-group"><label>Branch (optional)</label><input class="input" id="gd-branch" placeholder="main"></div>
       <div class="input-group"><label>Project name *</label><input class="input" id="gd-name" placeholder="my-app"></div>
-      ${remote ? '' : '<div data-gd-place></div>'}
+      <div data-gd-place></div>
       ${remote ? `<div class="card" style="padding:9px 12px;background:var(--accent-dim)">
         <div style="font-weight:600;font-size:13px;margin-bottom:6px">Deploy target: remote server ⭐</div>
         <label class="text-xs text-muted">Folder on the server (files live &amp; run here)</label>
@@ -604,7 +604,7 @@ Router.register('compose', async (content, params = {}) => {
         <span class="text-xs text-muted" style="margin-top:4px;display:block">Use the SSH URL <code>git@github.com:owner/repo.git</code>, and add this key's public part to your Git host.</span>
         ${keys.length ? `<button type="button" class="btn btn-secondary btn-sm" id="gd-test" style="margin-top:6px;align-self:flex-start">Test key ↔ repo</button>` : ''}
       </div>
-      <div class="text-xs text-muted">${remote ? '<strong>Deploys to the active remote host</strong>: the server clones the repository into its folder and runs it there. ' : ''}DockGate clones the repo, then lets you <strong>choose which compose file(s)/services to deploy</strong> (multi-stack, like Deploy from folder). You'll get a <strong>webhook URL</strong> to auto-redeploy on push.</div>
+      <div class="text-xs text-muted">${remote ? '<strong>Deploys to the active remote host</strong>: the server clones the repository into its folder and runs it there (On the server), or DockGate clones it and copies the files to that folder before each deploy (In DockGate). ' : ''}DockGate clones the repo, then lets you <strong>choose which compose file(s)/services to deploy</strong> (multi-stack, like Deploy from folder). You'll get a <strong>webhook URL</strong> to auto-redeploy on push.</div>
     </div>`;
     const m = showModal('Deploy from Git', body, []);
     const root = m.overlay;
@@ -673,7 +673,7 @@ Router.register('compose', async (content, params = {}) => {
       };
 
       try {
-        const target = remote ? { mode: 'remote', remotePath: (root.querySelector('#gd-rpath')?.value || '').trim() } : readPlace();
+        const target = remote ? { mode: 'remote', remotePath: (root.querySelector('#gd-rpath')?.value || '').trim(), ...(readPlace() || {}) } : readPlace();
         const prep = await API.post('/compose/deploy-git-prepare', {
           project, repoUrl, branch: root.querySelector('#gd-branch').value.trim(),
           token: useKey ? '' : root.querySelector('#gd-token').value, keyId, target,
@@ -1305,6 +1305,7 @@ Router.register('compose', async (content, params = {}) => {
           <span class="text-xs text-muted" style="margin-top:4px;display:block">Default <code>~/.dockgate/projects/&lt;project&gt;</code>. <strong>Browse</strong> to pick another parent - the project folder is created under it.</span>
         </div>
         <div class="text-xs" style="margin-top:6px;color:var(--text-secondary)">📌 These files stay on the server and survive <strong>Down / Up / restart</strong>. They're removed only when you <strong>Delete</strong> the project with “remove files”.</div>
+        <div data-fd-place style="margin-top:8px"></div>
       </div>` : '<div data-fd-place></div>'}
       <div class="input-group"><label>Project folder (must contain a docker-compose.yml)</label>
         <input type="file" id="fd-folder" webkitdirectory directory multiple style="font-size:12px">
@@ -1381,7 +1382,7 @@ Router.register('compose', async (content, params = {}) => {
           startBody.target = { clean: !!root.querySelector('#fd-clean')?.checked };
         } else if (remote) {
           const rpath = (root.querySelector('#fd-rpath')?.value || '').trim() || `~/.dockgate/projects/${project}`;
-          startBody.target = { mode: 'remote', remotePath: rpath };
+          startBody.target = { mode: 'remote', remotePath: rpath, ...(readPlace() || {}) };
         } else {
           startBody.target = readPlace();
         }

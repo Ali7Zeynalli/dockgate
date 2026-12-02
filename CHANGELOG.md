@@ -2,6 +2,16 @@
 
 ---
 
+## [2.93.96] - 2026-12-03
+
+### Added
+- **New projects on an SSH server can be kept "In DockGate".** Git, folder upload, the compose editor and app templates offer *Files live: On the server* (the default) or *In DockGate, copied to the server*. In DockGate, the Git clone and the files stay in DockGate and only the files (no `.git`) plus a `.dockgate-commit` marker go to the server folder, where Compose runs - so relative bind mounts and `.env` files resolve on the server.
+
+### Changed
+- *Update from folder* is refused for a project kept in DockGate - its files are changed in the Files tab instead. A Git deploy to an SSH server now checks the chosen server folder like the other new-project flows (absolute path, no `..`).
+
+---
+
 ## [2.93.95] - 2026-12-03
 
 ### Added

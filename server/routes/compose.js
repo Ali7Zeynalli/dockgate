@@ -63,10 +63,11 @@ const STACKS_MISSING = `"On the server" for this host needs the folder ${STACKS_
 
 /**
  * Where a new project's files go (Deploy Phase 2a). target: { mode?: 'remote', place?: 'server' | 'dockgate', folder? };
- * server: the active SSH server, or null for this host. Returns { place, remote, folder }.
+ * server: the active SSH server, or null for this host. Returns { place, remote, folder[, localDir] }.
  * Local: 'server' = STACKS_DIR/<name> (or a folder inside STACKS_DIR), the default when STACKS_DIR is mounted;
  * 'dockgate' = DockGate's own folder. Remote: 'server' = ~/.dockgate/projects/<name> or a chosen absolute folder;
- * 'dockgate' (a mirror) comes in Phase 2b. Folders must be missing or empty.
+ * 'dockgate' = kept in DockGate (localDir) and copied to that server folder before each deploy (Phase 2b).
+ * Folders must be missing or empty.
  */
 /** A project recorded in STACKS_DIR whose folder contains `folder` or lies inside it, or null. */
 function stacksProjectAround(folder) {
@@ -87,10 +88,12 @@ function stacksProjectAround(folder) {
 async function placeFor(target, server, name) {
   const t = target || {};
   if (server) {
-    if (t.place === 'dockgate') throw Object.assign(new Error('"In DockGate" for an SSH server (DockGate keeps the files and copies them to the server) is not available yet - choose "On the server"'), { statusCode: 400 });
+    if (t.place !== undefined && t.place !== 'server' && t.place !== 'dockgate') throw Object.assign(new Error('place must be "server" or "dockgate"'), { statusCode: 400 });
     const want = t.folder || t.remotePath || `~/.dockgate/projects/${name}`;
     const folder = await remoteCompose.resolveRemotePath(server, want);
     if (!isSafeHostPath(folder) || folder.split('/').includes('..')) throw Object.assign(new Error('The folder on the server must be an absolute path without ".." (letters, digits, . _ - / @ + : =)'), { statusCode: 400 });
+    // In DockGate (Deploy Phase 2b): DockGate's folder is the primary copy, `folder` on the server gets a copy before each deploy
+    if (t.place === 'dockgate') return { place: 'dockgate', remote: true, folder, localDir: managedDir(name) };
     return { place: 'server', remote: true, folder };
   }
   const place = t.place || (stacksAvailable() ? 'server' : 'dockgate');
@@ -333,7 +336,7 @@ router.get('/', async (req, res) => {
 // Where a new project's files can go on the server in use (Deploy Phase 2a) - the wizard's "Files live" choice.
 router.get('/places', (req, res) => {
   const server = remoteCompose.getActiveRemoteServer();
-  if (server) return res.json({ remote: true, default: 'server', server: { available: true, folder: '~/.dockgate/projects' }, dockgate: { available: false, reason: '"In DockGate" for an SSH server comes in a later update' } });
+  if (server) return res.json({ remote: true, default: 'server', server: { available: true, folder: '~/.dockgate/projects' }, dockgate: { available: true } });
   const ok = stacksAvailable();
   res.json({ remote: false, default: ok ? 'server' : 'dockgate', server: { available: ok, folder: STACKS_DIR, ...(ok ? {} : { reason: STACKS_MISSING }) }, dockgate: { available: true } });
 });
@@ -920,6 +923,27 @@ router.post('/create', async (req, res) => {
     const server = remoteCompose.getActiveRemoteServer();
     const pl = await placeFor(target, server, project);
     const name = 'docker-compose.yml';
+    if (pl.remote && pl.place === 'dockgate') {
+      // Kept in DockGate: written here, copied to the server folder, checked and started there
+      await assertRemoteFolderFree(server, pl.folder);
+      const mirror = { server, localDir: pl.localDir, mirrorRoot: pl.folder };
+      fs.mkdirSync(mirror.localDir, { recursive: true });
+      fs.writeFileSync(path.join(mirror.localDir, name), yaml, 'utf8');
+      writeDeployMeta(project, { mode: 'remote', serverId: server.id, remotePath: pl.folder, composeFile: name, source: 'editor', createdFolder: true, primary: 'dockgate', localDir: mirror.localDir, mirrorRoot: pl.folder });
+      try {
+        await pushMirror(mirror);
+        await remoteCompose.runComposeInRemoteDir(server, pl.folder, project, ['-f', name, 'config', '-q']);
+      } catch (e) {
+        await remoteCompose.removeRemoteDir(server, pl.folder).catch(() => { /* best-effort: the folder was free before, the 400 below says why */ });
+        fs.rmSync(mirror.localDir, { recursive: true, force: true });
+        return res.status(400).json({ error: 'Invalid compose file: ' + (e.message || e) });
+      }
+      let output = '';
+      if (up) output = await remoteCompose.runComposeInRemoteDir(server, pl.folder, project, ['-f', name, 'up', '-d']);
+      if (up) recordDeploy({ project, kind: 'editor', status: 'done', sourceIp: req.ip, startedAt: Date.now(), serverId: server.id });
+      logAction({ req, server: server.id, resourceId: project, resourceType: 'compose', resourceName: project, action: 'create', details: { up, folder: pl.folder, place: 'dockgate' } });
+      return res.json({ success: true, output, place: 'dockgate', folder: pl.folder });
+    }
     if (pl.remote) {
       await assertRemoteFolderFree(server, pl.folder);
       await remoteCompose.execRemote(server, `mkdir -p ${remoteCompose.shq(pl.folder)}`);
@@ -1173,6 +1197,9 @@ function keepsCreatedFolder(u, name, cwd, baseDir) {
 
 async function runDeployJob(job, u, composeFile, up, reqIp) {
   const isRemote = !!(u.deploy && u.deploy.mode === 'remote');
+  const isMirror = isRemote && u.deploy.primary === 'dockgate' && !u.deploy.update; // kept in DockGate, copied to the server
+  // the record fields of a mirrored project (every stack of a plan shares DockGate's folder and the server folder)
+  const mirrorMeta = isMirror ? { primary: 'dockgate', localDir: managedDir(u.project), mirrorRoot: u.deploy.remotePath } : {};
   const isUpdate = !!(u.deploy && u.deploy.update);
   const wantClean = !!(u.deploy && u.deploy.clean);
   const plan = (u.plan && Array.isArray(u.plan.stacks) && u.plan.stacks.length) ? u.plan : null;
@@ -1194,7 +1221,21 @@ async function runDeployJob(job, u, composeFile, up, reqIp) {
 
     // --- 1. Prepare files: upload to the remote, or promote into the local managed dir ---
     let baseDir, uploaded = u.files;
-    if (isRemote) {
+    if (isMirror) {
+      // In DockGate for an SSH server (Phase 2b): the staged files become DockGate's copy, which is copied to the server
+      const { remotePath } = u.deploy;
+      current = 'upload'; setStep(job, 'upload', 'running'); job.phase = 'upload';
+      const taken = existingProject(u.project);
+      if (taken) throw existingProjectError(u.project, taken);
+      const dir = managedDir(u.project);
+      fs.rmSync(dir, { recursive: true, force: true }); // an empty leftover folder only
+      fs.renameSync(u.dir, dir);
+      jobLog(job, `Copying the files to ${remotePath} on the server...\n`);
+      const r = await pushMirror({ server, localDir: dir, mirrorRoot: remotePath }, { onData: stream });
+      uploaded = r.uploaded;
+      setStep(job, 'upload', 'done');
+      baseDir = remotePath;
+    } else if (isRemote) {
       const { remotePath, update, clean } = u.deploy;
       if (u.remoteReady) {
         // Remote-native Git: repository was already cloned directly on the remote server -> NO SFTP upload needed!
@@ -1253,7 +1294,7 @@ async function runDeployJob(job, u, composeFile, up, reqIp) {
           : (subdir === '.' ? baseDir : path.join(baseDir, subdir));
         // Track EVERY selected stack (even when not run) so a STAGED deploy shows in the list and can be Up'd later.
         writeDeployMeta(s.name, isRemote
-          ? { mode: 'remote', serverId, remotePath: cwd, composeFile: fileBase, source }
+          ? { mode: 'remote', serverId, remotePath: cwd, composeFile: fileBase, source, ...mirrorMeta }
           : { mode: 'local', serverId: 'local', workingDir: cwd, composeFile: fileBase, source, ...(keepsCreatedFolder(u, s.name, cwd, baseDir) ? { createdFolder: true } : {}) });
         if (!up) continue; // staged only - files are placed, nothing started
         current = 'stack:' + s.name; setStep(job, current, 'running'); job.phase = 'up';
@@ -1278,7 +1319,7 @@ async function runDeployJob(job, u, composeFile, up, reqIp) {
       logAction({ sourceIp: reqIp, server: isRemote ? serverId : undefined, resourceId: u.project, resourceType: 'compose', resourceName: u.project, action: up ? 'deploy-folder-plan' : 'stage-folder-plan', details: { stacks: allNames, nets: plan.createNets || [], staged: !up } });
     } else if (isRemote) {
       const { remotePath, update } = u.deploy;
-      writeDeployMeta(u.project, { mode: 'remote', serverId, remotePath, composeFile, source: u.git ? 'git' : 'folder' });
+      writeDeployMeta(u.project, { mode: 'remote', serverId, remotePath, composeFile, source: u.git ? 'git' : 'folder', ...mirrorMeta });
       if (up) {
         // On update: rebuild AND force-recreate so the new image/files actually land in the running container.
         // u.rebuildServices (optional) -> rebuild ONLY those services (+ --no-deps so deps aren't recreated).
@@ -1307,7 +1348,7 @@ async function runDeployJob(job, u, composeFile, up, reqIp) {
       // Record the commit we just deployed -> the baseline a future redeploy diffs against ("what changed").
       let deployedCommit = u.git.deployedCommit || '';
       try { if (u.dir) deployedCommit = (await gitRun(['-C', u.dir, 'rev-parse', 'HEAD'])).stdout.trim() || deployedCommit; } catch (e) { }
-      fs.writeFileSync(gitMetaPath(u.project), JSON.stringify({ ...(readGitMeta(u.project) || {}), ...u.git, serverId: isRemote ? serverId : 'local', deployedCommit, plan: plan || null, deployMode: isRemote ? 'remote' : 'local', remotePath: isRemote ? u.deploy.remotePath : '', composeFile: gitComposeFile }, null, 2), { mode: 0o600 });
+      fs.writeFileSync(gitMetaPath(u.project), JSON.stringify({ ...(readGitMeta(u.project) || {}), ...u.git, serverId: isRemote ? serverId : 'local', deployedCommit, plan: plan || null, deployMode: isRemote ? 'remote' : 'local', remotePath: isRemote ? u.deploy.remotePath : '', composeFile: gitComposeFile, ...(isMirror ? { primary: 'dockgate', localDir: mirrorMeta.localDir } : {}) }, null, 2), { mode: 0o600 });
     }
     job.phase = 'done'; job.status = 'done'; jobLog(job, '✓ Done'); job.finishedAt = Date.now();
   } catch (err) {
@@ -1316,6 +1357,8 @@ async function runDeployJob(job, u, composeFile, up, reqIp) {
     jobLog(job, '✗ ' + job.error); job.finishedAt = Date.now();
     // a staging folder goes; a folder the project lives in (updated or cloned in place) stays for a retry
     if (!u.inPlace) { try { fs.rmSync(u.dir, { recursive: true, force: true }); } catch (e) { /* staging already gone */ } }
+    // a mirrored first deploy that failed before its record was written: DockGate's folder goes, so the name is free again
+    if (isMirror && !readDeployMeta(u.project)) { try { fs.rmSync(managedDir(u.project), { recursive: true, force: true }); } catch (e) { jobLog(job, `(could not remove ${managedDir(u.project)}: ${e.message})`); } }
   }
 }
 
@@ -1437,6 +1480,8 @@ router.post('/deploy-folder-start', async (req, res) => {
       // rm -rf's remotePath first) would destroy their files. Never update an adopted project in place; the
       // guard here mirrors the DELETE guard so no path can rm -rf an adopted folder. Edit on the server instead.
       if (meta.source === 'adopt') return res.status(400).json({ error: 'This project was adopted in place - DockGate never re-uploads or cleans an adopted folder. Edit the files on the server directly.' });
+      // Kept in DockGate: an upload straight to the server would be overwritten by (or drift from) DockGate's copy
+      if (mirrorOf(project)) return res.status(400).json({ error: 'This project is kept in DockGate - change its files in the Files tab (upload or edit there), then Up copies them to the server.' });
       const server = remoteCompose.getActiveRemoteServer();
       if (!server || meta.serverId !== dockerService.getActiveServerId()) {
         return res.status(400).json({ error: 'Switch to the server this project was deployed to, then update.' });
@@ -1455,9 +1500,10 @@ router.post('/deploy-folder-start', async (req, res) => {
         if (!(await remoteCompose.checkComposeAvailable(server))) {
           return res.status(400).json({ error: 'docker compose (v2) is not available on the remote host - install it there first.' });
         }
-        const remotePath = (await placeFor(target, server, project)).folder;
+        const pl = await placeFor(target, server, project);
+        const remotePath = pl.folder;
         await assertRemoteFolderFree(server, remotePath); // a first deploy never writes into a folder that holds something
-        deploy = { mode: 'remote', server, remotePath, source: 'folder' };
+        deploy = { mode: 'remote', server, remotePath, source: 'folder', ...(pl.place === 'dockgate' ? { primary: 'dockgate' } : {}) };
       } else {
         // this host: "On the server" = STACKS_DIR/<name> (the default when it is mounted), or DockGate's own folder
         const pl = await placeFor(target, null, project);
@@ -1845,11 +1891,20 @@ router.post('/deploy-git-prepare', async (req, res) => {
       if (!server) return res.status(400).json({ error: 'Remote deploy needs a remote SSH server active in the header.' });
       if (!(await remoteCompose.checkComposeAvailable(server))) return res.status(400).json({ error: 'docker compose (v2) is not available on the remote host - install it there first.' });
 
-      const remotePath = await remoteCompose.resolveRemotePath(server, (target.remotePath || `~/.dockgate/projects/${project}`));
+      const pl = await placeFor(target, server, project);
+      const remotePath = pl.folder;
       const deploy = { mode: 'remote', server, remotePath, source: 'git', serverId: server.id };
 
       // Clone only into a missing or empty folder - never rm -rf what is there (Deploy Phase 0)
       await assertRemoteFolderFree(server, remotePath);
+
+      // In DockGate (Phase 2b): cloned here like a local In DockGate project; the deploy job copies it to remotePath
+      if (pl.place === 'dockgate') {
+        const c = await cloneToStaging(project, uploadId, { repoUrl, branch, keyId, token });
+        if (c.error) return res.status(400).json({ error: c.error });
+        folderUploads.set(uploadId, { project, dir: c.dir, total: 0, files: 1, created: Date.now(), deploy: { ...deploy, primary: 'dockgate' }, git: { repoUrl, branch, keyId: keyId || '', token: keyId ? '' : token, secret, deployedCommit: c.deployedCommit, serverId: server.id } });
+        return res.json({ uploadId, files: c.scanned, target: 'remote', place: 'dockgate', remotePath, webhookSecret: secret });
+      }
       await remoteCompose.execRemote(server, `mkdir -p ${remoteCompose.shq(path.posix.dirname(remotePath))}`);
 
       const cloneArgs = ['clone', '--depth', '1'];
@@ -1896,23 +1951,32 @@ router.post('/deploy-git-prepare', async (req, res) => {
     }
 
     // Local daemon deploy, In DockGate:
-    const dir = path.join(STAGING_DIR, `${project}-${uploadId}`);
-    fs.mkdirSync(dir, { recursive: true });
-    let deploy = { mode: 'local', source: 'git', serverId: 'local' };
-    const cloneArgs = ['clone', '--depth', '1'];
-    if (branch) cloneArgs.push('--branch', branch);
-    cloneArgs.push(keyId ? repoUrl : gitUrlWithToken(repoUrl, token), dir);
-    try { await gitWithKey(keyId, cloneArgs); }
-    catch (e) { fs.rmSync(dir, { recursive: true, force: true }); return res.status(400).json({ error: 'git clone failed: ' + redactToken(e.stderr || e.message, token) }); }
-    const files = findComposeFiles(dir);
-    const scanned = [];
-    for (const f of files) scanned.push(await scanComposeFile(dir, f));
-    let deployedCommit = '';
-    try { deployedCommit = (await gitRun(['-C', dir, 'rev-parse', 'HEAD'])).stdout.trim(); } catch (e) { }
-    folderUploads.set(uploadId, { project, dir, total: 0, files: 1, created: Date.now(), deploy, git: { repoUrl, branch, keyId: keyId || '', token: keyId ? '' : token, secret, deployedCommit, serverId: 'local' } });
-    res.json({ uploadId, files: scanned, target: deploy.mode, remotePath: deploy.remotePath, webhookSecret: secret });
+    const c = await cloneToStaging(project, uploadId, { repoUrl, branch, keyId, token });
+    if (c.error) return res.status(400).json({ error: c.error });
+    const deploy = { mode: 'local', source: 'git', serverId: 'local' };
+    folderUploads.set(uploadId, { project, dir: c.dir, total: 0, files: 1, created: Date.now(), deploy, git: { repoUrl, branch, keyId: keyId || '', token: keyId ? '' : token, secret, deployedCommit: c.deployedCommit, serverId: 'local' } });
+    res.json({ uploadId, files: c.scanned, target: deploy.mode, remotePath: deploy.remotePath, webhookSecret: secret });
   } catch (err) { res.status(err.statusCode || 500).json({ error: redactToken(err.message, token) }); }
 });
+
+/**
+ * Clone a repository into a staging folder in DockGate (the deploy job moves it into the project's folder).
+ * Returns { dir, scanned, deployedCommit }, or { error } when the clone failed (the folder is gone again).
+ */
+async function cloneToStaging(project, uploadId, { repoUrl, branch, keyId, token }) {
+  const dir = path.join(STAGING_DIR, `${project}-${uploadId}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const cloneArgs = ['clone', '--depth', '1'];
+  if (branch) cloneArgs.push('--branch', branch);
+  cloneArgs.push(keyId ? repoUrl : gitUrlWithToken(repoUrl, token), dir);
+  try { await gitWithKey(keyId, cloneArgs); }
+  catch (e) { fs.rmSync(dir, { recursive: true, force: true }); return { error: 'git clone failed: ' + redactToken(e.stderr || e.message, token) }; }
+  const scanned = [];
+  for (const f of findComposeFiles(dir)) scanned.push(await scanComposeFile(dir, f));
+  let deployedCommit = '';
+  try { deployedCommit = (await gitRun(['-C', dir, 'rev-parse', 'HEAD'])).stdout.trim(); } catch (e) { /* the record says nothing */ }
+  return { dir, scanned, deployedCommit };
+}
 
 router.post('/deploy-git', async (req, res) => {
   const { token = '' } = req.body || {};
