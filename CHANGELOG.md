@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.37] - 2026-12-02
+
+### Added
+- **Weak SSH keys are flagged**: DSA keys (which were not shown at all and can now be seen and removed) and RSA keys under 2048 bits. Groundwork for key options: DockGate reads each key's `from=`, `expiry-time=`, forwarding and `command=` options.
+
+---
+
 ## [2.93.36] - 2026-12-02
 
 ### Fixed

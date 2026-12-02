@@ -248,18 +248,77 @@ function accessState(sec) {
 
 // ---------------------------------------------------------------- users
 /** Parse authorized_keys content into keys (index = position among KEY lines, used for deletion). */
+/** Split an authorized_keys options field on the commas outside double quotes (command="a,b" stays whole). */
+function splitKeyOptions(text) {
+  const out = [];
+  let cur = '', quoted = false;
+  const s = String(text || '');
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '\\' && quoted && i + 1 < s.length) { cur += c + s[++i]; continue; }
+    if (c === '"') quoted = !quoted;
+    if (c === ',' && !quoted) { if (cur.trim()) out.push(cur.trim()); cur = ''; continue; }
+    cur += c;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+const optName = (tok) => tok.split('=')[0].trim().toLowerCase();
+const optValue = (tok) => { const m = /^[A-Za-z0-9-]+\s*=\s*"((?:[^"\\]|\\.)*)"$/.exec(tok.trim()); return m ? m[1] : null; };
+const NO_FORWARDING = ['no-port-forwarding', 'no-agent-forwarding', 'no-x11-forwarding'];
+/** What the options of one key say: { from: [pattern]|null, expiryTime: 'YYYYMMDD...'|null, noForwarding, command }. */
+function keyOptionsOf(tokens) {
+  const get = (n) => { const t = tokens.find(x => optName(x) === n); return t ? optValue(t) : null; };
+  const has = (n) => tokens.some(x => optName(x) === n);
+  const from = get('from');
+  return {
+    from: from ? from.split(',').map(x => x.trim()).filter(Boolean) : null,
+    expiryTime: get('expiry-time'),
+    noForwarding: has('restrict') || NO_FORWARDING.every(has),
+    command: get('command'),
+  };
+}
+
+/** RSA modulus size in bits from a key blob (string type, mpint e, mpint n); null when it cannot be read. */
+function rsaBits(b64) {
+  try {
+    const blob = Buffer.from(b64, 'base64');
+    let off = 0;
+    const next = () => { const len = blob.readUInt32BE(off); const v = blob.slice(off + 4, off + 4 + len); off += 4 + len; return v; };
+    next(); next(); // type, e
+    const n = next();
+    return n.length ? BigInt(`0x${n.toString('hex')}`).toString(2).length : null;
+  } catch (e) { return null; } // best-effort: a malformed blob has no size
+}
+
+/** A DSA line (never accepted as a new key, but listed so it can be seen and removed). */
+function parseDssLine(t) {
+  const parts = t.split(/\s+/);
+  const i = parts.indexOf('ssh-dss');
+  if (i < 0 || !/^[A-Za-z0-9+/]+={0,3}$/.test(parts[i + 1] || '')) return null;
+  const blob = Buffer.from(parts[i + 1], 'base64');
+  try { if (blob.slice(4, 4 + blob.readUInt32BE(0)).toString('ascii') !== 'ssh-dss') return null; } catch (e) { return null; }
+  return { type: 'ssh-dss', b64: parts[i + 1], comment: parts.slice(i + 2).join(' ').replace(/[^A-Za-z0-9 @._+:-]/g, '').slice(0, 80), fingerprint: keyFingerprint(parts[i + 1]), options: i > 0 };
+}
+
 function parseAuthorizedKeys(text) {
   const keys = [];
   for (const line of String(text || '').split('\n')) {
     const t = line.trim();
     if (!t || t.startsWith('#')) continue;
-    const k = parsePublicKey(t);
+    const k = parsePublicKey(t) || parseDssLine(t);
+    if (!k) continue;
+    // the options field: everything before the key type
+    const before = t.slice(0, t.indexOf(k.b64)).trim();
+    const optText = k.options ? before.slice(0, before.length - k.type.length).trim() : '';
+    const tokens = splitKeyOptions(optText);
+    const opts = keyOptionsOf(tokens);
     // forced: a command="..." option - the key runs that program (git hosting, backups ... or a shell). Its
     // command is kept so callers can tell a git-hosting key from command="/bin/bash".
-    const opts = k && k.options ? t.slice(0, t.indexOf(k.b64)) : '';
-    const cm = /(?:^|,)\s*command\s*=\s*"((?:[^"\\]|\\.)*)"/i.exec(opts);
-    const forced = !!k && k.options && /(^|,)\s*command\s*=/i.test(opts);
-    if (k) keys.push({ type: k.type, fingerprint: k.fingerprint, comment: k.comment, options: k.options, forced, forcedCommand: cm ? cm[1] : null, raw: t });
+    const forced = tokens.some(x => optName(x) === 'command');
+    const bits = k.type === 'ssh-rsa' ? rsaBits(k.b64) : null;
+    const weak = k.type === 'ssh-dss' ? 'DSA' : k.type === 'ssh-rsa' && bits && bits < 2048 ? `RSA ${bits} bits` : null;
+    keys.push({ type: k.type, fingerprint: k.fingerprint, comment: k.comment, options: k.options, forced, forcedCommand: opts.command, opts, bits, weak, raw: t });
   }
   return keys;
 }
@@ -268,7 +327,7 @@ function parseAuthorizedKeys(text) {
 function removeAuthorizedKey(text, fingerprint) {
   let removed = 0;
   const kept = String(text || '').split('\n').filter((line) => {
-    const k = parsePublicKey(line.trim());
+    const k = parsePublicKey(line.trim()) || parseDssLine(line.trim()); // a listed DSA key can be removed too
     if (k && k.fingerprint === fingerprint) { removed++; return false; }
     return true;
   });
@@ -660,7 +719,7 @@ module.exports = {
   httpError, validUsername, validExistingUsername, dockgateSudoersName, assertNewUsername, assertPassword, assertExpiryDate, parseSudoList, parseSudoSources, parsePublicKey, assertPublicKey, keyFingerprint,
   validPort, assertPort, assertProto, assertSource,
   sections, parseSshdT, parseAccessConf, buildAccessConf, accessState, ROOT_LOGIN_VALUES,
-  parseAuthorizedKeys, removeAuthorizedKey, usersState,
+  parseAuthorizedKeys, splitKeyOptions, keyOptionsOf, removeAuthorizedKey, usersState,
   validHost, parseChronyConf,
   parseUfwNumbered, ruleTarget, targetCovers, parseFirewalld, FWD_ZONE_RE, FWD_SERVICE_RE, parseSs, parseDockerPorts, computePorts, ruleNumbersFor, isLoopback,
 };
