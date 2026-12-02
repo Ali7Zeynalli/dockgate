@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.59] - 2026-12-02
+
+### Fixed
+- **"update check failed" for images built on the server (Docker 29).** With Docker's containerd image store a locally built image has a registry-style digest too, so DockGate asked Docker Hub about it and showed *update check failed*. DockGate now reads the image's identity (built or pulled, Docker 29 and newer): a built image is shown as *built here*, with no registry lookup. Pulled images are checked as before; older Docker versions work as before.
+
+---
+
 ## [2.93.58] - 2026-12-02
 
 ### Fixed

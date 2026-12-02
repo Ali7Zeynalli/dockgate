@@ -63,6 +63,18 @@ function localDigests(image, ref) {
   return (image.RepoDigests || []).map(d => d.split('@')).filter(([r]) => want.has(r) || want.has(r.replace(/^docker\.io\//, ''))).map(([, d]) => d);
 }
 
+/**
+ * True when Docker says this image was made on this server, not pulled: its Identity (Docker 29 and newer) lists
+ * builds and no pull. With the containerd image store a built image has a RepoDigest of its own too, so RepoDigests
+ * alone would send it to the registry, which does not know it ("update check failed"). Without Identity (older
+ * Docker) this says nothing and RepoDigests decide, as before.
+ */
+function builtHere(full) {
+  const id = full && full.Identity;
+  if (!id || typeof id !== 'object') return false;
+  return !(Array.isArray(id.Pull) && id.Pull.length);
+}
+
 // Env names that carry a helper tool's version, not the image's own (gosu, pip, yarn ...).
 const HELPER_ENV = /^(GOSU|PYTHON_PIP|PYTHON_SETUPTOOLS|PYTHON_GET_PIP|PIP|SETUPTOOLS|WHEEL|YARN|JSYAML|GPG|DOCKERIZE|TINI|SU_EXEC|NJS|PKG_RELEASE|DYNPKG_RELEASE|ACME|LUA)_VERSION$/;
 // Official images whose version variable is not named after the repo.
@@ -156,9 +168,10 @@ async function checkServer(serverId, docker, { fetchDigest = registry.getRemoteD
   for (const [image, img] of refs) {
     const ref = parseRef(image);
     let row = { server_id: serverId, image, status: 'skip', local_digest: null, remote_digest: null, error: null, checked_at: now, local_version: null, remote_version: null, remote_created: null, local_created: null };
+    let full = null;
     if (img && ref && !ref.pinned) {
       try {
-        const full = await docker.getImage(img.Id).inspect();
+        full = await docker.getImage(img.Id).inspect();
         row.local_version = versionOf(full.Config, ref.repo);
         row.local_created = full.Created ? String(full.Created).slice(0, 19) : null;
       } catch (e) { /* version stays unknown */ }
@@ -168,7 +181,7 @@ async function checkServer(serverId, docker, { fetchDigest = registry.getRemoteD
     else if (!img) row.error = 'image not found locally';
     else {
       const local = localDigests(img, ref);
-      if (!local.length) row.error = 'built here or loaded from a file (no registry digest)';
+      if (!local.length || builtHere(full)) row.error = 'built here or loaded from a file (no registry digest)';
       else {
         const key = `${ref.host}/${ref.repo}:${ref.tag}`;
         if (!cache.has(key)) {
@@ -218,4 +231,4 @@ function unannounced(serverId) {
 }
 function announce(serverId, rows) { for (const r of rows) markNotified.run(r.remote_digest, serverId, r.image); }
 
-module.exports = { staleContainers, parseRef, registryFor, localDigests, versionOf, platformOf, checkServer, resultsFor, resultFor, refreshLocal, unannounced, announce };
+module.exports = { staleContainers, parseRef, registryFor, localDigests, builtHere, versionOf, platformOf, checkServer, resultsFor, resultFor, refreshLocal, unannounced, announce };
