@@ -1055,6 +1055,13 @@ async function ensureNetwork(deploy, name, stream) {
 
 // The async worker: upload to the remote (or promote locally), then either run a multi-stack PLAN
 // (user-selected compose files + services + build flags, each its own project) or the classic single up.
+/** A stack's record says DockGate made its folder: on the first deploy into STACKS_DIR (its root stack), or kept from before. */
+function keepsCreatedFolder(u, name, cwd, baseDir) {
+  if (u.deploy && u.deploy.localDir && cwd === baseDir && name === u.project) return true;
+  const prev = readDeployMeta(name);
+  return !!(prev && prev.createdFolder && prev.workingDir && path.resolve(prev.workingDir) === path.resolve(cwd));
+}
+
 async function runDeployJob(job, u, composeFile, up, reqIp) {
   const isRemote = !!(u.deploy && u.deploy.mode === 'remote');
   const isUpdate = !!(u.deploy && u.deploy.update);
@@ -1138,7 +1145,7 @@ async function runDeployJob(job, u, composeFile, up, reqIp) {
         // Track EVERY selected stack (even when not run) so a STAGED deploy shows in the list and can be Up'd later.
         writeDeployMeta(s.name, isRemote
           ? { mode: 'remote', serverId, remotePath: cwd, composeFile: fileBase, source }
-          : { mode: 'local', serverId: 'local', workingDir: cwd, composeFile: fileBase, source, ...(u.deploy && u.deploy.localDir && cwd === baseDir && s.name === u.project ? { createdFolder: true } : {}) });
+          : { mode: 'local', serverId: 'local', workingDir: cwd, composeFile: fileBase, source, ...(keepsCreatedFolder(u, s.name, cwd, baseDir) ? { createdFolder: true } : {}) });
         if (!up) continue; // staged only - files are placed, nothing started
         current = 'stack:' + s.name; setStep(job, current, 'running'); job.phase = 'up';
         const upArgs = ['-f', fileBase, 'up', '-d'];
@@ -1191,7 +1198,7 @@ async function runDeployJob(job, u, composeFile, up, reqIp) {
       // Record the commit we just deployed -> the baseline a future redeploy diffs against ("what changed").
       let deployedCommit = u.git.deployedCommit || '';
       try { if (u.dir) deployedCommit = (await gitRun(['-C', u.dir, 'rev-parse', 'HEAD'])).stdout.trim() || deployedCommit; } catch (e) { }
-      fs.writeFileSync(gitMetaPath(u.project), JSON.stringify({ ...u.git, serverId: isRemote ? serverId : 'local', deployedCommit, plan: plan || null, deployMode: isRemote ? 'remote' : 'local', remotePath: isRemote ? u.deploy.remotePath : '', composeFile: gitComposeFile }, null, 2), { mode: 0o600 });
+      fs.writeFileSync(gitMetaPath(u.project), JSON.stringify({ ...(readGitMeta(u.project) || {}), ...u.git, serverId: isRemote ? serverId : 'local', deployedCommit, plan: plan || null, deployMode: isRemote ? 'remote' : 'local', remotePath: isRemote ? u.deploy.remotePath : '', composeFile: gitComposeFile }, null, 2), { mode: 0o600 });
     }
     job.phase = 'done'; job.status = 'done'; jobLog(job, '✓ Done'); job.finishedAt = Date.now();
   } catch (err) {
@@ -1768,7 +1775,7 @@ router.post('/deploy-git-prepare', async (req, res) => {
       let deployedCommit = '';
       try { deployedCommit = (await gitRun(['-C', pl.folder, 'rev-parse', 'HEAD'])).stdout.trim(); } catch (e) { /* the record says nothing */ }
       // dir = the folder itself (validation reads it there); inPlace: the job does not copy or remove it
-      folderUploads.set(uploadId, { project, dir: pl.folder, inPlace: true, workingDir: pl.folder, total: 0, files: 1, created: Date.now(), deploy: { mode: 'local', source: 'git', serverId: 'local', localDir: pl.folder }, git: { repoUrl, branch, keyId: keyId || '', token: keyId ? '' : token, secret, deployedCommit, serverId: 'local' } });
+      folderUploads.set(uploadId, { project, dir: pl.folder, inPlace: true, workingDir: pl.folder, total: 0, files: 1, created: Date.now(), deploy: { mode: 'local', source: 'git', serverId: 'local', localDir: pl.folder }, git: { repoUrl, branch, keyId: keyId || '', token: keyId ? '' : token, secret, deployedCommit, serverId: 'local', localDir: pl.folder } });
       return res.json({ uploadId, files: scanned, target: 'local', place: 'server', folder: pl.folder, webhookSecret: secret });
     }
 
@@ -1983,8 +1990,10 @@ function gitRedeployJob(project, reqIp, { force = false, source = 'button' } = {
         logAction({ sourceIp: reqIp, server: server.id, resourceId: project, resourceType: 'compose', resourceName: project, action: 'redeploy', details: { commit: after, force } });
       } else {
         // Compose runs in the folder as it is now (no staging, no promote) and on the local daemon.
-        const u = { project, inPlace: true, files: 0, deploy: { mode: 'local', source: 'git' }, git: { repoUrl: meta.repoUrl, branch: meta.branch, keyId: meta.keyId, token: meta.token, secret: meta.secret, serverId: 'local', deployedCommit: after || before }, plan: meta.plan || null };
-        if (dm && dm.workingDir && !u.plan) u.workingDir = dm.workingDir;
+        const u = { project, inPlace: true, files: 0, deploy: { mode: 'local', source: 'git' }, git: { repoUrl: meta.repoUrl, branch: meta.branch, keyId: meta.keyId, token: meta.token, secret: meta.secret, serverId: 'local', deployedCommit: after || before, ...(meta.localDir ? { localDir: meta.localDir } : {}) }, plan: meta.plan || null };
+        // where the checkout is: its clone root in STACKS_DIR (Phase 2a), else the single stack's folder / DockGate's
+        if (meta.localDir) u.workingDir = meta.localDir;
+        else if (dm && dm.workingDir && !u.plan) u.workingDir = dm.workingDir;
         await dockerService.withServer('local', () => runDeployJob(job, u, meta.composeFile, true, reqIp));
         setHistoryDeploy(historyId, job.status === 'done' ? 'done' : 'failed');
       }
@@ -2330,7 +2339,7 @@ async function resolveProjectGitContextRaw(project) {
     if (wantRemote && server) {
       repoRoot = await remoteCompose.resolveRemotePath(server, gm.remotePath || (dm && dm.remotePath) || `~/.dockgate/projects/${project}`);
     } else {
-      repoRoot = (dm && dm.workingDir) || managedDir(project);
+      repoRoot = gm.localDir || (dm && dm.workingDir) || managedDir(project); // the clone root (STACKS_DIR) first
     }
     const workingDir = relSub ? (wantRemote ? path.posix.join(repoRoot, relSub) : path.join(repoRoot, relSub)) : repoRoot;
     const composeFile = gm.composeFile || 'docker-compose.yml';

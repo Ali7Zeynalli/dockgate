@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.87] - 2026-12-02
+
+### Fixed
+- **Sync of a Git project deployed "On the server" on this host went to DockGate's empty folder** (2.93.83). The deploy window always sends a plan of stacks, and Sync, the webhook and scheduled sync then ran Compose in DockGate's own folder, failed, and pointed the project's record there. The Git record now keeps the clone's folder in `/opt/stacks`, and Sync, the update engine and every stack of the plan use it; the record keeps its folder and "made by DockGate" mark.
+
+---
+
 ## [2.93.86] - 2026-12-02
 
 ### Added

@@ -144,3 +144,40 @@ test('editor project kept In DockGate still works the old way (DockGate folder)'
   assert.ok(fs.existsSync(path.join(COMPOSE_DIR, 'ed2', 'docker-compose.yml')));
   assert.ok(!fs.existsSync(path.join(STACKS, 'ed2')));
 });
+
+// ---------------------------------------------------------------- final review fixes
+async function gitDeployWithPlan(project, stacks) {
+  await ready;
+  const prep = await request(app).post(api('deploy-git-prepare')).send({ project, repoUrl: `${base}/r.git` });
+  assert.strictEqual(prep.status, 200, JSON.stringify(prep.body));
+  const f = await request(app).post(api('deploy-folder-finish')).send({ uploadId: prep.body.uploadId, up: false, plan: { createNets: [], stacks } });
+  assert.strictEqual(f.status, 200, JSON.stringify(f.body));
+  const job = await waitJob(f.body.jobId);
+  assert.strictEqual(job.status, 'done', job.log);
+}
+
+test('Git deploy "On the server" with a plan (what the UI sends): Sync / webhook keep using the stacks folder and the record', async () => {
+  await gitDeployWithPlan('gplan', [{ name: 'gplan', composeFile: 'docker-compose.yml', services: [] }]);
+  const dir = path.join(STACKS, 'gplan');
+  const metaOf = () => JSON.parse(fs.readFileSync(path.join(COMPOSE_DIR, 'gplan', '.dockgate-deploy.json'), 'utf8'));
+  assert.strictEqual(metaOf().workingDir, dir); assert.strictEqual(metaOf().createdFolder, true);
+  const c2 = push('v2-plan\n');
+  const r = await request(app).post(api('gplan/redeploy')).send({});
+  const job = await waitJob(r.body.jobId);
+  assert.doesNotMatch(job.log + (job.error || ''), /docker-compose\.yml: no such file/i, job.log); // the bug: DockGate's empty folder
+  assert.match(job.log, new RegExp(`Files are in place \\(${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`), 'runs in the stacks folder');
+  assert.strictEqual(sh(dir, 'git rev-parse HEAD'), c2, 'pulled in the stacks folder');
+  assert.strictEqual(metaOf().workingDir, dir, 'the record still points at the stacks folder');
+  assert.strictEqual(metaOf().createdFolder, true, 'and still knows DockGate made it');
+});
+
+test('Git deploy "On the server" whose stacks are all in subfolders: Sync pulls in the clone root', async () => {
+  fs.mkdirSync(path.join(src, 'api'), { recursive: true }); fs.writeFileSync(path.join(src, 'api', 'docker-compose.yml'), YAML);
+  sh(src, `${G} add -A && ${G} commit -qm api && git push -q ${bare} main && git --git-dir=${bare} update-server-info`);
+  await gitDeployWithPlan('gsub', [{ name: 'gsub-api', composeFile: 'api/docker-compose.yml', services: [] }]);
+  const dir = path.join(STACKS, 'gsub');
+  const c3 = push('v3-sub\n');
+  const r = await request(app).post(api('gsub/redeploy')).send({});
+  const job = await waitJob(r.body.jobId);
+  assert.strictEqual(sh(dir, 'git rev-parse HEAD'), c3, `pulled: ${job.log}`);
+});
