@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.69] - 2026-12-02
+
+### Fixed
+- **Sync of a remote Git project with several stacks started only the first one, in the wrong folder.** Sync and Sync all ran one compose file in the repository's root folder instead of the deploy's stacks. They now start every stack of the deploy in its own folder, as the first deploy did.
+
+---
+
 ## [2.93.68] - 2026-12-02
 
 ### Fixed

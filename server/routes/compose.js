@@ -1862,8 +1862,8 @@ function gitRedeployJob(project, reqIp, { force = false } = {}) {
       if (wantRemote) {
         const composeFile = meta.composeFile || 'docker-compose.yml';
         job.phase = 'up';
-        jobLog(job, `\n[${server.host}] $ docker compose -f ${composeFile} up -d --build --force-recreate\n`);
-        await remoteCompose.runComposeInRemoteDir(server, ctx.workingDir, project, ['-f', path.posix.basename(composeFile), 'up', '-d', '--build', '--force-recreate'], (c) => jobStream(job, c));
+        jobLog(job, `\n[${server.host}]`);
+        await upAfterGitUpdate(project, ctx, meta, (c) => jobStream(job, c), (m) => jobLog(job, m));
         fs.writeFileSync(gitMetaPath(project), JSON.stringify({ ...meta, serverId: server.id, deployedCommit: after || before, deployMode: 'remote', remotePath: ctx.repoRoot }, null, 2), { mode: 0o600 });
         writeDeployMeta(project, { mode: 'remote', serverId: server.id, remotePath: ctx.repoRoot, composeFile, source: 'git' });
         job.phase = 'done'; job.status = 'done';
@@ -1881,6 +1881,33 @@ function gitRedeployJob(project, reqIp, { force = false } = {}) {
     }
   })();
   return job;
+}
+
+/**
+ * Start a Git project after its checkout was updated, the way it was deployed: every stack of its stored plan in
+ * that stack's folder, or its one compose file in the project folder. Remote over SSH; local on the local daemon.
+ */
+async function upAfterGitUpdate(project, ctx, meta, onData, log) {
+  const server = ctx.server;
+  const up = (name, cwd, args) => (server
+    ? remoteCompose.runComposeInRemoteDir(server, cwd, name, args, onData)
+    : dockerService.withServer('local', () => runCompose(name, args, cwd, onData)));
+  const plan = meta && meta.plan && Array.isArray(meta.plan.stacks) && meta.plan.stacks.length ? meta.plan : null;
+  if (plan) {
+    for (const s of plan.stacks) {
+      const rel = safeRelPath(s.composeFile || '') || 'docker-compose.yml';
+      const sub = path.posix.dirname(rel);
+      const cwd = sub === '.' ? ctx.repoRoot : (server ? path.posix.join(ctx.repoRoot, sub) : path.join(ctx.repoRoot, sub));
+      const args = ['-f', path.posix.basename(rel), 'up', '-d', '--build', '--force-recreate', ...(Array.isArray(s.services) ? s.services : [])];
+      log(`\n$ [${s.name}] docker compose ${args.join(' ')} (in ${cwd})\n`);
+      await up(s.name, cwd, args);
+    }
+    return;
+  }
+  const composeFile = ctx.composeFile || (meta && meta.composeFile) || 'docker-compose.yml';
+  const args = ['-f', server ? path.posix.basename(composeFile) : composeFile, 'up', '-d', '--build', '--force-recreate'];
+  log(`\n$ docker compose ${args.join(' ')} (in ${ctx.workingDir})\n`);
+  await up(project, ctx.workingDir, args);
 }
 
 /** Log the files that changed between two commits of a checkout (both present after gitUpdate). */
@@ -2701,13 +2728,19 @@ router.post('/git-sync-all', async (req, res) => {
             continue;
           }
           await logGitChanges(job, ctx.server, ctx.repoRoot, upd.before, upd.after, ctx.keyId);
-          const r = ctx.type === 'managed' ? null : await resolveComposeFiles(gp.name);
-          const fileArgs = r && r.files && r.files.length ? r.files.flatMap(f => ['-f', f]) : ['-f', ctx.server ? path.posix.basename(ctx.composeFile || 'docker-compose.yml') : (ctx.composeFile || 'docker-compose.yml')];
-          const workingDir = (r && r.cwd) || ctx.workingDir;
-          jobLog(job, `Running docker compose up -d --build in ${workingDir}...\n`);
-          if (ctx.server) await remoteCompose.runComposeInRemoteDir(ctx.server, workingDir, gp.name, [...fileArgs, 'up', '-d', '--build', '--force-recreate'], (c) => jobStream(job, c));
-          else await dockerService.withServer('local', () => runCompose(gp.name, [...fileArgs, 'up', '-d', '--build', '--force-recreate'], workingDir, (c) => jobStream(job, c)));
-          const meta = readGitMeta(gp.name); // recorded as deployed only after Compose started it
+          const meta = readGitMeta(gp.name);
+          if (ctx.type === 'managed') {
+            // the way it was deployed: every stack of its plan, or its compose file (same as a single Sync)
+            await upAfterGitUpdate(gp.name, ctx, meta, (c) => jobStream(job, c), (m) => jobLog(job, m));
+          } else {
+            const r = await resolveComposeFiles(gp.name);
+            const fileArgs = r.files && r.files.length ? r.files.flatMap(f => ['-f', f]) : ['-f', ctx.server ? path.posix.basename(ctx.composeFile || 'docker-compose.yml') : (ctx.composeFile || 'docker-compose.yml')];
+            const workingDir = r.cwd || ctx.workingDir;
+            jobLog(job, `Running docker compose up -d --build in ${workingDir}...\n`);
+            if (ctx.server) await remoteCompose.runComposeInRemoteDir(ctx.server, workingDir, gp.name, [...fileArgs, 'up', '-d', '--build', '--force-recreate'], (c) => jobStream(job, c));
+            else await dockerService.withServer('local', () => runCompose(gp.name, [...fileArgs, 'up', '-d', '--build', '--force-recreate'], workingDir, (c) => jobStream(job, c)));
+          }
+          // recorded as deployed only after Compose started it
           if (meta && upd.after) fs.writeFileSync(gitMetaPath(gp.name), JSON.stringify({ ...meta, deployedCommit: upd.after }, null, 2), { mode: 0o600 });
           setStep(job, 'proj:' + gp.name, 'done');
           jobLog(job, `✓ [${gp.name}] Sync succeeded\n`);

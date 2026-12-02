@@ -314,3 +314,24 @@ test('first deploy, several stacks: a stack named like an existing project is re
   assert.strictEqual(fs.readFileSync(path.join(other, 'data/keep.txt'), 'utf8'), 'precious');
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(other, '.dockgate-deploy.json'), 'utf8')).workingDir, '/x', 'its record is not rewritten');
 });
+
+test('sync and sync all, remote Git project with several stacks: every stack is started in its own folder', async () => {
+  const root = '/home/deploy/.dockgate/projects/rp1';
+  project('rp1', {
+    '.dockgate-git.json': JSON.stringify({ repoUrl: 'https://example.invalid/r.git', branch: 'main', serverId: 'srvb', deployMode: 'remote', remotePath: root, composeFile: 'deploy/docker-compose.yml', deployedCommit: '', plan: { createNets: [], stacks: [{ name: 'rp1', composeFile: 'deploy/docker-compose.yml', services: [] }, { name: 'rp1-worker', composeFile: 'worker/compose.yml', services: [] }] } }),
+    '.dockgate-deploy.json': JSON.stringify({ mode: 'remote', serverId: 'srvb', remotePath: `${root}/deploy`, composeFile: 'docker-compose.yml', source: 'git' }),
+  });
+  remoteActive = true;
+  const calls = [];
+  const orig = remoteCompose.runComposeInRemoteDir;
+  remoteCompose.runComposeInRemoteDir = async (s, cwd, proj, args) => { calls.push(`${proj}@${cwd} ${args.slice(0, 2).join(' ')}`); return ''; };
+  dockerService.setActiveServer('srvb');
+  try {
+    await syncJob('rp1');
+    assert.deepStrictEqual(calls, [`rp1@${root}/deploy -f docker-compose.yml`, `rp1-worker@${root}/worker -f compose.yml`], 'Sync');
+    calls.length = 0;
+    const r = await request(app).post('/api/compose/git-sync-all').send({});
+    await waitJob(r.body.jobId);
+    assert.deepStrictEqual(calls.filter(c => c.startsWith('rp1')), [`rp1@${root}/deploy -f docker-compose.yml`, `rp1-worker@${root}/worker -f compose.yml`], 'Sync all');
+  } finally { remoteCompose.runComposeInRemoteDir = orig; dockerService.setActiveServer('local'); }
+});
