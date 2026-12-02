@@ -2,6 +2,83 @@
 
 ---
 
+## [2.93.92] - 2026-12-02
+
+### Changed
+- Code comments of the new deploy helpers sit on the right functions again; an unused import is gone (no change in behaviour).
+
+---
+
+## [2.93.91] - 2026-12-02
+
+### Fixed
+- Help: the "New project" table of the Projects guide is whole again (its last row had ended up under the new Files live section).
+
+---
+
+## [2.93.90] - 2026-12-02
+
+### Fixed
+- **A project folder could be chosen inside another project's folder, or outside `/opt/stacks` through a symlink.** Deleting the outer project with its files then removed the inner one too, and a symlink under `/opt/stacks` could point the files anywhere on the host. A chosen folder inside or around another project's folder is now refused with that project's name, and the folder must really be inside `/opt/stacks` after following symlinks.
+
+---
+
+## [2.93.89] - 2026-12-02
+
+### Fixed
+- **A failed Git deploy "On the server" could delete a folder DockGate did not make.** When the clone failed (a wrong URL, no access), DockGate removed the target folder even when it had been there before (an empty folder made by hand, or one another deploy had just claimed). It now removes only a folder this deploy created.
+
+---
+
+## [2.93.88] - 2026-12-02
+
+### Fixed
+- **Security: a Git access token was written into the project folder on this host** (2.93.83). A Git deploy "On the server" with a token cloned with the token in the URL, so `/opt/stacks/<name>/.git/config` held it - readable by any service that mounts its project folder. The checkout's origin now has no token; DockGate keeps it in its own record and uses it for each fetch.
+
+---
+
+## [2.93.87] - 2026-12-02
+
+### Fixed
+- **Sync of a Git project deployed "On the server" on this host went to DockGate's empty folder** (2.93.83). The deploy window always sends a plan of stacks, and Sync, the webhook and scheduled sync then ran Compose in DockGate's own folder, failed, and pointed the project's record there. The Git record now keeps the clone's folder in `/opt/stacks`, and Sync, the update engine and every stack of the plan use it; the record keeps its folder and "made by DockGate" mark.
+
+---
+
+## [2.93.86] - 2026-12-02
+
+### Added
+- **Help: Files live.** The Projects guide explains where a new project's files go (On the server / In DockGate), why `/opt/stacks` is mounted at the same path, the bind-mount limit of projects kept in DockGate, and what Delete removes; Getting started lists the new `/opt/stacks` line of DockGate's compose file.
+
+---
+
+## [2.93.85] - 2026-12-02
+
+### Added
+- **"Files live" in every new-project flow.** Deploy from Git, Deploy from folder and the compose editor (also for app templates) ask where the files live on DockGate's own host: **On this host** (`/opt/stacks/<name>`, or another folder inside it - the default when it is mounted) or **In DockGate** (with the note that `./data` bind mounts do not reach the host there). On an SSH server the files live in the server's folder. The remote banner and the Git deploy text now say what really happens (the server clones and runs the project).
+
+---
+
+## [2.93.84] - 2026-12-02
+
+### Added
+- **Projects written in the editor or from a template go "On the server" too.** On an SSH server the compose file is written into the server's project folder, checked and started there - so these projects work with password logins and passphrase keys (before they needed a key without passphrase) and their bind mounts are the server's folders. On DockGate's own host they go to `/opt/stacks/<name>`. **Edit YAML** and the **Files** tab work on that folder. "In DockGate" is still a choice on this host.
+
+---
+
+## [2.93.83] - 2026-12-02
+
+### Added
+- **Folder and Git deploys on DockGate's own host go "On the server": `/opt/stacks/<name>`.** When `/opt/stacks` is mounted (see 2.93.82), a new local project's files land there - a folder upload is copied in, a Git deploy is cloned straight into it - and Compose runs there, so `./data` bind mounts are the real folders on the host. DockGate keeps only its record. Update from Git works on such a checkout, and **Delete... with files** removes that project folder (only one DockGate created, never the `/opt/stacks` folder itself or an adopted one).
+
+---
+
+## [2.93.82] - 2026-12-02
+
+### Added
+- **"On the server" for DockGate's own host: `/opt/stacks`.** DockGate's `docker-compose.yml` now mounts `/opt/stacks` at the same path inside the container, and `GET /api/compose/places` tells where a new project's files can go: on the server (this host: `/opt/stacks/<name>`; an SSH server: `~/.dockgate/projects/<name>` or a folder you choose) or in DockGate. Projects kept in DockGate's own folder have a known limit: a relative bind mount such as `./data` points at a folder that only exists inside DockGate's container, so the service sees an empty folder - a project in `/opt/stacks` does not have this problem. **Update DockGate's compose file and restart it to use this.**
+
+---
+
 ## [2.93.81] - 2026-12-02
 
 ### Fixed

@@ -31,6 +31,7 @@ What the downloaded `docker-compose.yml` sets:
 | `image: ghcr.io/ali7zeynalli/dockgate:latest` | the published image |
 | `/var/run/docker.sock:/var/run/docker.sock` | manage Docker on this host - required |
 | `./data:/app/data` | database, keys, compose projects - required |
+| `/opt/stacks:/opt/stacks` | projects deployed **On the server** on this host live here - same path inside and outside, so their `./data` bind mounts are real host folders ([Files live](compose.md#files-live)) |
 | `# - /:/host:ro` | optional: uncomment so **Tools > Files** and Compose can read folders on the host |
 | `# - TRUST_PROXY=loopback` | optional: only behind a reverse proxy on the same host |
 | `# - DG_SETUP_TOKEN=change-me` | optional: always ask for this token at first setup |

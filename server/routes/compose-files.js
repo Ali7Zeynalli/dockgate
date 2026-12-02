@@ -9,7 +9,7 @@ const dockerService = require('../docker');
 const { logAction } = require('../audit');
 const fileManager = require('../file-manager');
 const {
-  COMPOSE_FILENAMES, validateProjectName, managedDir, safeRelPath, findComposeFile,
+  COMPOSE_FILENAMES, validateProjectName, projectFilesDir, safeRelPath, findComposeFile,
   remoteProjectCtx, safeRemoteProjectPath, isProtectedProjectFile, safeProjectFile, isBinaryFile,
 } = require('./compose-shared');
 
@@ -23,7 +23,7 @@ router.get('/:project/tree', async (req, res) => {
       const files = (await fileManager.listTree(rc.server, rc.remotePath)).filter(f => !isProtectedProjectFile(f.path));
       return res.json({ project: req.params.project, files, composeFile: rc.composeFile, remote: true, remotePath: rc.remotePath });
     }
-    const dir = managedDir(req.params.project);
+    const dir = projectFilesDir(req.params.project); // its STACKS_DIR folder, or DockGate's
     if (!fs.existsSync(dir)) return res.status(404).json({ error: 'No DockGate-managed files for this project' });
     const out = [];
     const walk = (cur, rel) => {
@@ -56,7 +56,7 @@ router.get('/:project/dir', async (req, res) => {
         .map(e => ({ name: e.name, type: e.type, size: e.size }));
       return res.json({ project: req.params.project, sub: relSub, entries: out, composeFile: rc.composeFile, remote: true });
     }
-    const base = managedDir(req.params.project);
+    const base = projectFilesDir(req.params.project);
     if (!fs.existsSync(base)) return res.status(404).json({ error: 'No DockGate-managed files for this project' });
     const dir = relSub ? path.join(base, relSub) : base;
     if (dir !== base && !dir.startsWith(base + path.sep)) return res.status(400).json({ error: 'Invalid path' });

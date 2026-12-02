@@ -459,7 +459,7 @@ Router.register('compose', async (content, params = {}) => {
            </div>
            <button class="btn btn-primary btn-sm" id="compose-deploy-wizard">${Icons.compose} New project</button>`)}
         <div id="deploy-banner"></div>
-        ${remote ? '<div class="card mb-3" style="border-left:3px solid var(--accent);padding:10px 14px;font-size:13px;color:var(--text-secondary)">Remote host active - only <strong>DockGate-managed</strong> projects can be deployed (the compose file lives on DockGate). Needs a key-based SSH server without a passphrase; bind-mount paths resolve on the remote host.</div>' : ''}
+        ${remote ? '<div class="card mb-3" style="border-left:3px solid var(--accent);padding:10px 14px;font-size:13px;color:var(--text-secondary)">Remote host active - new projects (Git, folder, editor, template) are put in a folder <strong>on this server</strong> and run there, with any SSH login. Projects written in the editor before keep their files in DockGate and still need a key without a passphrase.</div>' : ''}
         ${projects.length === 0 ? `<div class="empty-state"><h3>No stacks yet</h3><p>Deploy one from a compose file, a Git repository, a folder or a template.</p></div>` : `
           <div class="table-wrapper">
             <table>
@@ -585,6 +585,7 @@ Router.register('compose', async (content, params = {}) => {
       <div class="input-group"><label>Repository URL *</label><input class="input" id="gd-url" placeholder="https://github.com/user/repo"></div>
       <div class="input-group"><label>Branch (optional)</label><input class="input" id="gd-branch" placeholder="main"></div>
       <div class="input-group"><label>Project name *</label><input class="input" id="gd-name" placeholder="my-app"></div>
+      ${remote ? '' : '<div data-gd-place></div>'}
       ${remote ? `<div class="card" style="padding:9px 12px;background:var(--accent-dim)">
         <div style="font-weight:600;font-size:13px;margin-bottom:6px">Deploy target: remote server ⭐</div>
         <label class="text-xs text-muted">Folder on the server (files live &amp; run here)</label>
@@ -603,10 +604,11 @@ Router.register('compose', async (content, params = {}) => {
         <span class="text-xs text-muted" style="margin-top:4px;display:block">Use the SSH URL <code>git@github.com:owner/repo.git</code>, and add this key's public part to your Git host.</span>
         ${keys.length ? `<button type="button" class="btn btn-secondary btn-sm" id="gd-test" style="margin-top:6px;align-self:flex-start">Test key ↔ repo</button>` : ''}
       </div>
-      <div class="text-xs text-muted">${remote ? '<strong>Deploys to the active remote host</strong> (clone in DockGate -> transfer to the server -> up there). ' : ''}DockGate clones the repo, then lets you <strong>choose which compose file(s)/services to deploy</strong> (multi-stack, like Deploy from folder). You'll get a <strong>webhook URL</strong> to auto-redeploy on push.</div>
+      <div class="text-xs text-muted">${remote ? '<strong>Deploys to the active remote host</strong>: the server clones the repository into its folder and runs it there. ' : ''}DockGate clones the repo, then lets you <strong>choose which compose file(s)/services to deploy</strong> (multi-stack, like Deploy from folder). You'll get a <strong>webhook URL</strong> to auto-redeploy on push.</div>
     </div>`;
     const m = showModal('Deploy from Git', body, []);
     const root = m.overlay;
+    const readPlace = root.querySelector('[data-gd-place]') ? await window.PlaceChoice.mount(root.querySelector('[data-gd-place]'), 'gd', () => root.querySelector('#gd-name').value.trim()) : () => undefined;
     root.querySelector('#gd-browse')?.addEventListener('click', () => {
       const project = root.querySelector('#gd-name').value.trim() || 'project';
       openRemoteFolderPicker((parentDir) => { root.querySelector('#gd-rpath').value = (parentDir === '/' ? '' : parentDir) + '/' + project; });
@@ -671,7 +673,7 @@ Router.register('compose', async (content, params = {}) => {
       };
 
       try {
-        const target = remote ? { mode: 'remote', remotePath: (root.querySelector('#gd-rpath')?.value || '').trim() } : undefined;
+        const target = remote ? { mode: 'remote', remotePath: (root.querySelector('#gd-rpath')?.value || '').trim() } : readPlace();
         const prep = await API.post('/compose/deploy-git-prepare', {
           project, repoUrl, branch: root.querySelector('#gd-branch').value.trim(),
           token: useKey ? '' : root.querySelector('#gd-token').value, keyId, target,
@@ -1303,7 +1305,7 @@ Router.register('compose', async (content, params = {}) => {
           <span class="text-xs text-muted" style="margin-top:4px;display:block">Default <code>~/.dockgate/projects/&lt;project&gt;</code>. <strong>Browse</strong> to pick another parent - the project folder is created under it.</span>
         </div>
         <div class="text-xs" style="margin-top:6px;color:var(--text-secondary)">📌 These files stay on the server and survive <strong>Down / Up / restart</strong>. They're removed only when you <strong>Delete</strong> the project with “remove files”.</div>
-      </div>` : ''}
+      </div>` : '<div data-fd-place></div>'}
       <div class="input-group"><label>Project folder (must contain a docker-compose.yml)</label>
         <input type="file" id="fd-folder" webkitdirectory directory multiple style="font-size:12px">
         <span class="text-xs text-muted" id="fd-info" style="margin-top:4px;display:block">No folder selected.</span>
@@ -1322,6 +1324,8 @@ Router.register('compose', async (content, params = {}) => {
     </div>`;
     const m = showModal(isUpdate ? `Update “${opts.update}” from folder` : 'Deploy from folder', body, []);
     const root = m.overlay;
+    let readPlace = () => undefined; // this host: "Files live" (On the server / In DockGate)
+    if (root.querySelector('[data-fd-place]')) window.PlaceChoice.mount(root.querySelector('[data-fd-place]'), 'fd', () => root.querySelector('#fd-name').value.trim()).then(f => { readPlace = f; });
     root.querySelector('#fd-help')?.addEventListener('click', openDeployHelp);
     let picked = [];
     let uploadId = null; // active staging session - aborted if the modal closes mid-upload
@@ -1378,6 +1382,8 @@ Router.register('compose', async (content, params = {}) => {
         } else if (remote) {
           const rpath = (root.querySelector('#fd-rpath')?.value || '').trim() || `~/.dockgate/projects/${project}`;
           startBody.target = { mode: 'remote', remotePath: rpath };
+        } else {
+          startBody.target = readPlace();
         }
         const started = await API.post('/compose/deploy-folder-start', startBody);
         uploadId = started.uploadId;

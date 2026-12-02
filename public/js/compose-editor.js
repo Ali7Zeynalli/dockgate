@@ -45,6 +45,7 @@ async function openComposeEditor(existing, opts = {}) {
       <div class="input-group"><label>Project name *${isNew ? ' <span class="text-muted" style="font-weight:400">(the compose project / stack name)</span>' : ''}</label>
         <input class="input" id="cmp-name" placeholder="my-stack" value="${escapeHtml(prefillName)}" ${existing ? 'readonly' : ''}>
         <span class="text-xs text-muted">Private images (e.g. <code>ghcr.io/...</code>) pull automatically if you've added the registry under <strong>Registries</strong> - no <code>docker login</code> needed.</span></div>
+      ${existing ? '' : '<div data-cmp-place></div>'}
       <details class="card" style="padding:8px 12px">
         <summary style="cursor:pointer;font-weight:600">+ Add a service (guided)</summary>
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
@@ -82,6 +83,9 @@ async function openComposeEditor(existing, opts = {}) {
   const title = existing ? `Edit Compose: ${existing}` : (opts.prefillName ? `Deploy template: ${opts.prefillName}` : 'New Compose Project');
   const m = showModal(title, body, []);
   const root = m.overlay;
+  // a new project: where its files live (Deploy Phase 2a) - an SSH server's folder / this host's /opt/stacks, or DockGate
+  let readPlace = () => undefined;
+  if (root.querySelector('[data-cmp-place]')) window.PlaceChoice.mount(root.querySelector('[data-cmp-place]'), 'cmp', () => root.querySelector('#cmp-name').value.trim()).then(f => { readPlace = f; });
   const ta = root.querySelector('#cmp-yaml');
 
   // Submit lives in the sticky modal footer so it's always visible.
@@ -196,7 +200,7 @@ async function openComposeEditor(existing, opts = {}) {
     submitBtn.disabled = true; submitBtn.textContent = 'Working...';
     try {
       if (existing) await API.put(`/compose/${encodeURIComponent(existing)}/file`, { yaml: yamlVal, up: true });
-      else await API.post('/compose/create', { project, yaml: yamlVal, up: true });
+      else await API.post('/compose/create', { project, yaml: yamlVal, up: true, target: readPlace() });
       showToast(`Compose project ${existing ? 'updated' : 'created'} & started`);
       m.close();
       Router.navigate('deploy',{tab:'compose'}); // re-render the Compose page (works whether we came from Compose or Templates)
