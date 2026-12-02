@@ -1,0 +1,187 @@
+// Deploy > Update from Git: ONE window for every Git update of a compose project - a preview first (what comes, what
+// changes, what this server copy has of its own), then Pull (forward only) or Force pull (a backup is kept, Undo in
+// the Git tab), a branch change or going back to an earlier commit; and "Update all from Git" for every Git project
+// of the server (Pull only). API: /api/compose/:project/git/{preview,update,undo,history} (server/routes/compose.js).
+(function () {
+  const short = (h) => String(h || '').slice(0, 7);
+  const STATUS = { A: 'added', M: 'changed', D: 'deleted', T: 'type changed', R: 'renamed', C: 'copied' };
+  const MAX_ITEMS = 60;
+  const MODE = { pull: 'Pull', force: 'Force pull', branch: 'Branch change', back: 'Go back', undo: 'Undo' };
+  const SOURCE = { button: 'by hand', schedule: 'schedule', webhook: 'webhook', 'sync-all': 'Update all', 'pull-all': 'Pull all' };
+
+  /**
+   * What the window shows for a preview (POST .../git/preview): its title, whether Pull is possible (and why not),
+   * what a force would replace (kept in the backup) or why even a force is refused, and the sections.
+   */
+  function gitPreviewView(p) {
+    const title = p.switching ? `Change branch ${p.currentBranch || '?'} -> ${p.branch}` : p.target ? `Go back to ${short(p.fetched)}` : `${p.branch}: ${short(p.head)} -> ${short(p.fetched)}`;
+    const forceLoses = [...(p.changedHere || []).map(f => `${f} (changed here)`), ...(p.ahead || []).map(c => `commit ${short(c.hash)} ${c.subject}`)];
+    const here = [
+      ...(p.changedHere || []).map(f => ({ level: 'warn', text: `${f} - changed here, not committed` })),
+      ...(p.ahead || []).map(c => ({ level: 'warn', text: `commit ${short(c.hash)} ${c.subject} - only in this copy` })),
+      ...(p.untrackedInTheWay || []).map(f => ({ level: 'bad', text: `${f} - exists here outside Git, the update would write over it` })),
+      ...(p.untracked ? [{ level: 'info', text: `${p.untracked} file${p.untracked === 1 ? '' : 's'} outside Git - never touched` }] : []),
+    ];
+    return {
+      title,
+      upToDate: !!p.upToDate,
+      canPull: !!p.canPull,
+      pullLabel: p.switching ? 'Change branch' : p.target ? 'Go back' : 'Pull',
+      pullTitle: p.canPull ? '' : (p.reason || ''),
+      forceLabel: p.switching ? 'Force change branch...' : p.target ? 'Go back (force)...' : 'Force pull...',
+      forceLoses,
+      forceBlocked: (p.untrackedInTheWay || []).length ? `Move these away first: ${p.untrackedInTheWay.slice(0, 10).join(', ')}` : '',
+      sections: [
+        { key: 'incoming', title: `Incoming commits (${(p.incoming || []).length})`, items: (p.incoming || []).map(c => `${short(c.hash)} ${c.subject}${c.author ? ` - ${c.author}` : ''}`) },
+        { key: 'files', title: `Files that change (${(p.files || []).length})`, items: (p.files || []).map(f => `${STATUS[f.status] || f.status} ${f.path}`) },
+        { key: 'here', title: 'This copy on the server', items: here },
+      ],
+    };
+  }
+
+  /** One history row (GET .../git/history) in words, and whether Undo / Go back apply to it. */
+  function historyRowText(r) {
+    const range = `${short(r.from_commit)} -> ${short(r.to_commit)}`;
+    const what = `${MODE[r.mode] || r.mode}${r.mode !== 'undo' && r.branch ? ' ' + r.branch : ''} ${range}`;
+    let result;
+    if (r.result === 'done') {
+      if (r.mode === 'undo') result = r.deploy === 'done' ? 'restored and started' : r.deploy === 'failed' ? 'restored, the start failed' : 'files restored';
+      else result = r.deploy === 'done' ? 'updated and started' : r.deploy === 'failed' ? 'files updated, the start failed' : r.deploy === 'running' ? 'files updated, starting...' : 'files updated';
+    } else if (r.result === 'skipped') result = `skipped: ${r.message || ''}`;
+    else result = `failed: ${r.message || ''}`;
+    return {
+      what, result, source: SOURCE[r.source] || r.source || '',
+      canUndo: r.result === 'done' && !!r.backup_branch,
+      canGoBack: r.result === 'done' && !!r.from_commit && r.mode !== 'undo',
+    };
+  }
+
+  const list = (items, render) => {
+    const shown = items.slice(0, MAX_ITEMS).map(render).join('');
+    return `<ul style="margin:4px 0 0;padding-left:18px">${shown}${items.length > MAX_ITEMS ? `<li class="text-muted">and ${items.length - MAX_ITEMS} more</li>` : ''}</ul>`;
+  };
+  const LEVEL_COLOR = { warn: 'var(--warning,#d29922)', bad: 'var(--danger,#f85149)', info: 'var(--text-muted)' };
+
+  /** The window for one project. opts: { openLog(jobId, project), onDone(), branch, target, focusBranch } */
+  function open(project, opts = {}) {
+    const enc = encodeURIComponent(project);
+    const m = showModal(`Update from Git - ${escapeHtml(project)}`, '<div data-gw class="text-sm text-muted">Asking the repository what is new...</div>', [{ label: 'Close', className: 'btn btn-secondary' }]);
+    const ov = m.overlay;
+    const modalEl = ov.querySelector('.modal'); if (modalEl) { modalEl.style.width = 'min(760px, 95vw)'; }
+    const footer = ov.querySelector('.modal-footer');
+    const force = document.createElement('button'); force.className = 'btn btn-danger'; force.hidden = true;
+    const pull = document.createElement('button'); pull.className = 'btn btn-primary'; pull.hidden = true;
+    footer.append(force, pull);
+    const out = ov.querySelector('[data-gw]');
+    let pv = null;
+
+    const run = async (mode) => {
+      const redeploy = !!(ov.querySelector('#gw-redeploy') || {}).checked;
+      pull.disabled = force.disabled = true;
+      try {
+        const r = await API.post(`/compose/${enc}/git/update`, { previewId: pv.previewId, mode, redeploy });
+        m.close();
+        if (opts.openLog) opts.openLog(r.jobId, project);
+        if (opts.onDone) opts.onDone();
+      } catch (e) {
+        showToast(e.message, 'error', 9000);
+        if (/preview again/.test(e.message)) load({});
+        else pull.disabled = force.disabled = false;
+      }
+    };
+    pull.onclick = () => run('pull');
+    force.onclick = () => {
+      const v = gitPreviewView(pv);
+      showConfirm(v.forceLabel.replace(/\.\.\.$/, ''), `This copy becomes <b>${escapeHtml(pv.branch)}</b> at <span class="td-mono">${escapeHtml(short(pv.fetched))}</span>.
+        ${v.forceLoses.length ? `Replaced here, and kept in a backup branch (Undo in the Git tab):${list(v.forceLoses, x => `<li>${escapeHtml(x)}</li>`)}` : 'Nothing of this copy is lost.'}
+        <div class="text-xs text-muted" style="margin-top:6px">Files outside Git (.env, data) are never touched.</div>`, () => run('force'), true);
+    };
+
+    async function load(body) {
+      out.innerHTML = '<div class="text-sm text-muted">Asking the repository what is new...</div>';
+      pull.hidden = force.hidden = true;
+      try { pv = await API.post(`/compose/${enc}/git/preview`, body); }
+      catch (e) { out.innerHTML = `<div class="insight-card danger">${escapeHtml(e.message)}</div>${branchRow(body.branch || '')}`; wireBranch(); return; }
+      const v = gitPreviewView(pv);
+      out.innerHTML = `
+        <div class="ui-sub td-mono" style="word-break:break-all">${escapeHtml(pv.repoUrl || '')}</div>
+        <div style="font-weight:600;margin:6px 0 10px">${escapeHtml(v.title)}</div>
+        ${v.upToDate ? '<div class="insight-card success" style="margin-bottom:8px">Already at the newest commit - nothing to pull.</div>' : ''}
+        ${v.sections.filter(s => s.items.length).map(s => `<div class="card" style="padding:10px 12px;margin-bottom:8px"><div style="font-weight:600;font-size:13px">${escapeHtml(s.title)}</div>
+          ${s.key === 'here' ? list(s.items, i => `<li style="color:${LEVEL_COLOR[i.level]}">${escapeHtml(i.text)}</li>`) : list(s.items, i => `<li class="td-mono" style="font-size:12px">${escapeHtml(i)}</li>`)}</div>`).join('')}
+        ${!v.canPull && !v.upToDate && v.pullTitle ? `<div class="insight-card warning" style="margin-bottom:8px">${escapeHtml(v.pullTitle)}</div>` : ''}
+        ${branchRow(pv.switching ? pv.branch : (pv.currentBranch || pv.branch))}
+        <label class="text-sm" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="gw-redeploy" ${opts.redeploy === false ? '' : 'checked'}> Start the stack again after the update (docker compose up --build)</label>`;
+      wireBranch();
+      pull.textContent = v.pullLabel; pull.hidden = v.upToDate; pull.disabled = !v.canPull; pull.title = v.pullTitle;
+      force.textContent = v.forceLabel; force.hidden = v.upToDate || v.canPull && !pv.target; force.disabled = !!v.forceBlocked; force.title = v.forceBlocked;
+    }
+    const branchRow = (b) => `<div style="display:flex;gap:6px;align-items:center;margin-top:8px;flex-wrap:wrap">
+        <label for="gw-branch" class="text-sm">Branch</label>
+        <input class="input" id="gw-branch" value="${escapeHtml(b)}" spellcheck="false" style="width:200px;font-family:var(--font-mono)">
+        <button type="button" class="btn btn-secondary btn-sm" data-gw-branch>Preview this branch</button></div>`;
+    function wireBranch() {
+      const btn = ov.querySelector('[data-gw-branch]');
+      if (btn) btn.onclick = () => { const b = ov.querySelector('#gw-branch').value.trim(); load(b ? { branch: b } : {}); };
+      if (opts.focusBranch) { const i = ov.querySelector('#gw-branch'); if (i) i.focus(); opts.focusBranch = false; }
+    }
+    load(opts.target ? { target: opts.target } : (opts.branch ? { branch: opts.branch } : {}));
+    return m;
+  }
+
+  /** "Update all from Git": every given project previewed, the ones that can move forward pulled (never forced). */
+  function openAll(projects, opts = {}) {
+    const names = (projects || []).map(p => p.name || p);
+    const m = showModal(`Update all from Git - ${names.length} project${names.length === 1 ? '' : 's'}`, `
+      <div class="text-sm text-muted" style="margin-bottom:8px">Each project is previewed first. Only projects that can move forward are pulled; the others say why - open them to decide (Force pull).</div>
+      <div class="table-wrapper" style="max-height:52vh;overflow:auto"><table><thead><tr><th></th><th>Project</th><th>State</th><th></th></tr></thead><tbody>
+      ${names.map(n => `<tr data-ua="${escapeHtml(n)}"><td><input type="checkbox" disabled aria-label="Pull ${escapeHtml(n)}"></td><td><b>${escapeHtml(n)}</b></td><td class="text-sm" data-ua-state>checking...</td><td data-ua-open></td></tr>`).join('')}
+      </tbody></table></div>
+      <label class="text-sm" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="ua-redeploy" checked> Start each stack again after its update</label>`,
+      [{ label: 'Close', className: 'btn btn-secondary', onClick: () => opts.onDone && opts.onDone() }]);
+    const ov = m.overlay;
+    const go = document.createElement('button'); go.className = 'btn btn-primary'; go.textContent = 'Pull selected'; go.disabled = true;
+    ov.querySelector('.modal-footer').appendChild(go);
+    const previews = {};
+    const row = (n) => ov.querySelector(`tr[data-ua="${CSS.escape(n)}"]`);
+    const setState = (n, html) => { const r = row(n); if (r) r.querySelector('[data-ua-state]').innerHTML = html; };
+    const queue = [...names];
+    const worker = async () => {
+      while (queue.length) {
+        const n = queue.shift();
+        try {
+          const p = await API.post(`/compose/${encodeURIComponent(n)}/git/preview`, {});
+          previews[n] = p;
+          const cb = row(n).querySelector('input');
+          if (p.upToDate) setState(n, '<span class="text-muted">up to date</span>');
+          else if (p.canPull) { cb.disabled = false; cb.checked = true; setState(n, `${p.incoming.length} new commit${p.incoming.length === 1 ? '' : 's'} on ${escapeHtml(p.branch)}`); }
+          else {
+            setState(n, `<span style="color:var(--warning,#d29922)">blocked: ${escapeHtml(p.reason)}</span>`);
+            const b = document.createElement('button'); b.className = 'btn btn-xs btn-secondary'; b.textContent = 'Open';
+            b.onclick = () => open(n, { openLog: opts.openLog, onDone: opts.onDone });
+            row(n).querySelector('[data-ua-open]').appendChild(b);
+          }
+        } catch (e) { setState(n, `<span style="color:var(--danger,#f85149)">${escapeHtml(e.message)}</span>`); }
+        go.disabled = !ov.querySelector('tbody input:checked');
+      }
+    };
+    Promise.all([worker(), worker(), worker()]);
+    go.onclick = async () => {
+      go.disabled = true;
+      const redeploy = ov.querySelector('#ua-redeploy').checked;
+      for (const cb of [...ov.querySelectorAll('tbody input:checked')]) {
+        const n = cb.closest('tr').dataset.ua; cb.disabled = true;
+        setState(n, 'pulling...');
+        try {
+          const r = await API.post(`/compose/${encodeURIComponent(n)}/git/update`, { previewId: previews[n].previewId, mode: 'pull', redeploy });
+          let job = { status: 'running' };
+          for (let i = 0; i < 1800 && job.status === 'running'; i++) { await new Promise(x => setTimeout(x, 1000)); job = await API.get(`/compose/deploy-job/${r.jobId}`); }
+          setState(n, job.status === 'done' ? '<span style="color:var(--success,#3fb950)">updated</span>' : `<span style="color:var(--danger,#f85149)">${escapeHtml(job.error || 'failed')}</span>`);
+        } catch (e) { setState(n, `<span style="color:var(--danger,#f85149)">${escapeHtml(e.message)}</span>`); }
+      }
+    };
+    return m;
+  }
+
+  window.GitWindow = { open, openAll, gitPreviewView, historyRowText };
+})();

@@ -2,6 +2,15 @@
 
 ---
 
+## [2.93.74] - 2026-12-02
+
+### Added
+- **Update from Git window.** Every Git action of a stack opens one window: it first shows what is new (commits, files that change) and what the server copy has of its own (changed files, commits only there, files outside Git that are never touched), then offers **Pull** (forward only - greyed out with the reason when not possible) or **Force pull** (lists what is replaced; a backup is kept), a **branch** change, and "start the stack again" as a choice. Sync, Pull, Force pull, the UPDATE badge and the Settings row all open it.
+- **Git tab on a stack's page**: repository, branch, the deployed commit and the history of every update (by hand, schedule, webhook, Update all) with **Undo** for a Force pull and **Go back** to the commit before an update.
+- **Git ▾ > Update all from Git...** previews every Git stack of the server and pulls the ones that can move forward; the others say why and open on their own window. It replaces "Sync and deploy every Git stack", "Pull every Git stack" and "Manage Git repositories".
+
+---
+
 ## [2.93.73] - 2026-12-02
 
 ### Changed
