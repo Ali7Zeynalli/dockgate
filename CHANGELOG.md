@@ -2,6 +2,42 @@
 
 ---
 
+## [2.93.64] - 2026-12-02
+
+### Fixed
+- **A remote Git deploy started Compose in a wrong folder.** The compose file found in the clone was sent with its full path, and DockGate ran Compose in `<clone>/<clone path>` (a folder that does not exist). It now runs in the clone folder.
+- **Up / Restart of a project written in the editor (or from a template) on a remote server went to a wrong folder.** Such a project keeps its files in DockGate, but these actions tried to `cd` into DockGate's folder path on the server. They now run from DockGate's folder, as the first deploy did.
+
+---
+
+## [2.93.63] - 2026-12-02
+
+### Fixed
+- **Sync all / Pull all reached projects of other servers.** They took every Git project DockGate keeps, whichever server it belongs to, while saying "on this server". They now act only on the projects of the server they are run for.
+
+---
+
+## [2.93.62] - 2026-12-02
+
+### Fixed
+- **Sync and Sync all reset a server's checkout without asking.** For a project connected to Git (adopted, or connected from a folder), Sync fell back to `git reset --hard` when the server's copy had its own commits or changes, and Sync all did that for every project - the work on the server was lost. Now both stop for such a project and say why; Sync all goes on with the others and lists the skipped ones. **Force sync** on the project itself still resets when that is what you want.
+
+---
+
+## [2.93.61] - 2026-12-02
+
+### Fixed
+- **Git Sync deleted files of a local project and reset remote ones without asking.** Sync of a project DockGate deployed from Git re-cloned a local project over its folder (an `.env` or data folder inside it was lost) and ran `git reset --hard` on a remote one (changes made on the server were lost). Sync now updates the checkout where it is: fast-forward to the new commit, files outside Git stay. When the server's copy has its own changes, Sync stops and says so; **Force sync** replaces only the changed tracked files. A local project's Sync, scheduled sync and webhook now always run on DockGate's own Docker, whatever server the header shows.
+
+---
+
+## [2.93.60] - 2026-12-02
+
+### Fixed
+- **A new deploy could delete an existing project's files.** Deploying under the name of a project that was not running (stopped, or only prepared) replaced its folder, and a remote Git deploy ran `rm -rf` on its target folder first. Now a new deploy is refused when DockGate already keeps a project with that name (the message says on which server), and a remote deploy is refused when its folder on the server is not empty - use "Already on the server" (Adopt) or Connect to Git for a folder that is there. Nothing is deleted.
+
+---
+
 ## [2.93.59] - 2026-12-02
 
 ### Fixed

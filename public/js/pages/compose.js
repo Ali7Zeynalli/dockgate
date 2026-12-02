@@ -1856,9 +1856,9 @@ Router.register('compose', async (content, params = {}) => {
         const phEl = root.querySelector('#dl-phase'), stepsEl = root.querySelector('#dl-steps');
         if (phEl) phEl.textContent = `${job.status}, ${job.phase}`;
         if (stepsEl) stepsEl.innerHTML = (job.steps || []).map((s, i, arr) => {
-          const done = s.status === 'done', failed = s.status === 'failed', running = s.status === 'running';
-          const color = done ? 'var(--success,#3fb950)' : failed ? 'var(--danger,#f85149)' : running ? 'var(--accent)' : 'var(--border-hover,#888)';
-          const mark = done ? '✓' : failed ? '✗' : running ? '●' : (i + 1);
+          const done = s.status === 'done', failed = s.status === 'failed', running = s.status === 'running', skipped = s.status === 'skipped';
+          const color = done ? 'var(--success,#3fb950)' : failed ? 'var(--danger,#f85149)' : running ? 'var(--accent)' : skipped ? 'var(--warning,#d29922)' : 'var(--border-hover,#888)';
+          const mark = done ? '✓' : failed ? '✗' : running ? '●' : skipped ? '∅' : (i + 1);
           const line = i < arr.length - 1 ? `<div style="width:2px;height:10px;margin-left:10px;background:${done ? 'var(--success,#3fb950)' : 'var(--border)'}"></div>` : '';
           return `<div style="display:flex;align-items:center;gap:9px">
               <span style="flex:none;width:22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#fff;background:${color}${running ? ';animation:dlpulse 1s ease-in-out infinite' : ''}">${mark}</span>

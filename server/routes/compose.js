@@ -30,6 +30,37 @@ function gitMetaPath(project) { return path.join(managedDir(project), '.dockgate
 function readGitMeta(project) {
   try { return JSON.parse(fs.readFileSync(gitMetaPath(project), 'utf8')); } catch (e) { return null; }
 }
+
+/**
+ * A project DockGate already keeps under this name (its folder in COMPOSE_DIR is not empty), running or not, on any
+ * server - names are one namespace for every server. null when the name is free. A first deploy must never land
+ * on it: the local deploy used to rmSync the folder and the remote clone ran rm -rf on its folder.
+ */
+function existingProject(name) {
+  let entries;
+  try { entries = fs.readdirSync(managedDir(name)); } catch (e) { return null; }
+  if (!entries.length) return null;
+  const dm = readDeployMeta(name), gm = readGitMeta(name);
+  const serverId = (dm && dm.serverId) || (gm && gm.serverId) || 'local';
+  let serverName = 'this DockGate host';
+  if (serverId !== 'local') { try { const row = require('../db').stmts.getServer.get(serverId); serverName = (row && (row.name || row.host)) || serverId; } catch (e) { serverName = serverId; } }
+  return { serverId, serverName };
+}
+function existingProjectError(name, hit) {
+  return Object.assign(new Error(`A project named "${name}" already exists (on ${hit.serverName}, running or not) - pick another name, or delete that project first.`), { statusCode: 409, projectExists: true });
+}
+
+/**
+ * Throws 409 when `remotePath` on the server exists and is not empty: a first deploy never writes into (or clones
+ * over) a folder that already holds something - DockGate used to rm -rf it.
+ */
+async function assertRemoteFolderFree(server, remotePath) {
+  const p = remoteCompose.shq(remotePath);
+  const r = await remoteCompose.execRemote(server, `if [ -e ${p} ]; then ls -A ${p} | head -n 1; fi`);
+  if (String(r.stdout || '').trim()) {
+    throw Object.assign(new Error(`The folder ${remotePath} on ${server.name || server.host} is not empty - DockGate does not overwrite it. Pick another folder, or use "Already on the server" (Adopt) for a project that is there, or Connect to Git for a folder without Git.`), { statusCode: 409 });
+  }
+}
 // Run a git command; if a shallow (--depth) op is rejected by the server (dumb HTTP / old git), retry full.
 async function gitRun(args, opts = {}) {
   const { onData, ...rest } = opts;
@@ -312,7 +343,11 @@ async function resolveComposeFilesBase(project) {
   if (cfg.length && wd) {
     const normd = cfg.map(f => norm(f, wd));
     if (!isSafeHostPath(wd) || !normd.every(n => isSafeHostPath(n.abs))) return { files: [], reason: 'The compose file path in the container labels is not safe to operate on.' };
-    return { files: normd.map(n => n.file), cwd: normd[0].cwd, server: server || null, remote: !isLocal, source: 'docker label' };
+    // A project written in the editor / from a template on a remote server keeps its files in DockGate (it was
+    // started with DOCKER_HOST=ssh), so its label points at DockGate's own folder: run it from there, not cd over SSH.
+    const inDockGate = path.resolve(wd) === mDir || path.resolve(wd).startsWith(mDir + path.sep);
+    const remote = !isLocal && !(inDockGate && fs.existsSync(wd));
+    return { files: normd.map(n => n.file), cwd: normd[0].cwd, server: remote ? (server || null) : null, remote, source: 'docker label' };
   }
   // 4) filesystem discovery (LOCAL only - can't fs-scan an unknown remote path here)
   if (isLocal) {
@@ -721,6 +756,8 @@ router.post('/create', async (req, res) => {
     if (await dockerService.getComposeProject(project).then(p => p.total > 0).catch(() => false)) {
       return res.status(409).json({ error: `A project named "${project}" already exists` });
     }
+    const taken = existingProject(project);
+    if (taken) { const e = existingProjectError(project, taken); return res.status(409).json({ error: e.message, projectExists: true }); }
     const dir = managedDir(project);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'docker-compose.yml'), yaml, 'utf8');
@@ -804,6 +841,8 @@ router.post('/deploy-folder', async (req, res) => {
     if (await dockerService.getComposeProject(project).then(p => p.total > 0).catch(() => false)) {
       return res.status(409).json({ error: `A project named "${project}" already exists` });
     }
+    const taken = existingProject(project);
+    if (taken) { const e = existingProjectError(project, taken); return res.status(409).json({ error: e.message, projectExists: true }); }
     const dir = managedDir(project);
     fs.mkdirSync(dir, { recursive: true });
     let total = 0;
@@ -952,7 +991,7 @@ async function runDeployJob(job, u, composeFile, up, reqIp) {
   // Per-step status list so the UI shows exactly WHERE the deploy is (mirrors the provisioning step view).
   job.steps = [];
   if (isRemote && isUpdate && wantClean) job.steps.push({ id: 'clean', label: 'Clean remote folder', status: 'pending' });
-  job.steps.push({ id: 'upload', label: (isRemote && u.remoteReady) ? 'Verify project on server' : (isRemote ? 'Upload files to the server' : 'Stage project files'), status: 'pending' });
+  job.steps.push({ id: 'upload', label: (isRemote && u.remoteReady) ? 'Verify project on server' : (isRemote ? 'Upload files to the server' : (u.inPlace ? 'Files in place' : 'Stage project files')), status: 'pending' });
   if (plan) {
     for (const n of (plan.createNets || [])) job.steps.push({ id: 'net:' + n, label: 'Ensure network ' + n, status: 'pending' });
     if (up) for (const s of plan.stacks) job.steps.push({ id: 'stack:' + s.name, label: 'Deploy ' + s.name + (s.services && s.services.length ? ' (' + s.services.join(', ') + ')' : ''), status: 'pending' });
@@ -983,10 +1022,18 @@ async function runDeployJob(job, u, composeFile, up, reqIp) {
         if (u.dir) try { fs.rmSync(u.dir, { recursive: true, force: true }); } catch (e) { }
         baseDir = remotePath;
       }
+    } else if (u.inPlace) {
+      // Sync of a local Git project: the checkout was updated where it is - nothing to stage or promote.
+      current = 'upload'; setStep(job, 'upload', 'running'); job.phase = 'promote';
+      baseDir = u.workingDir || managedDir(u.project);
+      jobLog(job, `\nFiles are in place (${baseDir}).`); setStep(job, 'upload', 'done');
     } else {
       const dir = managedDir(u.project);
       current = 'upload'; setStep(job, 'upload', 'running'); job.phase = 'promote'; jobLog(job, 'Staging project files...');
-      fs.rmSync(dir, { recursive: true, force: true });
+      // Never replace a project folder that holds something (it appeared after the name check) - fail instead.
+      const taken = existingProject(u.project);
+      if (taken) throw existingProjectError(u.project, taken);
+      fs.rmSync(dir, { recursive: true, force: true }); // an empty leftover folder only
       fs.renameSync(u.dir, dir);
       setStep(job, 'upload', 'done'); baseDir = dir;
     }
@@ -1095,9 +1142,9 @@ async function runGitDeployJob(job, p) {
       current = 'clone'; setStep(job, 'clone', 'running'); job.phase = 'clone';
       jobLog(job, `[${server.host}] $ git clone ${p.branch ? '-b ' + p.branch + ' ' : ''}${redactToken(p.repoUrl, p.token)} ${remotePath}\n`);
 
-      // Ensure directory is clean and ready on remote server
+      // Clone only into a missing or empty folder - never rm -rf what is there (Deploy Phase 0)
+      await assertRemoteFolderFree(server, remotePath);
       await remoteCompose.execRemote(server, `mkdir -p ${remoteCompose.shq(path.posix.dirname(remotePath))}`);
-      await remoteCompose.execRemote(server, `rm -rf ${remoteCompose.shq(remotePath)}`);
 
       const cloneArgs = ['clone', '--depth', '1', '--progress'];
       if (p.branch) cloneArgs.push('--branch', p.branch);
@@ -1200,6 +1247,8 @@ router.post('/deploy-folder-start', async (req, res) => {
       if (await dockerService.getComposeProject(project).then(p => p.total > 0).catch(() => false)) {
         return res.status(409).json({ error: `A project named "${project}" already exists` });
       }
+      const taken = existingProject(project);
+      if (taken) { const e = existingProjectError(project, taken); return res.status(409).json({ error: e.message, projectExists: true }); }
       // target: { mode: 'remote', remotePath } -> files land on the active remote host. Default: local (DockGate).
       if (target && target.mode === 'remote') {
         const server = remoteCompose.getActiveRemoteServer();
@@ -1208,6 +1257,7 @@ router.post('/deploy-folder-start', async (req, res) => {
           return res.status(400).json({ error: 'docker compose (v2) is not available on the remote host - install it there first.' });
         }
         const remotePath = await remoteCompose.resolveRemotePath(server, (target.remotePath || `~/.dockgate/projects/${project}`));
+        await assertRemoteFolderFree(server, remotePath); // a first deploy never writes into a folder that holds something
         deploy = { mode: 'remote', server, remotePath, source: 'folder' };
       }
     }
@@ -1217,7 +1267,7 @@ router.post('/deploy-folder-start', async (req, res) => {
     fs.mkdirSync(dir, { recursive: true });
     folderUploads.set(uploadId, { project, dir, total: 0, files: 0, created: Date.now(), deploy });
     res.json({ uploadId, target: deploy.mode, remotePath: deploy.remotePath, update: !!deploy.update });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
 });
 
 router.post('/deploy-folder-file', (req, res) => {
@@ -1274,7 +1324,17 @@ router.post('/deploy-folder-finish', async (req, res) => {
         if (!validateProjectName(s.name || '')) throw Object.assign(new Error(`Invalid stack name "${s.name}" (a-z, 0-9, _, -)`), { statusCode: 400 });
         const rel = safeRelPath(s.composeFile || '');
         if (u.remoteReady) {
-          s.composeFile = rel || path.posix.basename(s.composeFile || 'docker-compose.yml');
+          // The remote scan gives absolute paths inside the clone (absFile); keep them relative to the clone folder -
+          // safeRelPath alone only drops the leading "/" and the job then ran in <clone>/<clone path> (Deploy Phase 0).
+          const root = String(u.deploy.remotePath || '').replace(/\/+$/, '');
+          const raw = String(s.composeFile || '');
+          if (path.posix.isAbsolute(raw)) {
+            const inClone = root && raw.startsWith(root + '/') ? path.posix.relative(root, raw) : '';
+            if (!inClone || inClone.split('/').includes('..')) throw Object.assign(new Error(`The compose file ${raw} is not inside the cloned folder ${root}`), { statusCode: 400 });
+            s.composeFile = inClone;
+          } else {
+            s.composeFile = rel || path.posix.basename(raw || 'docker-compose.yml');
+          }
         } else {
           const abs = path.join(u.dir, rel);
           if (!rel || !(abs === u.dir || abs.startsWith(u.dir + path.sep)) || !fs.existsSync(abs)) throw Object.assign(new Error(`Compose file not found in upload: ${s.composeFile}`), { statusCode: 400 });
@@ -1560,6 +1620,8 @@ router.post('/deploy-git-prepare', async (req, res) => {
     if (await dockerService.getComposeProject(project).then(p => p.total > 0).catch(() => false)) {
       return res.status(409).json({ error: `A project named "${project}" already exists`, projectExists: true, project });
     }
+    const taken = existingProject(project);
+    if (taken) return res.status(409).json({ error: existingProjectError(project, taken).message, projectExists: true, project });
     const uploadId = crypto.randomBytes(16).toString('hex');
     const secret = crypto.randomBytes(18).toString('hex');
 
@@ -1572,9 +1634,9 @@ router.post('/deploy-git-prepare', async (req, res) => {
       const remotePath = await remoteCompose.resolveRemotePath(server, (target.remotePath || `~/.dockgate/projects/${project}`));
       const deploy = { mode: 'remote', server, remotePath, source: 'git', serverId: server.id };
 
-      // Ensure directory is clean and ready on remote server
+      // Clone only into a missing or empty folder - never rm -rf what is there (Deploy Phase 0)
+      await assertRemoteFolderFree(server, remotePath);
       await remoteCompose.execRemote(server, `mkdir -p ${remoteCompose.shq(path.posix.dirname(remotePath))}`);
-      await remoteCompose.execRemote(server, `rm -rf ${remoteCompose.shq(remotePath)}`);
 
       const cloneArgs = ['clone', '--depth', '1'];
       if (branch) cloneArgs.push('--branch', branch);
@@ -1608,7 +1670,7 @@ router.post('/deploy-git-prepare', async (req, res) => {
     try { deployedCommit = (await gitRun(['-C', dir, 'rev-parse', 'HEAD'])).stdout.trim(); } catch (e) { }
     folderUploads.set(uploadId, { project, dir, total: 0, files: 1, created: Date.now(), deploy, git: { repoUrl, branch, keyId: keyId || '', token: keyId ? '' : token, secret, deployedCommit, serverId: 'local' } });
     res.json({ uploadId, files: scanned, target: deploy.mode, remotePath: deploy.remotePath, webhookSecret: secret });
-  } catch (err) { res.status(500).json({ error: redactToken(err.message, token) }); }
+  } catch (err) { res.status(err.statusCode || 500).json({ error: redactToken(err.message, token) }); }
 });
 
 router.post('/deploy-git', async (req, res) => {
@@ -1624,6 +1686,8 @@ router.post('/deploy-git', async (req, res) => {
     if (await dockerService.getComposeProject(project).then(p => p.total > 0).catch(() => false)) {
       return res.status(409).json({ error: `A project named "${project}" already exists` });
     }
+    const taken = existingProject(project);
+    if (taken) { const e = existingProjectError(project, taken); return res.status(409).json({ error: e.message, projectExists: true }); }
     // Hand off to a background job (clone -> transfer -> up) with live per-step status, like folder deploy.
     const secret = crypto.randomBytes(18).toString('hex');
     const job = { id: crypto.randomBytes(8).toString('hex'), project, status: 'running', phase: 'starting', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null };
@@ -1754,100 +1818,68 @@ async function streamGitChanges(job, dir, meta) {
 }
 
 // the shared runDeployJob -> live console. Works for single AND multi-stack git deploys.
-function gitRedeployJob(project, reqIp) {
+/**
+ * Sync a DockGate-managed Git project: bring its EXISTING checkout to the newest commit of its branch (gitUpdate -
+ * fast-forward, or reset --hard only when the user asked for force), show what changed, then run Compose there.
+ * Never re-clones and never deletes the folder: untracked files (.env, data) stay (Deploy Phase 0). A checkout with
+ * its own changes stops the job with gitUpdate's 409 text. Local projects always run on the local daemon, whatever
+ * server the header has (webhooks and schedules call this too).
+ */
+function gitRedeployJob(project, reqIp, { force = false } = {}) {
   const meta = readGitMeta(project);
   if (!meta) { const e = new Error('Not a Git-managed project'); e.statusCode = 400; throw e; }
   gcDeployJobs();
-  const dm = readDeployMeta(project);
-  const targetServerId = meta.serverId || (dm && dm.serverId);
-  const wantRemote = (targetServerId && targetServerId !== 'local') || meta.deployMode === 'remote' || (dm && dm.mode === 'remote');
-
   const job = { id: crypto.randomBytes(8).toString('hex'), project, status: 'running', phase: 'starting', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null };
   deployJobs.set(job.id, job);
 
   (async () => {
     try {
+      const ctx = await resolveProjectGitContext(project);
+      if (!ctx || !ctx.isGit) throw Object.assign(new Error('Not a Git-managed project'), { statusCode: 400 });
+      const wantRemote = ctx.serverId !== 'local' || meta.deployMode === 'remote';
+      const server = ctx.server;
+      if (wantRemote && !server) throw Object.assign(new Error(`Target server ("${meta.serverId || 'unknown'}") was not found in the database.`), { statusCode: 400 });
+
+      job.phase = 'pull';
+      if (force) jobLog(job, 'Force sync: tracked files changed on the server are replaced by the repository version; untracked files (.env, data) stay.\n');
+      const { before, after } = await gitUpdate(ctx, { force, onData: (c) => jobStream(job, c), log: (m) => jobLog(job, (server ? `[${server.host}] ` : '') + m) });
+      await logGitChanges(job, server, ctx.repoRoot, before, after, ctx.keyId);
+      const dm = readDeployMeta(project);
+      fs.writeFileSync(gitMetaPath(project), JSON.stringify({ ...meta, serverId: wantRemote ? server.id : 'local', deployedCommit: after || before, ...(wantRemote ? { deployMode: 'remote', remotePath: ctx.repoRoot } : {}) }, null, 2), { mode: 0o600 });
+
       if (wantRemote) {
-        let server = null;
-        if (targetServerId && targetServerId !== 'local') {
-          const { stmts } = require('../db');
-          server = stmts.getServer.get(targetServerId);
-        }
-        if (!server) server = remoteCompose.getActiveRemoteServer();
-        if (!server) throw Object.assign(new Error(`Target server ("${targetServerId || 'unknown'}") was not found in the database.`), { statusCode: 400 });
-
-        const remotePath = await remoteCompose.resolveRemotePath(server, meta.remotePath || (dm && dm.remotePath) || `~/.dockgate/projects/${project}`);
         const composeFile = meta.composeFile || 'docker-compose.yml';
-        const relSub = safeRelPath(meta.subdir);
-        const projectDir = relSub ? path.posix.join(remotePath, relSub) : remotePath;
-        const branch = meta.branch || 'HEAD';
-        const url = meta.keyId ? meta.repoUrl : gitUrlWithToken(meta.repoUrl, meta.token);
-
-        job.phase = 'pull';
-        jobLog(job, `[${server.host}] $ git fetch --depth 1 origin ${branch}\n`);
-        await remoteCompose.runGitOnRemote(server, meta.keyId, remotePath, ['fetch', '--depth', '1', '--progress', 'origin', branch], (c) => jobStream(job, c));
-
-        const fromSHA = (meta.deployedCommit || '').trim();
-        let toSHA = '';
-        try { toSHA = (await remoteCompose.runGitOnRemote(server, null, remotePath, ['rev-parse', 'FETCH_HEAD'])).trim(); } catch (e) { }
-
-        // Reset to FETCH_HEAD
-        jobLog(job, `\n[${server.host}] $ git reset --hard FETCH_HEAD\n`);
-        await remoteCompose.runGitOnRemote(server, meta.keyId, remotePath, ['reset', '--hard', 'FETCH_HEAD'], (c) => jobStream(job, c));
-
-        // Diff output if we had a baseline
-        if (fromSHA && toSHA && fromSHA !== toSHA) {
-          try {
-            await remoteCompose.runGitOnRemote(server, meta.keyId, remotePath, ['fetch', '--depth', '1', url, fromSHA]);
-            const names = (await remoteCompose.runGitOnRemote(server, null, remotePath, ['diff', '--name-status', fromSHA, toSHA])).trim();
-            const stat = (await remoteCompose.runGitOnRemote(server, null, remotePath, ['diff', '--shortstat', fromSHA, toSHA])).trim();
-            jobLog(job, `\n📦 Changes pulled (${fromSHA.slice(0, 7)} -> ${toSHA.slice(0, 7)}):\n`);
-            if (names) {
-              const icon = s => s.startsWith('A') ? '✚' : s.startsWith('D') ? '🗑' : s.startsWith('R') ? '➟' : '✎';
-              for (const line of names.split('\n')) {
-                const parts = line.split('\t');
-                jobLog(job, `   ${icon(parts[0])} ${parts.slice(1).join(' -> ')}\n`);
-              }
-            }
-            if (stat) jobLog(job, `  ${stat}\n`);
-          } catch (e) { }
-        } else if (toSHA) {
-          jobLog(job, `✓ At commit ${toSHA.slice(0, 7)}\n`);
-        }
-
-        // Persist updated commit & metadata
-        fs.writeFileSync(gitMetaPath(project), JSON.stringify({ ...meta, serverId: server.id, deployedCommit: toSHA || fromSHA, deployMode: 'remote', remotePath }, null, 2), { mode: 0o600 });
-        writeDeployMeta(project, { mode: 'remote', serverId: server.id, remotePath, composeFile, source: 'git' });
-
-        // Run docker compose up -d --build
+        writeDeployMeta(project, { mode: 'remote', serverId: server.id, remotePath: ctx.repoRoot, composeFile, source: 'git' });
         job.phase = 'up';
-        jobLog(job, `\n[${server.host}] $ docker compose -f ${composeFile} up -d --build\n`);
-        await remoteCompose.runComposeInRemoteDir(server, projectDir, project, ['-f', path.posix.basename(composeFile), 'up', '-d', '--build', '--force-recreate'], (c) => jobStream(job, c));
-
-        job.phase = 'done';
-        job.status = 'done';
+        jobLog(job, `\n[${server.host}] $ docker compose -f ${composeFile} up -d --build --force-recreate\n`);
+        await remoteCompose.runComposeInRemoteDir(server, ctx.workingDir, project, ['-f', path.posix.basename(composeFile), 'up', '-d', '--build', '--force-recreate'], (c) => jobStream(job, c));
+        job.phase = 'done'; job.status = 'done';
         jobLog(job, '\n✓ Redeploy completed successfully');
         job.finishedAt = Date.now();
-        logAction({ sourceIp: reqIp, server: server.id, resourceId: project, resourceType: 'compose', resourceName: project, action: 'redeploy', details: { commit: toSHA } });
+        logAction({ sourceIp: reqIp, server: server.id, resourceId: project, resourceType: 'compose', resourceName: project, action: 'redeploy', details: { commit: after, force } });
       } else {
-        // Local redeploy
-        const dir = path.join(STAGING_DIR, `${project}-${crypto.randomBytes(16).toString('hex')}`);
-        fs.mkdirSync(dir, { recursive: true });
-        let deploy = { mode: 'local', source: 'git' };
-        const cloneArgs = ['clone', '--depth', '1', '--progress'];
-        if (meta.branch) cloneArgs.push('--branch', meta.branch);
-        cloneArgs.push(meta.keyId ? meta.repoUrl : gitUrlWithToken(meta.repoUrl, meta.token), dir);
-        job.phase = 'clone'; jobLog(job, `$ git clone ${redactToken(meta.repoUrl, meta.token)}\n`);
-        await gitWithKey(meta.keyId, cloneArgs, { onData: (c) => jobStream(job, c) });
-        await streamGitChanges(job, dir, meta).catch(() => { });
-        const u = { project, dir, files: 1, deploy, git: { repoUrl: meta.repoUrl, branch: meta.branch, keyId: meta.keyId, token: meta.token, secret: meta.secret, serverId: 'local' }, plan: meta.plan || null };
-        await runDeployJob(job, u, meta.composeFile, true, reqIp);
+        // Compose runs in the folder as it is now (no staging, no promote) and on the local daemon.
+        const u = { project, inPlace: true, files: 0, deploy: { mode: 'local', source: 'git' }, git: { repoUrl: meta.repoUrl, branch: meta.branch, keyId: meta.keyId, token: meta.token, secret: meta.secret, serverId: 'local', deployedCommit: after || before }, plan: meta.plan || null };
+        if (dm && dm.workingDir && !u.plan) u.workingDir = dm.workingDir;
+        await dockerService.withServer('local', () => runDeployJob(job, u, meta.composeFile, true, reqIp));
       }
     } catch (err) {
       job.status = 'error'; job.phase = 'error'; job.error = redactToken((err.stderr || err.message || 'redeploy failed').toString(), meta.token); jobLog(job, '✗ ' + job.error); job.finishedAt = Date.now();
     }
   })();
   return job;
+}
+
+/** Log the files that changed between two commits of a checkout (both present after gitUpdate). */
+async function logGitChanges(job, server, root, before, after, keyId) {
+  if (!after || before === after) { jobLog(job, `\n✓ Already at the latest commit ${String(after || before).slice(0, 7)} - nothing new pulled.\n`); return; }
+  let names = '', stat = '';
+  try { names = String(await gitInDir(server, root, ['diff', '--name-status', before, after], null, keyId)).trim(); } catch (e) { /* only the list is missing */ }
+  try { stat = String(await gitInDir(server, root, ['diff', '--shortstat', before, after], null, keyId)).trim(); } catch (e) { /* only the summary is missing */ }
+  jobLog(job, `\n📦 Changes pulled (${before.slice(0, 7)} -> ${after.slice(0, 7)}):\n`);
+  const icon = (x) => (x.startsWith('A') ? '✚' : x.startsWith('D') ? '🗑' : x.startsWith('R') ? '➟' : '✎');
+  for (const line of names.split('\n').filter(Boolean)) { const parts = line.split('\t'); jobLog(job, `   ${icon(parts[0])} ${parts.slice(1).join(' -> ')}\n`); }
+  if (stat) jobLog(job, `  ${stat}\n`);
 }
 
 // Redeploy step 1 (change-aware): clone the latest with the project's STORED git creds, scan its compose
@@ -2457,7 +2489,7 @@ router.post('/:project/git-sync', async (req, res) => {
     if (!ctx || !ctx.isGit) return res.status(400).json({ error: 'Not a Git-managed or Git-connected project' });
 
     if (ctx.type === 'managed') {
-      const job = gitRedeployJob(project, req.ip);
+      const job = gitRedeployJob(project, req.ip, { force });
       logAction({ req, resourceId: project, resourceType: 'compose', resourceName: project, action: force ? 'force-git-sync' : 'git-sync' });
       return res.json({ jobId: job.id, project });
     }
@@ -2488,12 +2520,8 @@ router.post('/:project/git-sync', async (req, res) => {
       try {
         setStep(job, 'pull', 'running');
         job.phase = 'pull';
-        try { await gitUpdate(ctx, { force, onData: stream, log: (m) => jobLog(job, m) }); }
-        catch (e) {
-          if (!e.diverged) throw e;
-          jobLog(job, 'Fast-forward is not possible: resetting to the fetched commit...\n');
-          await gitUpdate(ctx, { force: true, onData: stream, log: (m) => jobLog(job, m) });
-        }
+        // force only when the user asked for it - a checkout with its own changes stops here (Deploy Phase 0)
+        await gitUpdate(ctx, { force, onData: stream, log: (m) => jobLog(job, m) });
         setStep(job, 'pull', 'done');
 
         setStep(job, 'up', 'running');
@@ -2547,10 +2575,16 @@ async function getAllGitProjects(activeId, server) {
     }
   } catch (e) { }
 
-  // 2. Stopped / down projects in COMPOSE_DIR
+  // 2. Stopped / down projects in COMPOSE_DIR - only those recorded for THIS server (the folder holds every
+  //    server's projects; Sync all / Pull all must not reach into another server's - Deploy Phase 0).
   if (fs.existsSync(COMPOSE_DIR)) {
     for (const name of fs.readdirSync(COMPOSE_DIR)) {
       if (!validateProjectName(name) || seenNames.has(name)) continue;
+      const gm = readGitMeta(name), dm = readDeployMeta(name);
+      const remoteMode = (gm && gm.deployMode === 'remote') || (dm && dm.mode === 'remote');
+      // an old remote record without a serverId belongs to the active server (as resolveProjectGitContext reads it)
+      const recorded = (gm && gm.serverId) || (dm && dm.serverId) || (remoteMode ? activeId : 'local');
+      if (recorded !== (activeId || 'local')) continue;
       seenNames.add(name);
       candidates.push(name);
     }
@@ -2643,50 +2677,24 @@ router.post('/git-sync-all', async (req, res) => {
         setStep(job, 'proj:' + gp.name, 'running');
         jobLog(job, `\n========================================\n[${gp.name}] Starting Git Sync...\n========================================\n`);
         try {
-          const root = ctx.repoRoot;
-          const keyId = ctx.keyId || null;
-          const branch = ctx.branch || 'main';
-          const targetRef = branch && branch !== 'HEAD' ? `origin/${branch}` : '@{u}';
-
-          jobLog(job, `Fetching latest code in ${root}...\n`);
-          if (ctx.type === 'managed') {
-            if (ctx.isRemote && ctx.server) {
-              await remoteCompose.runGitOnRemote(ctx.server, keyId, root, ['fetch', '--depth', '1', 'origin', branch], (c) => jobStream(job, c));
-              await remoteCompose.runGitOnRemote(ctx.server, keyId, root, ['reset', '--hard', 'FETCH_HEAD'], (c) => jobStream(job, c));
-              let toSHA = '';
-              try { toSHA = (await remoteCompose.runGitOnRemote(ctx.server, null, root, ['rev-parse', 'FETCH_HEAD'])).trim(); } catch (e) { }
-              const meta = readGitMeta(gp.name);
-              if (meta) fs.writeFileSync(gitMetaPath(gp.name), JSON.stringify({ ...meta, deployedCommit: toSHA || meta.deployedCommit }, null, 2), { mode: 0o600 });
-              jobLog(job, `Running docker compose up -d --build...\n`);
-              await remoteCompose.runComposeInRemoteDir(ctx.server, ctx.workingDir, gp.name, ['-f', path.posix.basename(ctx.composeFile), 'up', '-d', '--build', '--force-recreate'], (c) => jobStream(job, c));
-            } else {
-              await gitWithKey(keyId, ['-C', root, 'fetch', '--depth', '1', 'origin', branch], { onData: (c) => jobStream(job, c) });
-              await gitWithKey(keyId, ['-C', root, 'reset', '--hard', 'FETCH_HEAD'], { onData: (c) => jobStream(job, c) });
-              let toSHA = '';
-              try { toSHA = (await gitRun(['-C', root, 'rev-parse', 'FETCH_HEAD'])).stdout.trim(); } catch (e) { }
-              const meta = readGitMeta(gp.name);
-              if (meta) fs.writeFileSync(gitMetaPath(gp.name), JSON.stringify({ ...meta, deployedCommit: toSHA || meta.deployedCommit }, null, 2), { mode: 0o600 });
-              jobLog(job, `Running docker compose up -d --build in ${ctx.workingDir}...\n`);
-              await runCompose(gp.name, ['-f', ctx.composeFile || 'docker-compose.yml', 'up', '-d', '--build', '--force-recreate'], ctx.workingDir, (c) => jobStream(job, c));
-            }
-          } else {
-            // Adopted / external git
-            await gitInDir(ctx.server, root, ['fetch', '--all', '--quiet'], (c) => jobStream(job, c), keyId);
-            try {
-              await gitInDir(ctx.server, root, ['merge', '--ff-only', targetRef], (c) => jobStream(job, c), keyId);
-            } catch (e) {
-              await gitInDir(ctx.server, root, ['reset', '--hard', targetRef], (c) => jobStream(job, c), keyId);
-            }
-            const r = await resolveComposeFiles(gp.name);
-            const fileArgs = (r.files && r.files.length) ? r.files.flatMap(f => ['-f', f]) : ['-f', ctx.composeFile || 'docker-compose.yml'];
-            const workingDir = r.cwd || ctx.workingDir;
-            jobLog(job, `Running docker compose up -d --build in ${workingDir}...\n`);
-            if (ctx.server) {
-              await remoteCompose.runComposeInRemoteDir(ctx.server, workingDir, gp.name, [...fileArgs, 'up', '-d', '--build', '--force-recreate'], (c) => jobStream(job, c));
-            } else {
-              await runCompose(gp.name, [...fileArgs, 'up', '-d', '--build', '--force-recreate'], workingDir, (c) => jobStream(job, c));
-            }
+          // The same update every Sync uses: fast-forward only - Sync all never resets a checkout (Deploy Phase 0).
+          let upd;
+          try { upd = await gitUpdate(ctx, { force: false, onData: (c) => jobStream(job, c), log: (m) => jobLog(job, m) }); }
+          catch (e) {
+            if (!e.diverged) throw e;
+            setStep(job, 'proj:' + gp.name, 'skipped');
+            jobLog(job, `∅ [${gp.name}] skipped: ${e.message}\n`);
+            continue;
           }
+          const meta = readGitMeta(gp.name);
+          if (meta && upd.after) fs.writeFileSync(gitMetaPath(gp.name), JSON.stringify({ ...meta, deployedCommit: upd.after }, null, 2), { mode: 0o600 });
+          await logGitChanges(job, ctx.server, ctx.repoRoot, upd.before, upd.after, ctx.keyId);
+          const r = ctx.type === 'managed' ? null : await resolveComposeFiles(gp.name);
+          const fileArgs = r && r.files && r.files.length ? r.files.flatMap(f => ['-f', f]) : ['-f', ctx.server ? path.posix.basename(ctx.composeFile || 'docker-compose.yml') : (ctx.composeFile || 'docker-compose.yml')];
+          const workingDir = (r && r.cwd) || ctx.workingDir;
+          jobLog(job, `Running docker compose up -d --build in ${workingDir}...\n`);
+          if (ctx.server) await remoteCompose.runComposeInRemoteDir(ctx.server, workingDir, gp.name, [...fileArgs, 'up', '-d', '--build', '--force-recreate'], (c) => jobStream(job, c));
+          else await dockerService.withServer('local', () => runCompose(gp.name, [...fileArgs, 'up', '-d', '--build', '--force-recreate'], workingDir, (c) => jobStream(job, c)));
           setStep(job, 'proj:' + gp.name, 'done');
           jobLog(job, `✓ [${gp.name}] Sync succeeded\n`);
         } catch (err) {
@@ -2696,7 +2704,8 @@ router.post('/git-sync-all', async (req, res) => {
       }
       job.phase = 'done';
       job.status = 'done';
-      jobLog(job, '\n✓ Global Git Sync finished for all projects.\n');
+      const skipped = job.steps.filter(st => st.status === 'skipped').map(st => st.id.slice(5));
+      jobLog(job, `\n✓ Global Git Sync finished.${skipped.length ? ` Skipped (the server copy has its own changes - open each and Sync / Force sync): ${skipped.join(', ')}` : ''}\n`);
       job.finishedAt = Date.now();
     })();
 
