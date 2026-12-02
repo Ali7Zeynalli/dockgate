@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.45] - 2026-12-02
+
+### Fixed
+- **Security: the 2.93.43 link check could still be raced.** A user with a shell could swap `authorized_keys` or `.ssh` for a link between DockGate's check and its write, or use a hard link to a root file, and get root to write or take ownership of that file. Adding and removing keys, key options and offboarding now open the old file once and check the opened file itself (a plain file of that user, one name), build the new file in a root-only folder inside `.ssh` and rename it into place, so nothing is written through a link. A keys file that is a link, a hard link, a FIFO or owned by someone other than the user is refused with a message; fix it on the server (`chown <user> ~<user>/.ssh/authorized_keys`) and retry.
+
+---
+
 ## [2.93.44] - 2026-12-02
 
 ### Added

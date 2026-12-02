@@ -171,19 +171,11 @@ function endAllSessionsPlan(user) {
  */
 function offboardPlan(u, { sources = [], docker = false, logs = false } = {}) {
   if (!P.validExistingUsername(u)) throw P.httpError(400, 'Invalid username');
-  // Runs as root inside the user's home, so nothing may follow a link the user planted: a symlinked .ssh or
-  // authorized_keys is refused, the backup goes to a root-only directory outside the home (cp -P copies a link
-  // as a link), and the new file is a fresh mktemp file (0600) renamed over the old one, never written through.
-  const keys = `{{S}}sh -c ${shq(
-    `H=$(getent passwd ${u} | cut -d: -f6); d="$H/.ssh"; f="$d/authorized_keys"; ` +
-    `if [ -L "$d" ] || [ -L "$f" ]; then echo "refusing: $d or $f is a symbolic link"; exit 1; fi; ` +
-    `[ -e "$f" ] || exit 0; ` +
-    `if [ ! -f "$f" ]; then echo "refusing: $f is not a regular file"; exit 1; fi; ` +
-    `install -d -m 700 /var/lib/dockgate/offboard && ` +
-    `cp -P "$f" "/var/lib/dockgate/offboard/${u}.authorized_keys.$(date +%Y%m%d%H%M%S)" || exit 1; ` +
-    `G=$(id -gn ${u}); t=$(mktemp "$d/.dockgate.XXXXXX") || exit 1; ` +
-    `grep -E '^[[:space:]]*(#|$)' "$f" > "$t"; [ $? -le 1 ] || { rm -f "$t"; exit 1; }; ` +
-    `chown -h ${u}:"$G" "$t" && mv -f "$t" "$f"`)}`;
+  // keysFileCmd does the root-safe rewrite; the backup is the checked copy (`old`), kept in a root-only
+  // directory outside the home.
+  const keys = keysFileCmd(u,
+    `install -d -m 700 /var/lib/dockgate/offboard && cat old > "/var/lib/dockgate/offboard/${u}.authorized_keys.$(date +%Y%m%d%H%M%S)" || exit 1; ` +
+    `grep -E '^[[:space:]]*(#|$)' old > new; [ $? -le 1 ] || exit 1;`, { skipIfMissing: true });
   const steps = [
     lockPlan(u, true).steps[0],
     endAllSessionsPlan(u).steps[0],
@@ -341,26 +333,46 @@ const dockerGroupCmd = (u) =>
 const revokeDockerCmd = (u) =>
   `if id -nG ${u} | grep -qw docker; then {{S}}gpasswd -d ${u} docker >/dev/null 2>&1 || {{S}}delgroup ${u} docker; fi; true`;
 
-// The refusal comes before install -d: on a symlinked .ssh, install would chown/chmod the link's target as root,
-// and tee would write through a symlinked authorized_keys into any root file.
-const SSH_DIR = (u) => `H=$(getent passwd ${u} | cut -d: -f6); G=$(id -gn ${u}); ` +
-  `if {{S}}test -L "$H/.ssh" || {{S}}test -L "$H/.ssh/authorized_keys"; then echo "refusing: $H/.ssh or its authorized_keys is a symbolic link"; exit 1; fi; ` +
-  `{{S}}install -d -m 700 -o ${u} -g "$G" "$H/.ssh"`;
+/**
+ * Rewrite a user's ~/.ssh/authorized_keys as root without ever acting through something the user controls.
+ * The user owns ~ and ~/.ssh, so any path below them can be swapped (symlink, hard link, FIFO, another
+ * directory) between a check and a write; every step therefore works on pinned objects, not on paths:
+ * - .ssh: plain symlinks are refused, then it becomes the working directory and `pwd -P` must still be ~/.ssh;
+ * - the old file is opened once (fd 3) and the opened file itself must be a regular file owned by the user with
+ *   one link, so a swap to /etc/shadow or a hard link to a root file is refused and never read;
+ * - the new file is built in a root-only directory made by mktemp -d inside .ssh (checked by path and owner
+ *   after cd), then renamed over authorized_keys - rename replaces the name and never writes through it.
+ * `body` runs inside the work directory: it reads `old` (the current file, empty when there was none) and
+ * writes `new`; `skipIfMissing` ends quietly when there is no authorized_keys.
+ */
+function keysFileCmd(u, body, { skipIfMissing = false } = {}) {
+  return `{{S}}sh -c ${shq(
+    `H=$(getent passwd ${u} | cut -d: -f6); G=$(id -gn ${u}); I=$(id -u ${u}); [ -n "$H" ] && [ -n "$I" ] || { echo "user ${u} not found"; exit 1; }; ` +
+    `if [ -L "$H/.ssh" ] || [ -L "$H/.ssh/authorized_keys" ]; then echo "refusing: $H/.ssh or its authorized_keys is a symbolic link"; exit 1; fi; ` +
+    `[ -e "$H/.ssh" ] || { mkdir -m 700 "$H/.ssh" && chown -h ${u}:"$G" "$H/.ssh"; } || exit 1; ` +
+    `cd -P "$H/.ssh" && [ "$(pwd -P)" = "$(cd "$H" && pwd -P)/.ssh" ] || { echo "refusing: $H/.ssh changed while it was checked"; exit 1; }; ` +
+    `P=$(pwd -P); chown -h ${u}:"$G" . && chmod 700 . || exit 1; ` +
+    `had=0; if [ -e authorized_keys ] || [ -L authorized_keys ]; then ` +
+    `{ [ -f authorized_keys ] && exec 3< authorized_keys && [ -f /proc/$$/fd/3 ] && [ "$(stat -L -c '%u %h' /proc/$$/fd/3)" = "$I 1" ]; } || ` +
+    `{ echo "refusing: $H/.ssh/authorized_keys must be a plain file of ${u} with one name (no link)"; exit 1; }; had=1; fi; ` +
+    (skipIfMissing ? '[ "$had" = 1 ] || exit 0; ' : '') +
+    `w=$(mktemp -d ./.dockgate.XXXXXX) && w=\${w##*/} || exit 1; ` +
+    `trap 'cd -P "$P" 2>/dev/null && [ "$(pwd -P)" = "$P" ] && rm -rf "./$w"' EXIT; ` +
+    `cd -P "./$w" && [ "$(pwd -P)" = "$P/$w" ] && [ "$(stat -c %u .)" = 0 ] || { echo "refusing: the work directory changed"; exit 1; }; ` +
+    `if [ "$had" = 1 ]; then cat <&3 > old; else : > old; fi || exit 1; ` +
+    `${body} ` +
+    `chmod 600 new && chown -h ${u}:"$G" new && mv -f new ../authorized_keys`)}`;
+}
 
 /** Append public key lines (skipping ones already present). Each key: { b64, line }. */
 function addKeysCmd(u, keys) {
-  const parts = [SSH_DIR(u)];
-  for (const k of keys) {
-    // Leading newline: an existing file may lack a trailing newline. Empty lines are harmless.
-    parts.push(`{ {{S}}grep -qF ${k.b64} "$H/.ssh/authorized_keys" 2>/dev/null || echo ${b64('\n' + k.line + '\n')} | base64 -d | {{S}}tee -a "$H/.ssh/authorized_keys" >/dev/null; }`);
-  }
-  parts.push(`{{S}}chown ${u}:"$G" "$H/.ssh/authorized_keys" && {{S}}chmod 600 "$H/.ssh/authorized_keys"`);
-  return parts.join(' && ');
+  // Leading newline: an existing file may lack a trailing newline. Empty lines are harmless.
+  const adds = keys.map(k => `{ grep -qF ${k.b64} old || echo ${b64('\n' + k.line + '\n')} | base64 -d >> new; } || exit 1; `).join('');
+  return keysFileCmd(u, `cp old new || exit 1; ${adds}`);
 }
 
 /** Replace authorized_keys with `content` (used for removal). */
-const writeKeysCmd = (u, content) =>
-  `${SSH_DIR(u)} && echo ${b64(content)} | base64 -d | {{S}}tee "$H/.ssh/authorized_keys" >/dev/null && {{S}}chown ${u}:"$G" "$H/.ssh/authorized_keys" && {{S}}chmod 600 "$H/.ssh/authorized_keys"`;
+const writeKeysCmd = (u, content) => keysFileCmd(u, `echo ${b64(content)} | base64 -d > new || exit 1;`);
 
 // ---------------------------------------------------------------- lifeline (rollback timer)
 /**

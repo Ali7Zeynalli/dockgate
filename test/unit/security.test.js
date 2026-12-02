@@ -863,17 +863,28 @@ test('offboard plan: lock, end sessions, remove keys (comments kept, backup), re
   const plan = plans.offboardPlan('bob', { sources: [{ kind: 'group', group: 'sudo' }], docker: true, logs: true });
   assert.deepEqual(plan.steps.map(s => s.label), ['Lock bob', 'End every session of bob', 'Remove the SSH keys of bob', 'Revoke sudo', 'Leave the docker group', 'Stop bob reading logs']);
   const keys = plan.steps[2].cmd;
-  assert.match(keys, /refusing: \$d or \$f is a symbolic link/, 'a symlinked .ssh or authorized_keys is refused (root would write through it)');
-  assert.match(keys, /cp -P "\$f" "\/var\/lib\/dockgate\/offboard\/bob\.authorized_keys\./, 'backup outside the home, not through links');
-  assert.match(keys, /t=\$\(mktemp "\$d\/\.dockgate\.XXXXXX"\)/);
-  assert.match(keys, /grep -E '\\''\^\[\[:space:\]\]\*\(#\|\$\)'\\'' "\$f" > "\$t"/, 'comment lines kept');
-  assert.match(keys, /mv -f "\$t" "\$f"/, 'replaced, never written through');
+  assert.match(keys, /cat old > "\/var\/lib\/dockgate\/offboard\/bob\.authorized_keys\./, 'backup outside the home, from the checked copy');
+  assert.match(keys, /grep -E '\\''\^\[\[:space:\]\]\*\(#\|\$\)'\\'' old > new/, 'comment lines kept');
+  assert.match(keys, /\[ "\$had" = 1 \] \|\| exit 0/, 'no keys file: nothing to do');
   assert.deepEqual(plans.offboardPlan('eve', { sources: [], docker: false, logs: false }).steps.map(s => s.label), ['Lock eve', 'End every session of eve', 'Remove the SSH keys of eve', 'Revoke sudo']);
   assert.throws(() => plans.offboardPlan('a b', {}), e => e.statusCode === 400);
 });
 
-test('security: writing authorized_keys refuses a symlinked .ssh or key file (root would write through it)', () => {
-  for (const cmd of [plans.writeKeysPlan('bob', 'x').steps[0].cmd, plans.addKeysPlan('bob', [{ b64: 'AAAA', line: 'ssh-ed25519 AAAA' }]).steps[0].cmd]) {
-    assert.match(cmd, /\{\{S\}\}test -L "\$H\/\.ssh" \|\| \{\{S\}\}test -L "\$H\/\.ssh\/authorized_keys"; then echo "refusing: \$H\/\.ssh or its authorized_keys is a symbolic link"; exit 1; fi/);
+test('security: authorized_keys is written race-safe as root (no write through links, hard links or a swapped .ssh)', () => {
+  const cmds = {
+    write: plans.writeKeysPlan('bob', 'x').steps[0].cmd,
+    add: plans.addKeysPlan('bob', [{ b64: 'AAAA', line: 'ssh-ed25519 AAAA' }]).steps[0].cmd,
+    offboard: plans.offboardPlan('bob', {}).steps[2].cmd,
+  };
+  for (const [name, cmd] of Object.entries(cmds)) {
+    assert.match(cmd, /^\{\{S\}\}sh -c '/, `${name}: one root shell`);
+    assert.doesNotMatch(cmd, /\btee\b|\{\{S\}\}[^s]/, `${name}: no per-command sudo, no tee through a path`);
+    assert.match(cmd, /if \[ -L "\$H\/\.ssh" \] \|\| \[ -L "\$H\/\.ssh\/authorized_keys" \]; then echo "refusing: \$H\/\.ssh or its authorized_keys is a symbolic link"; exit 1; fi/, `${name}: plain symlinks refused`);
+    assert.match(cmd, /cd -P "\$H\/\.ssh" && \[ "\$\(pwd -P\)" = "\$\(cd "\$H" && pwd -P\)\/\.ssh" \]/, `${name}: .ssh pinned as the working directory`);
+    assert.match(cmd, /\[ -f \/proc\/\$\$\/fd\/3 \] && \[ "\$\(stat -L -c '\\''%u %h'\\'' \/proc\/\$\$\/fd\/3\)" = "\$I 1" \]/, `${name}: the opened file is the user's own, with one link`);
+    assert.match(cmd, /w=\$\(mktemp -d \.\/\.dockgate\.XXXXXX\)/, `${name}: root-only work directory inside .ssh`);
+    assert.match(cmd, /cd -P "\.\/\$w" && \[ "\$\(pwd -P\)" = "\$P\/\$w" \] && \[ "\$\(stat -c %u \.\)" = 0 \]/, `${name}: the work directory is root's`);
+    assert.match(cmd, /chown -h bob:"\$G" new && mv -f new \.\.\/authorized_keys/, `${name}: replaced by rename, never written through`);
   }
+  assert.match(cmds.add, /grep -qF AAAA old \|\|/, 'add: a key already there is not added twice');
 });
