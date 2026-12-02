@@ -252,3 +252,14 @@ test('history: the same skip again (same commit, same reason) is not a new row -
   await compose.scheduledGitSync('local', ['gw14']);
   assert.strictEqual((await history('gw14')).filter(r => r.result === 'skipped').length, 2, 'a new commit upstream is a new row');
 });
+
+test('access errors keep saying what to do (Git > Access...) in Sync and in the preview', async () => {
+  const p = managed('gw15');
+  sh(p.dir, 'git remote set-url origin /nonexistent/r.git');
+  const r = await request(app).post(api('gw15/git-sync')).send({});
+  const job = await waitJob(r.body.jobId);
+  assert.strictEqual(job.status, 'error');
+  assert.match(job.error, /Git > Access/, job.error);
+  const pv = await request(app).post(api('gw15/git/preview')).send({});
+  assert.match(pv.body.error, /Git > Access/, pv.body.error);
+});

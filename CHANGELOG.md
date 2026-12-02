@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.80] - 2026-12-02
+
+### Fixed
+- **Access errors lost their hint** (since 2.93.72). When the repository refused DockGate (an expired token, no SSH key), Sync, Pull, the schedule, the webhook and the Update from Git window showed only git's text again. They now say what to do, as before: Git > Access... on the stack's page.
+
+---
+
 ## [2.93.79] - 2026-12-02
 
 ### Fixed

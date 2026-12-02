@@ -2558,7 +2558,7 @@ async function engineUpdate(project, ctx, { force = false, source = 'button', ip
   }
   const git = engineGitFor(ctx);
   await GE.assertRoot(git);
-  const { fetched, branch } = await GE.fetch(git, { src: await gitSourceFor(ctx, git), branch: ctx.branch && ctx.branch !== 'HEAD' ? ctx.branch : '' });
+  const { fetched, branch } = await engineFetch(ctx, git, ctx.branch && ctx.branch !== 'HEAD' ? ctx.branch : '');
   const p = await GE.preview(git, { fetched });
   if (p.upToDate) { log(`✓ Already at the newest commit ${p.head.slice(0, 7)} of ${branch}\n`); return { before: p.head, after: p.head, changed: false, backup: null, historyId: null }; }
   if (!force && !p.canPull) {
@@ -2583,6 +2583,11 @@ function gitHoldOf(serverId, project) { return require('../db').stmts.getGitHold
 const setGitHold = (ctx, project, commit, reason) => require('../db').stmts.setGitHold.run(ctx.serverId || 'local', project, commit, reason, Date.now());
 const clearGitHold = (ctx, project) => require('../db').stmts.clearGitHold.run(ctx.serverId || 'local', project);
 const heldMessage = (h) => `Held at ${String(h.commit_sha).slice(0, 7)} after ${h.reason} - automatic updates wait until someone updates it in Update from Git`;
+/** GE.fetch with git-access's "what to do" added to access errors (a token refused, no key ...). */
+async function engineFetch(ctx, git, branch) {
+  try { return await GE.fetch(git, { src: await gitSourceFor(ctx, git), branch }); }
+  catch (e) { e.message = require('../git-access').explain(redactToken(String(e.message || e), ctx.token)); throw e; }
+}
 const setHistoryDeploy = (historyId, state) => { if (historyId) require('../db').stmts.setGitUpdateDeploy.run(state, historyId); };
 
 // body { branch? (change to it), target? (a commit to go back to) } -> what the update would do, and a previewId
@@ -2604,7 +2609,7 @@ router.post('/:project/git/preview', async (req, res) => {
       }
       fetched = (await git(['rev-parse', `${b.target}^{commit}`])).trim(); branch = currentBranch; target = true;
     } else {
-      ({ fetched, branch } = await GE.fetch(git, { src: await gitSourceFor(ctx, git), branch: b.branch ? String(b.branch) : '' }));
+      ({ fetched, branch } = await engineFetch(ctx, git, b.branch ? String(b.branch) : ''));
     }
     const p = await GE.preview(git, { fetched });
     const switching = !target && !!b.branch && branch !== currentBranch;
