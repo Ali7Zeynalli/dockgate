@@ -13,6 +13,17 @@ const { SSH_KEYS_DIR } = paths;
 const absKey = (p) => paths.keyPath(p);
 const cfgOf = (row) => ({ ...row, keyPath: absKey(row.key_path), password: decrypt(row.password), passphrase: decrypt(row.passphrase) });
 
+/** Fingerprint of the public half of the key DockGate connects with (works for imported keys too); null when unknown. */
+function connectionKeyFingerprint(row) {
+  if (!row.key_path) return null;
+  try {
+    const k = require('ssh2').utils.parseKey(fs.readFileSync(absKey(row.key_path)), decrypt(row.passphrase) || undefined);
+    const key = Array.isArray(k) ? k[0] : k;
+    if (!key || key instanceof Error) return null;
+    return P.keyFingerprint(key.getPublicSSH().toString('base64'));
+  } catch (e) { return null; } // best-effort: an unreadable key file means "unknown", the callers handle null
+}
+
 // After DockGate's own connection changes (user / key / port): drop pooled connections, restart the
 // event monitor and, if this is the active server, rebuild the Docker client.
 function refreshConnections(serverId) {
@@ -93,4 +104,4 @@ function previousAdmin(oldUser, newUser) {
   return oldUser;
 }
 
-module.exports = { refreshConnections, generateKey, removeKeyFile, startDeployUser, previousAdmin, assertNoLeftoverSshRule, cfgOf, absKey };
+module.exports = { refreshConnections, generateKey, removeKeyFile, startDeployUser, previousAdmin, assertNoLeftoverSshRule, connectionKeyFingerprint, cfgOf, absKey };

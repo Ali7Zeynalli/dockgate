@@ -254,9 +254,12 @@ function parseAuthorizedKeys(text) {
     const t = line.trim();
     if (!t || t.startsWith('#')) continue;
     const k = parsePublicKey(t);
-    // forced: a command="..." option - the key runs one program (git hosting, backups), not a login shell.
-    const forced = !!k && k.options && /(^|,)\s*command\s*=/i.test(t.slice(0, t.indexOf(k.b64)));
-    if (k) keys.push({ type: k.type, fingerprint: k.fingerprint, comment: k.comment, options: k.options, forced, raw: t });
+    // forced: a command="..." option - the key runs that program (git hosting, backups ... or a shell). Its
+    // command is kept so callers can tell a git-hosting key from command="/bin/bash".
+    const opts = k && k.options ? t.slice(0, t.indexOf(k.b64)) : '';
+    const cm = /(?:^|,)\s*command\s*=\s*"((?:[^"\\]|\\.)*)"/i.exec(opts);
+    const forced = !!k && k.options && /(^|,)\s*command\s*=/i.test(opts);
+    if (k) keys.push({ type: k.type, fingerprint: k.fingerprint, comment: k.comment, options: k.options, forced, forcedCommand: cm ? cm[1] : null, raw: t });
   }
   return keys;
 }

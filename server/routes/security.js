@@ -213,16 +213,7 @@ router.post('/:id/deploy-user', send(async (req) => {
 }));
 
 // ---------------------------------------------------------------- users
-// Fingerprint of the public half of the key DockGate connects with (works for imported keys too).
-function connectionKeyFingerprint(row) {
-  if (!row.key_path) return null;
-  try {
-    const k = require('ssh2').utils.parseKey(fs.readFileSync(absKey(row.key_path)), decrypt(row.passphrase) || undefined);
-    const key = Array.isArray(k) ? k[0] : k;
-    if (!key || key instanceof Error) return null;
-    return P.keyFingerprint(key.getPublicSSH().toString('base64'));
-  } catch (e) { return null; }
-}
+const { connectionKeyFingerprint } = require('../security/service'); // also used by the users watcher
 
 async function usersOf(row) {
   return usersFromSections(row, await readState(row, plans.READ_USERS));
@@ -269,7 +260,11 @@ router.post('/:id/users', send(async (req) => {
   else if (keyMode === 'generate') { gen = generateKey(row.id, name); keys = [gen.pub]; }
   else if (keyMode !== 'none') throw P.httpError(400, 'keyMode must be generate, paste or none');
   try { await runOrThrow(row, plans.createUserPlan({ username: name, sudo: !!sudo, docker: !!docker, keys }), `Create user ${name}`); }
-  catch (e) { if (gen) removeKeyFile(gen.privatePath); throw e; }
+  catch (e) {
+    if (gen) removeKeyFile(gen.privatePath);
+    audit(req, row, 'user-create-failed', { name }); // the account may exist already (a later step failed) - DockGate's, not "outside"
+    throw e;
+  }
   if (gen) stmts.insertGeneratedKey.run(row.id, name, gen.pub.fingerprint, gen.privatePath);
   audit(req, row, 'user-create', { name, sudo: !!sudo, docker: !!docker, keyMode });
   return { success: true, generated: gen ? { fingerprint: gen.pub.fingerprint } : null };

@@ -701,6 +701,10 @@ server.listen(PORT, process.env.BIND_HOST || '0.0.0.0', () => {
     };
     setTimeout(runImageChecks, 10 * 60 * 1000);
     setInterval(runImageChecks, 24 * 60 * 60 * 1000);
+    // Account alerts (root login, users / SSH keys changed outside DockGate): 2 min after start, then every 10 min.
+    const runUsersWatch = () => require('./security/users-watch').checkAll().catch(e => console.warn('[users-watch]', e.message));
+    setTimeout(runUsersWatch, 2 * 60 * 1000);
+    setInterval(runUsersWatch, 10 * 60 * 1000);
   }
 });
 

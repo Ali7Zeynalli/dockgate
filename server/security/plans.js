@@ -84,6 +84,30 @@ const READ_USERS = [
  */
 const READ_SESSIONS = 'echo @@ps; {{S}}ps -eo pid=,user:32=,etimes=,args= 2>/dev/null; echo @@who; who 2>/dev/null';
 
+/**
+ * Account alerts (security/users-watch): the users, their authorized_keys and root's SSH logins since sinceSec
+ * (epoch seconds). Everything privileged runs in ONE {{S}}sh -c (one sudo log line per look, not one per file).
+ * @@keyerr <user>: the key file exists but could not be read (keep the last known keys). @@end: the read
+ * finished - without it (timeout, sudo refused, cut off) the look is not trusted.
+ * Root logins: journald when it answers (root-run sshd only, _UID=0 - a local user cannot pose as sshd there;
+ * precise times), else the rsyslog files.
+ */
+function readWatchScript(sinceSec) {
+  if (!Number.isInteger(sinceSec) || sinceSec < 0) throw P.httpError(400, 'Invalid time');
+  const root = "grep -E 'sshd(-session)?\\[[0-9]+\\]: Accepted [^ ]+ for root from '";
+  const inner = [
+    `echo @@passwd; ${HUMAN_USERS};`,
+    "echo @@logindefs; grep -E '^UID_MIN' /etc/login.defs 2>/dev/null;",
+    `${HUMAN_USERS} | awk -F: '{print $1":"$6}' | while IFS=: read -r u h; do echo "@@keys $u"; f="$h/.ssh/authorized_keys"; if [ -e "$f" ]; then cat "$f" 2>/dev/null || echo "@@keyerr $u"; fi; done;`,
+    'echo @@tz; date +%z; echo @@root;',
+    'if command -v journalctl >/dev/null 2>&1 && [ -n "$(journalctl -q -n 1 --no-pager 2>/dev/null)" ];',
+    `then journalctl -q _COMM=sshd _COMM=sshd-session _UID=0 --since @${sinceSec} -o short-iso-precise --no-pager 2>/dev/null | ${root} | tail -n 200;`,
+    `else cat /var/log/auth.log /var/log/secure 2>/dev/null | ${root} | tail -n 200; fi;`,
+    'echo @@end',
+  ].join(' ');
+  return `{{S}}sh -c ${shq(inner)}`;
+}
+
 const ACTIVITY_LINES = 2000;
 /**
  * One user's SSH login and sudo lines of the last 30 days (security/activity parsers), filtered to that user
@@ -666,7 +690,7 @@ const REBOOT = `{{S}}sh -c ${shq('nohup sh -c "sleep 2; systemctl reboot 2>/dev/
 
 module.exports = {
   readFilesScript, fail2banWritePlan,
-  DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_DROPIN, READ_SESSIONS, readActivityScript, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
+  DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_DROPIN, READ_SESSIONS, readActivityScript, readWatchScript, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
   accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan, accountPlan, shellPlan, renamePlan, sudoLevelPlan, logsAccessPlan, serviceUnits, SUDO_LEVELS, endSessionPlan, endAllSessionsPlan,
   isolationPlan, exposeCmd, deleteRulesCmd, addRuleCmd, REBOOT, b64, shq,
 };
