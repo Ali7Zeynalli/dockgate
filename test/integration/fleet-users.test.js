@@ -245,3 +245,11 @@ test('fleet key add: a connection user name that is not a plain user name never 
     assert.strictEqual(ran.length, 0, 'no plan run');
   } finally { stmts.setServerConnection.run('deploy', null, 's1'); }
 });
+
+test('fleet key remove: the same place sent twice is removed once, without a false failure', async () => {
+  fixtures.s2 = USERS({ users: ['deploy', 'bob'], keys: { bob: [KEY_B] } });
+  const r = await post('/keys/remove', { fingerprint: fpOf(KEY_B), targets: [{ serverId: 's2', user: 'bob' }, { serverId: 's2', user: 'bob' }], confirm: true });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(r.body.results.map(x => `${x.serverId}:${x.user}:${x.status}`), ['s2:bob:removed']);
+  assert.strictEqual(ran.length, 1);
+});

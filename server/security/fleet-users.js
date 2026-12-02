@@ -117,6 +117,9 @@ async function findKey(rows, { fingerprint, isUnlocked }) {
  * audit(row, details) is called once per removal.
  */
 async function removeKey(targets, { fingerprint, isUnlocked, audit }) {
+  // one place once: a repeated { serverId, user } would only fail with "Key not found" after the first removal
+  const seen = new Set();
+  targets = targets.filter(t => { const k = `${t.serverId}\n${t.user}`; if (seen.has(k)) return false; seen.add(k); return true; });
   const rows = rowsFor(targets.map(t => t.serverId));
   const perServer = await mapLimit(rows, FLEET_CONCURRENCY, async (row) => {
     const out = [];

@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.58] - 2026-12-02
+
+### Fixed
+- **Servers > Users > Remove a key: the same place sent twice reported a false failure** ("Key not found" after the first removal). Each place is now handled once.
+
+---
+
 ## [2.93.57] - 2026-12-02
 
 ### Fixed
