@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.91] - 2026-12-02
+
+### Fixed
+- Help: the "New project" table of the Projects guide is whole again (its last row had ended up under the new Files live section).
+
+---
+
 ## [2.93.90] - 2026-12-02
 
 ### Fixed
