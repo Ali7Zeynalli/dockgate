@@ -445,7 +445,7 @@ async function renderUsersPanel(serverId, container) {
     ${(d.orphanSshRules || []).length ? `<div class="insight-card warning" style="margin-top:8px"><div>SSH rules left from deleted accounts - a new account with the same name would get them: ${d.orphanSshRules.map(n => `<span class="td-mono">${escapeHtml(n)}</span> ${UI.btn('Clear', `data-clearssh="${escapeHtml(n)}"`)}`).join(' ')}</div></div>` : ''}
     ${UI.header('SSH keys', 'Public keys in each user\'s authorized_keys. Keys DockGate generated can be downloaded.', UI.primary('Add SSH key', 'data-addkey'))}
     ${UI.table([{ label: 'Name' }, { label: 'User' }, { label: 'Type' }, { label: 'Fingerprint' }, { label: '', align: 'right' }], keyRows.map(({ u, k, i }) => ({ cells: [
-      `<b>${escapeHtml(k.comment || '(no comment)')}</b>${k.dockgate ? ' ' + UI.pill('info', 'made by DockGate') : ''}${k.connectionKey ? ' ' + UI.pill('ok', 'DockGate logs in with it') : ''}`,
+      `<b>${escapeHtml(k.comment || '(no comment)')}</b>${k.dockgate ? ' ' + UI.pill('info', 'made by DockGate') : ''}${k.connectionKey ? ' ' + UI.pill('ok', 'DockGate logs in with it') : ''}${keyBadgesHtml(k)}`,
       escapeHtml(u.name), `<span class="ui-sub">${escapeHtml(k.type)}</span>`, `<span class="td-mono text-xs">${escapeHtml(k.fingerprint)}</span>`,
       `${k.dockgate ? UI.btn('Download', `data-dlkey="${escapeHtml(u.name)}:${i}"`) : ''}${UI.btn('Remove', `data-rmkey="${escapeHtml(u.name)}:${i}" ${k.connectionKey ? 'disabled title="DockGate connects with this key"' : ''}`, 'btn-danger')}`,
     ] })), { minWidth: 720, empty: 'No SSH keys - nobody can log in with a key.' })}
@@ -715,6 +715,53 @@ function openUserPerms(serverId, u, reload, perUserSsh) {
   };
 }
 
+/**
+ * Short badges for one SSH key (server: parse.parseAuthorizedKeys opts / weak). expiry-time is the first day the
+ * key no longer works, so "until" is the day before. today: days since epoch.
+ */
+function keyBadges(k, today = Math.floor(Date.now() / DAY_MS)) {
+  const o = k.opts || {}, out = [];
+  if (o.from && o.from.length) out.push(`from ${o.from.join(', ')}`);
+  if (o.expiryTime) {
+    const t = /^(\d{4})(\d{2})(\d{2})/.exec(o.expiryTime);
+    if (t) {
+      const lastDay = Math.floor(Date.UTC(Number(t[1]), Number(t[2]) - 1, Number(t[3])) / DAY_MS) - 1;
+      out.push(lastDay < today ? `expired ${dayToIso(lastDay)}` : `until ${dayToIso(lastDay)}`);
+    }
+  }
+  if (o.noForwarding) out.push('no forwarding');
+  if (k.weak) out.push(`weak: ${k.weak}`);
+  return out;
+}
+const keyBadgesHtml = (k) => keyBadges(k).map(b => ` <span class="badge" style="${/^(weak|expired)/.test(b) ? 'background:var(--danger-dim,#fde2e2);color:var(--danger,#b42318)' : 'background:var(--accent-dim);color:var(--accent)'}">${escapeHtml(b)}</span>`).join('');
+
+/** Options... for one key: allowed from (IPs / CIDR), last day it works, no forwarding. */
+function openKeyOptions(serverId, u, k, done) {
+  const o = k.opts || {};
+  const t = o.expiryTime && /^(\d{4})(\d{2})(\d{2})/.exec(o.expiryTime);
+  const until = t ? dayToIso(Math.floor(Date.UTC(Number(t[1]), Number(t[2]) - 1, Number(t[3])) / DAY_MS) - 1) : '';
+  UI.dialog({
+    title: `Key options, ${u.name}`, saveLabel: 'Save',
+    body: `<div class="ui-sub td-mono" style="margin-bottom:8px;overflow-wrap:anywhere">${escapeHtml(k.comment || k.type)}, ${escapeHtml(k.fingerprint)}</div>
+      <div class="ui-field"><label for="ko-from">Allowed from (IP addresses or CIDR ranges, comma separated; empty = anywhere)</label><input class="input" id="ko-from" value="${escapeHtml((o.from || []).join(', '))}" placeholder="203.0.113.5, 10.0.0.0/8" spellcheck="false" style="width:100%;font-family:var(--font-mono)"${k.connectionKey ? ' disabled' : ''}></div>
+      <div class="ui-field"><label for="ko-until">Last day the key works (empty = no end)</label><input class="input" id="ko-until" type="date" value="${until}" style="width:180px"${k.connectionKey ? ' disabled' : ''}></div>
+      <label class="flex items-center gap-1 text-sm"><input type="checkbox" id="ko-nofwd" ${o.noForwarding ? 'checked' : ''}> No port, agent or X11 forwarding</label>
+      <span class="ui-help">${k.connectionKey ? 'DockGate logs in with this key - a source or end date could lock DockGate out, so only forwarding can be changed. ' : ''}A wrong address locks this key out; another key or password still works.</span>`,
+    onSave: async (ov) => {
+      const body = { fingerprint: k.fingerprint, noForwarding: ov.querySelector('#ko-nofwd').checked };
+      if (!k.connectionKey) {
+        const from = ov.querySelector('#ko-from').value.split(',').map(x => x.trim()).filter(Boolean);
+        body.from = from.length ? from : null;
+        const day = ov.querySelector('#ko-until').value;
+        if (day !== until) body.expires = day || null;
+      }
+      await API.put(`/servers/${serverId}/users/${encodeURIComponent(u.name)}/keys/options`, body);
+      showToast('Key options saved');
+      done && done();
+    },
+  });
+}
+
 function openUserKeys(serverId, u, d, reload) {
   const m = showModal(`SSH keys, ${escapeHtml(u.name)}`, `
     <div class="text-xs text-muted" style="margin-bottom:8px">From <span class="td-mono">${escapeHtml(u.home)}/.ssh/authorized_keys</span></div>
@@ -723,8 +770,9 @@ function openUserKeys(serverId, u, d, reload) {
         <div style="min-width:0;flex:1">
           <div class="text-sm" style="font-weight:600">${escapeHtml(k.comment || k.type)}${k.dockgate ? ' <span class="badge" style="background:var(--accent-dim);color:var(--accent)">DockGate</span>' : ''}${k.connectionKey ? ' <span class="badge badge-running">in use</span>' : ''}</div>
           <div class="text-xs text-muted td-mono" style="overflow-wrap:anywhere;margin-top:2px">${escapeHtml(k.type)}, ${escapeHtml(k.fingerprint)}</div>
+          <div style="margin-top:4px">${keyBadgesHtml(k)}</div>
         </div>
-        <div class="flex gap-1" style="flex:none">${k.dockgate ? `<button class="btn btn-xs btn-secondary" data-dl="${i}">${Icons.download || ''} Private key</button>` : ''}<button class="btn btn-xs btn-danger" data-rm="${i}" ${k.connectionKey ? 'disabled title="DockGate connects with this key"' : ''}>Remove</button></div>
+        <div class="flex gap-1" style="flex:none">${k.dockgate ? `<button class="btn btn-xs btn-secondary" data-dl="${i}">${Icons.download || ''} Private key</button>` : ''}<button class="btn btn-xs btn-secondary" data-kopt="${i}">Options...</button><button class="btn btn-xs btn-danger" data-rm="${i}" ${k.connectionKey ? 'disabled title="DockGate connects with this key"' : ''}>Remove</button></div>
       </div>`).join('') : '<div class="text-sm text-muted">No keys - this user cannot log in over SSH.</div>'}</div>
     <div style="font-weight:600;font-size:13px;margin-bottom:6px">Add a key</div>
     <div class="tab-bar" id="uk-km" style="margin-bottom:8px">
@@ -737,6 +785,7 @@ function openUserKeys(serverId, u, d, reload) {
   let mode = 'paste';
   ov.querySelector('#uk-km').addEventListener('click', (e) => { const b = e.target.closest('.tab-btn'); if (!b) return; mode = b.dataset.km; ov.querySelectorAll('#uk-km .tab-btn').forEach(x => x.classList.toggle('active', x === b)); ov.querySelector('[data-pub]').hidden = mode !== 'paste'; });
   const refresh = async () => { m.close(); reload(); const nd = await API.get(`/servers/${serverId}/users`); const nu = nd.users.find(x => x.name === u.name); if (nu) openUserKeys(serverId, nu, nd, reload); };
+  ov.querySelectorAll('[data-kopt]').forEach(b => b.addEventListener('click', () => openKeyOptions(serverId, u, u.keys[Number(b.dataset.kopt)], refresh)));
   ov.querySelectorAll('[data-rm]').forEach(b => b.addEventListener('click', async () => {
     try { await API.del(`/servers/${serverId}/users/${encodeURIComponent(u.name)}/keys?fingerprint=${encodeURIComponent(u.keys[Number(b.dataset.rm)].fingerprint)}`); showToast('Key removed'); refresh(); }
     catch (e) { ov.querySelector('[data-err]').innerHTML = `<div class="insight-card danger">${escapeHtml(e.message)}</div>`; }

@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.39] - 2026-12-02
+
+### Added
+- **Users & keys: key options and weak keys.** Each key in a user's Keys dialog has **Options...** - allowed from (IP addresses / CIDR ranges), last day it works, no forwarding - and badges for them; weak (DSA, RSA under 2048 bits) and expired keys are marked there and in the SSH keys table.
+
+---
+
 ## [2.93.38] - 2026-12-02
 
 ### Added

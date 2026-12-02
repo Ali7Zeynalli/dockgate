@@ -8,7 +8,7 @@ function load() {
   const ctx = { console, escapeHtml: (s) => String(s) };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../public/js/server-security.js'), 'utf8') +
-    '\n;this.sudoRoleText = sudoRoleText; this.sudoSourceText = sudoSourceText; this.sshLoginText = sshLoginText; this.accountNotes = accountNotes; this.sinceText = sinceText; this.loginResultText = loginResultText;', ctx);
+    '\n;this.sudoRoleText = sudoRoleText; this.sudoSourceText = sudoSourceText; this.sshLoginText = sshLoginText; this.accountNotes = accountNotes; this.sinceText = sinceText; this.loginResultText = loginResultText; this.keyBadges = keyBadges;', ctx);
   return ctx;
 }
 
@@ -69,4 +69,14 @@ test('users: how long a session is open, and what a login event means', () => {
   assert.equal(loginResultText({ kind: 'failed', method: 'password' }), 'Wrong password');
   assert.equal(loginResultText({ kind: 'failed', method: 'publickey' }), 'Key refused');
   assert.equal(loginResultText({ kind: 'invalid', method: null }), 'Refused (not allowed or unknown user)', 'sshd says "invalid user" for blocked users too');
+});
+
+test('keys: badges for source, end date, forwarding and weak keys', () => {
+  const ctx = load(); const keyBadges = (...a) => [...ctx.keyBadges(...a)];
+  const today = 20788; // 2026-12-01
+  assert.deepEqual(keyBadges({ opts: { from: ['203.0.113.0/24'], expiryTime: '20990201', noForwarding: true }, weak: 'RSA 1024 bits' }, today),
+    ['from 203.0.113.0/24', 'until 2099-01-31', 'no forwarding', 'weak: RSA 1024 bits']);
+  assert.deepEqual(keyBadges({ opts: { from: null, expiryTime: '20200101', noForwarding: false }, weak: null }, today), ['expired 2019-12-31']);
+  assert.deepEqual(keyBadges({ opts: { from: null, expiryTime: '202612020930', noForwarding: false } }, today), ['until 2026-12-01'], 'with a time: the day before');
+  assert.deepEqual(keyBadges({}, today), []);
 });
