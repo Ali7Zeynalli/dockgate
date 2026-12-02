@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.70] - 2026-12-02
+
+### Added
+- **Groundwork for "Update from Git"** (not visible yet): one Git engine that previews an update (incoming commits, files that change, the server copy's own changes), pulls only forward, force-pulls with a backup branch and a patch of uncommitted changes (Undo), changes the branch, never touches files outside Git and refuses an update that would write over one, and works only at the top of the project's own checkout.
+
+---
+
 ## [2.93.69] - 2026-12-02
 
 ### Fixed

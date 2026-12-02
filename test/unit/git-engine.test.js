@@ -1,0 +1,136 @@
+'use strict';
+// The Git engine behind "Update from Git" (server/git-engine.js), on real repositories: preview, Pull, Force pull
+// with backup and Undo, branch change, and the checks that keep it inside the project's own checkout.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+const { execFileSync, execFile } = require('node:child_process');
+const E = require('../../server/git-engine');
+
+const run = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+/** The engine's git(args): runs in one folder, resolves stdout, rejects with { stderr, code } like gitInDir. */
+const gitIn = (dir) => (args) => new Promise((resolve, reject) => execFile('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: dir }, (err, stdout, stderr) => (err ? reject(Object.assign(err, { stderr })) : resolve(stdout))));
+
+/** origin (bare) + a writer clone + a shallow checkout like DockGate's; returns helpers. */
+function setup({ branch = 'main' } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-engine-'));
+  const bare = path.join(root, 'r.git'), src = path.join(root, 'src'), co = path.join(root, 'co');
+  run(root, 'init', '-q', '--bare', bare); run(root, 'init', '-q', src);
+  fs.writeFileSync(path.join(src, 'app.txt'), 'v1\n'); fs.writeFileSync(path.join(src, 'b.txt'), 'b1\n');
+  run(src, 'add', '-A'); run(src, 'commit', '-qm', 'one'); run(src, 'branch', '-M', branch); run(src, 'push', '-q', bare, branch);
+  run(root, '--git-dir=' + bare, 'symbolic-ref', 'HEAD', `refs/heads/${branch}`);
+  run(root, 'clone', '-q', '--depth', '1', `file://${bare}`, co);
+  const commit = (file, text, msg = 'next') => { fs.writeFileSync(path.join(src, file), text); run(src, 'add', '-A'); run(src, 'commit', '-qm', msg); run(src, 'push', '-q', bare, `HEAD:${branch}`); return run(src, 'rev-parse', 'HEAD'); };
+  return { root, bare, src, co, git: gitIn(co), commit, head: () => run(co, 'rev-parse', 'HEAD'), read: (f) => fs.readFileSync(path.join(co, f), 'utf8') };
+}
+const NOW = new Date('2026-12-02T15:04:05Z');
+
+test('engine: a clean fast-forward - preview lists the commit and the file, Pull moves to it', async () => {
+  const r = setup();
+  const c2 = r.commit('app.txt', 'v2\n', 'change app');
+  const f = await E.fetch(r.git, { src: 'origin', branch: '' });
+  assert.equal(f.fetched, c2); assert.equal(f.branch, 'main');
+  const p = await E.preview(r.git, { fetched: f.fetched });
+  assert.equal(p.canPull, true, p.reason);
+  assert.deepEqual(p.incoming.map(c => c.subject), ['change app']);
+  assert.deepEqual(p.files, [{ status: 'M', path: 'app.txt' }]);
+  assert.deepEqual(p.ahead, []); assert.deepEqual(p.changedHere, []);
+  const u = await E.pull(r.git, { fetched: f.fetched });
+  assert.equal(u.after, c2); assert.equal(r.read('app.txt'), 'v2\n');
+});
+
+test('engine: nothing new - preview says up to date, Pull is not offered', async () => {
+  const r = setup();
+  const f = await E.fetch(r.git, { src: 'origin', branch: 'main' });
+  const p = await E.preview(r.git, { fetched: f.fetched });
+  assert.equal(p.upToDate, true); assert.equal(p.canPull, false); assert.match(p.reason, /newest commit/);
+});
+
+test('engine: a shallow checkout with its own commit - Pull refused, Force pull keeps it in a backup branch, Undo brings it back', async () => {
+  const r = setup();
+  fs.writeFileSync(path.join(r.co, 'local.txt'), 'mine\n'); run(r.co, 'add', 'local.txt'); run(r.co, 'commit', '-qm', 'made on the server');
+  const mine = r.head();
+  const c2 = r.commit('app.txt', 'v2\n');
+  const f = await E.fetch(r.git, { src: 'origin', branch: '' });
+  const p = await E.preview(r.git, { fetched: f.fetched });
+  assert.equal(p.canPull, false);
+  assert.deepEqual(p.ahead.map(c => c.subject), ['made on the server']);
+  assert.match(p.reason, /1 commit/);
+  await assert.rejects(E.pull(r.git, { fetched: f.fetched }), e => e.statusCode === 409);
+  const fp = await E.forcePull(r.git, { target: f.fetched, now: NOW });
+  assert.equal(fp.before, mine); assert.equal(fp.after, c2);
+  assert.equal(fp.backup.branch, 'dockgate-backup-20261202-150405');
+  assert.equal(run(r.co, 'rev-parse', fp.backup.branch), mine, 'the backup branch holds the local commit');
+  assert.equal(fp.backup.patch, null, 'nothing uncommitted - no patch');
+  const u = await E.undo(r.git, { backup: fp.backup });
+  assert.equal(u.after, mine); assert.equal(r.read('local.txt'), 'mine\n');
+});
+
+test('engine: a file changed here that the update does not touch - Pull is allowed and keeps the change', async () => {
+  const r = setup();
+  fs.writeFileSync(path.join(r.co, 'b.txt'), 'edited here\n');
+  r.commit('app.txt', 'v2\n');
+  const f = await E.fetch(r.git, { src: 'origin', branch: '' });
+  const p = await E.preview(r.git, { fetched: f.fetched });
+  assert.deepEqual(p.changedHere, ['b.txt']);
+  assert.equal(p.canPull, true, p.reason);
+  await E.pull(r.git, { fetched: f.fetched });
+  assert.equal(r.read('b.txt'), 'edited here\n'); assert.equal(r.read('app.txt'), 'v2\n');
+});
+
+test('engine: changed here and in the update - Pull refused; Force pull leaves .env, saves the change as a patch, Undo restores it', async () => {
+  const r = setup();
+  fs.writeFileSync(path.join(r.co, '.env'), 'SECRET=keep\n');
+  fs.writeFileSync(path.join(r.co, 'app.txt'), 'edited here\n');
+  r.commit('app.txt', 'v2\n');
+  const f = await E.fetch(r.git, { src: 'origin', branch: '' });
+  const p = await E.preview(r.git, { fetched: f.fetched });
+  assert.equal(p.canPull, false); assert.match(p.reason, /app\.txt/);
+  assert.equal(p.untracked, 1);
+  const fp = await E.forcePull(r.git, { target: f.fetched, now: NOW });
+  assert.equal(r.read('app.txt'), 'v2\n'); assert.equal(r.read('.env'), 'SECRET=keep\n');
+  assert.ok(fp.backup.patch && fs.existsSync(path.join(r.co, fp.backup.patch)), `patch inside .git: ${fp.backup.patch}`);
+  assert.ok(fp.backup.patch.startsWith('.git/'), 'kept inside .git, out of the project files');
+  await E.undo(r.git, { backup: fp.backup });
+  assert.equal(r.read('app.txt'), 'edited here\n'); assert.equal(r.read('.env'), 'SECRET=keep\n');
+});
+
+test('engine: the update adds a file that exists here untracked - both Pull and Force pull refuse (never overwrite it)', async () => {
+  const r = setup();
+  fs.writeFileSync(path.join(r.co, 'config.yml'), 'mine\n');
+  r.commit('config.yml', 'from repo\n');
+  const f = await E.fetch(r.git, { src: 'origin', branch: '' });
+  const p = await E.preview(r.git, { fetched: f.fetched });
+  assert.equal(p.canPull, false); assert.deepEqual(p.untrackedInTheWay, ['config.yml']);
+  await assert.rejects(E.forcePull(r.git, { target: f.fetched, now: NOW }), e => e.statusCode === 409 && /config\.yml/.test(e.message));
+  assert.equal(r.read('config.yml'), 'mine\n');
+});
+
+test('engine: branch change - a missing branch is refused before anything changes; an existing one is checked out', async () => {
+  const r = setup();
+  run(r.src, 'checkout', '-q', '-b', 'dev'); fs.writeFileSync(path.join(r.src, 'dev.txt'), 'dev\n'); run(r.src, 'add', '-A'); run(r.src, 'commit', '-qm', 'dev work'); run(r.src, 'push', '-q', r.bare, 'dev');
+  const before = r.head();
+  await assert.rejects(E.fetch(r.git, { src: 'origin', branch: 'nope' }), e => e.statusCode === 400 && /nope/.test(e.message));
+  assert.equal(r.head(), before);
+  const f = await E.fetch(r.git, { src: 'origin', branch: 'dev' });
+  const s = await E.switchBranch(r.git, { branch: 'dev', fetched: f.fetched, force: false, now: NOW });
+  assert.equal(s.after, f.fetched);
+  assert.equal(run(r.co, 'rev-parse', '--abbrev-ref', 'HEAD'), 'dev'); assert.equal(r.read('dev.txt'), 'dev\n');
+  await assert.rejects(E.fetch(r.git, { src: 'origin', branch: '-x' }), e => e.statusCode === 400);
+});
+
+test('engine: an empty branch on a master repository follows the checkout\'s branch', async () => {
+  const r = setup({ branch: 'master' });
+  const c2 = r.commit('app.txt', 'v2\n');
+  const f = await E.fetch(r.git, { src: 'origin', branch: '' });
+  assert.equal(f.branch, 'master'); assert.equal(f.fetched, c2);
+});
+
+test('engine: works only at the checkout\'s top level - a folder inside another repository is refused', async () => {
+  const r = setup();
+  await E.assertRoot(r.git);
+  fs.mkdirSync(path.join(r.co, 'sub'));
+  await assert.rejects(E.assertRoot(gitIn(path.join(r.co, 'sub'))), e => e.statusCode === 400 && /not the top/.test(e.message));
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-plain-'));
+  await assert.rejects(E.assertRoot(gitIn(plain)), e => e.statusCode === 400);
+});
