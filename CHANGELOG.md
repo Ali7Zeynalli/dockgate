@@ -2,6 +2,14 @@
 
 ---
 
+## [2.93.102] - 2026-12-03
+
+### Fixed
+- **"Keep the server's version" could delete DockGate's copy of a project.** When the server folder of a project kept in DockGate had been deleted by hand, every file was offered as "deleted on the server", and Keep deleted those files in DockGate - for a project written in the editor or uploaded as a folder, its only copy. A file missing on the server is now simply copied there again (nothing is lost on either side), and Keep only ever brings the server's version of a file into DockGate.
+- A file saved in DockGate while a copy to the server was running showed up later as "changed by hand on the server". DockGate now records what it really copied.
+
+---
+
 ## [2.93.101] - 2026-12-03
 
 ### Added
