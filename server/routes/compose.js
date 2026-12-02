@@ -14,7 +14,7 @@ const fileManager = require('../file-manager');
 const sshKeys = require('../ssh-keys');
 const {
   COMPOSE_DIR, COMPOSE_FILENAMES, validateProjectName, managedDir, safeRelPath, findComposeFile, findComposeFiles,
-  readDeployMeta, writeDeployMeta, remoteProjectCtx, STACKS_DIR, stacksAvailable, localStacksFolder,
+  readDeployMeta, writeDeployMeta, remoteProjectCtx, STACKS_DIR, stacksAvailable, localStacksFolder, projectFilesDir,
 } = require('./compose-shared');
 
 // ---- Git deploy (#2-B) helpers ----
@@ -803,9 +803,9 @@ router.delete('/:project', async (req, res) => {
 // Create a new managed project: write YAML -> validate -> up -d
 router.post('/create', async (req, res) => {
   try {
-    // The YAML is written to DockGate's local managed dir; `up` targets the active daemon
-    // (local, or remote via DOCKER_HOST=ssh from runCompose). No local-only gate needed.
-    const { project, yaml, up = true } = req.body || {};
+    // Where it goes (Deploy Phase 2a): "On the server" - an SSH server's folder (written over SFTP, checked and
+    // started there - no DOCKER_HOST=ssh), or this host's STACKS_DIR/<name>; "In DockGate" - DockGate's folder.
+    const { project, yaml, up = true, target } = req.body || {};
     if (!validateProjectName(project || '')) return res.status(400).json({ error: 'Invalid project name (only a-z, 0-9, _, -)' });
     if (!yaml || !yaml.trim()) return res.status(400).json({ error: 'Compose YAML is required' });
     if (await dockerService.getComposeProject(project).then(p => p.total > 0).catch(() => false)) {
@@ -813,16 +813,33 @@ router.post('/create', async (req, res) => {
     }
     const taken = existingProject(project);
     if (taken) { const e = existingProjectError(project, taken); return res.status(409).json({ error: e.message, projectExists: true }); }
-    const dir = managedDir(project);
+    const server = remoteCompose.getActiveRemoteServer();
+    const pl = await placeFor(target, server, project);
+    const name = 'docker-compose.yml';
+    if (pl.remote) {
+      await assertRemoteFolderFree(server, pl.folder);
+      await remoteCompose.execRemote(server, `mkdir -p ${remoteCompose.shq(pl.folder)}`);
+      await fileManager.writeFileText(server, `${pl.folder}/${name}`, yaml);
+      try { await remoteCompose.runComposeInRemoteDir(server, pl.folder, project, ['-f', name, 'config', '-q']); }
+      catch (e) { await remoteCompose.removeRemoteDir(server, pl.folder).catch(() => { }); return res.status(400).json({ error: 'Invalid compose file: ' + (e.message || e) }); }
+      writeDeployMeta(project, { mode: 'remote', serverId: server.id, remotePath: pl.folder, composeFile: name, source: 'editor', createdFolder: true });
+      let output = '';
+      if (up) output = await remoteCompose.runComposeInRemoteDir(server, pl.folder, project, ['-f', name, 'up', '-d']);
+      if (up) recordDeploy({ project, kind: 'editor', status: 'done', sourceIp: req.ip, startedAt: Date.now(), serverId: server.id });
+      logAction({ req, server: server.id, resourceId: project, resourceType: 'compose', resourceName: project, action: 'create', details: { up, folder: pl.folder } });
+      return res.json({ success: true, output, place: 'server', folder: pl.folder });
+    }
+    const dir = pl.folder;
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'docker-compose.yml'), yaml, 'utf8');
+    fs.writeFileSync(path.join(dir, name), yaml, 'utf8');
     try { await validateComposeFile(dir); }
-    catch (e) { return res.status(400).json({ error: 'Invalid compose file: ' + (e.stderr || e.message) }); }
+    catch (e) { if (pl.place === 'server') fs.rmSync(dir, { recursive: true, force: true }); else fs.rmSync(path.join(dir, name), { force: true }); return res.status(400).json({ error: 'Invalid compose file: ' + (e.stderr || e.message) }); }
+    if (pl.place === 'server') writeDeployMeta(project, { mode: 'local', serverId: 'local', workingDir: dir, composeFile: name, source: 'editor', createdFolder: true });
     let output = '';
     if (up) output = await runCompose(project, ['up', '-d'], dir);
     if (up) recordDeploy({ project, kind: 'editor', status: 'done', sourceIp: req.ip, startedAt: Date.now() });
-    logAction({ req, resourceId: project, resourceType: 'compose', resourceName: project, action: 'create', details: { up } });
-    res.json({ success: true, output });
+    logAction({ req, resourceId: project, resourceType: 'compose', resourceName: project, action: 'create', details: { up, ...(pl.place === 'server' ? { folder: dir } : {}) } });
+    res.json({ success: true, output, place: pl.place, folder: dir });
   } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
 });
 
@@ -840,7 +857,7 @@ router.get('/:project/file', async (req, res) => {
       if (r.isBinary || r.content == null) return res.status(404).json({ error: `Could not read ${name} on the server` });
       return res.json({ project: req.params.project, yaml: r.content, managed: true, file: name, remote: true });
     }
-    const dir = managedDir(req.params.project);
+    const dir = projectFilesDir(req.params.project); // its STACKS_DIR folder, or DockGate's
     const name = findComposeFile(dir);
     if (!name) return res.status(404).json({ error: 'No DockGate-managed compose file for this project' });
     res.json({ project: req.params.project, yaml: fs.readFileSync(path.join(dir, name), 'utf8'), managed: true, file: name });
@@ -868,7 +885,7 @@ router.put('/:project/file', async (req, res) => {
       logAction({ req, server: dockerService.getActiveServerId(), resourceId: req.params.project, resourceType: 'compose', resourceName: req.params.project, action: 'edit', details: { up, remote: true } });
       return res.json({ success: true, output });
     }
-    const dir = managedDir(req.params.project);
+    const dir = projectFilesDir(req.params.project); // its STACKS_DIR folder, or DockGate's
     fs.mkdirSync(dir, { recursive: true });
     const name = findComposeFile(dir) || 'docker-compose.yml';
     fs.writeFileSync(path.join(dir, name), yaml, 'utf8');

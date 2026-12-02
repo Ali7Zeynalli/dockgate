@@ -89,3 +89,58 @@ test('delete with files removes exactly <stacks>/<name>; a folder DockGate did n
   await request(app).delete(api('handmade') + '?files=1');
   assert.ok(fs.existsSync(path.join(mine, 'docker-compose.yml')), 'not created by DockGate - kept');
 });
+
+// ---------------------------------------------------------------- task 3: editor / template projects
+const remoteCompose = require('../../server/remote-compose');
+const fileManager = require('../../server/file-manager');
+const { stmts } = require('../../server/db');
+const PLAIN = 'services:\n  web:\n    image: nginx\n';
+
+test('editor project on this host goes to <stacks>/<name>; Edit YAML and the Files tab work on that folder', async () => {
+  const r = await request(app).post(api('create')).send({ project: 'ed1', yaml: PLAIN, up: false });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  const dir = path.join(STACKS, 'ed1');
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'docker-compose.yml'), 'utf8'), PLAIN);
+  const meta = JSON.parse(fs.readFileSync(path.join(COMPOSE_DIR, 'ed1', '.dockgate-deploy.json'), 'utf8'));
+  assert.deepStrictEqual([meta.mode, meta.workingDir, meta.source, meta.createdFolder], ['local', dir, 'editor', true]);
+  const g = await request(app).get(api('ed1/file'));
+  assert.strictEqual(g.status, 200, JSON.stringify(g.body)); assert.strictEqual(g.body.yaml, PLAIN);
+  const edited = PLAIN + '  cache:\n    image: redis\n';
+  const p = await request(app).put(api('ed1/file')).send({ yaml: edited, up: false });
+  assert.strictEqual(p.status, 200, JSON.stringify(p.body));
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'docker-compose.yml'), 'utf8'), edited, 'saved in the project folder');
+  assert.ok(!fs.existsSync(path.join(COMPOSE_DIR, 'ed1', 'docker-compose.yml')), 'not in DockGate');
+  fs.writeFileSync(path.join(dir, 'nginx.conf'), 'x');
+  const tree = await request(app).get(api('ed1/tree'));
+  assert.ok(tree.body.files.some(f => f.path === 'nginx.conf'), JSON.stringify(tree.body));
+});
+
+test('editor project on an SSH server is written there over SFTP and checked there - no DOCKER_HOST=ssh', async () => {
+  stmts.insertServer.run('srvb', 'ssh', '203.0.113.20', 22, 'deploy', null, null, null, '', 'Server B', 0);
+  const server = { id: 'srvb', name: 'Server B', host: '203.0.113.20' };
+  const calls = [];
+  const o = { a: remoteCompose.getActiveRemoteServer, b: remoteCompose.resolveRemotePath, c: remoteCompose.execRemote, d: remoteCompose.runComposeInRemoteDir, e: fileManager.writeFileText };
+  remoteCompose.getActiveRemoteServer = () => server;
+  remoteCompose.resolveRemotePath = async (s, p) => String(p).replace(/^~\//, '/home/deploy/');
+  remoteCompose.execRemote = async (s, cmd) => { calls.push(`exec ${cmd}`); return { code: 0, stdout: '', stderr: '' }; };
+  remoteCompose.runComposeInRemoteDir = async (s, cwd, proj, args) => { calls.push(`compose@${cwd} ${args.join(' ')}`); return ''; };
+  fileManager.writeFileText = async (s, p, text) => { calls.push(`write ${p}`); };
+  try {
+    const r = await request(app).post(api('create')).send({ project: 'red1', yaml: PLAIN, up: true });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    const folder = '/home/deploy/.dockgate/projects/red1';
+    assert.ok(calls.includes(`write ${folder}/docker-compose.yml`), calls.join(' | '));
+    assert.ok(calls.some(c => c === `compose@${folder} -f docker-compose.yml config -q`), calls.join(' | '));
+    assert.ok(calls.some(c => c === `compose@${folder} -f docker-compose.yml up -d`), calls.join(' | '));
+    const meta = JSON.parse(fs.readFileSync(path.join(COMPOSE_DIR, 'red1', '.dockgate-deploy.json'), 'utf8'));
+    assert.deepStrictEqual([meta.mode, meta.serverId, meta.remotePath, meta.source], ['remote', 'srvb', folder, 'editor']);
+    assert.ok(!fs.existsSync(path.join(COMPOSE_DIR, 'red1', 'docker-compose.yml')), 'no copy in DockGate');
+  } finally { Object.assign(remoteCompose, { getActiveRemoteServer: o.a, resolveRemotePath: o.b, execRemote: o.c, runComposeInRemoteDir: o.d }); fileManager.writeFileText = o.e; }
+});
+
+test('editor project kept In DockGate still works the old way (DockGate folder)', async () => {
+  const r = await request(app).post(api('create')).send({ project: 'ed2', yaml: PLAIN, up: false, target: { place: 'dockgate' } });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.ok(fs.existsSync(path.join(COMPOSE_DIR, 'ed2', 'docker-compose.yml')));
+  assert.ok(!fs.existsSync(path.join(STACKS, 'ed2')));
+});

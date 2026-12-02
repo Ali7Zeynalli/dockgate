@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.84] - 2026-12-02
+
+### Added
+- **Projects written in the editor or from a template go "On the server" too.** On an SSH server the compose file is written into the server's project folder, checked and started there - so these projects work with password logins and passphrase keys (before they needed a key without passphrase) and their bind mounts are the server's folders. On DockGate's own host they go to `/opt/stacks/<name>`. **Edit YAML** and the **Files** tab work on that folder. "In DockGate" is still a choice on this host.
+
+---
+
 ## [2.93.83] - 2026-12-02
 
 ### Added

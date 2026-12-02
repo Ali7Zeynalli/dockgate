@@ -99,8 +99,21 @@ function isProtectedProjectFile(rel) {
 
 // Resolve a project-relative path to an absolute path INSIDE the managed dir, or null if it escapes
 // (traversal or symlink). Used for read/write/delete of individual project files.
+/**
+ * The folder a local project's files are in: its folder in STACKS_DIR when it lives "On the server" (Deploy Phase 2a),
+ * else DockGate's managed folder. Only a recorded workingDir INSIDE STACKS_DIR is used - never an arbitrary path.
+ */
+function projectFilesDir(project) {
+  const meta = readDeployMeta(project);
+  if (meta && meta.mode === 'local' && meta.workingDir) {
+    const wd = path.resolve(meta.workingDir);
+    if (wd.startsWith(STACKS_DIR + path.sep)) return wd;
+  }
+  return managedDir(project);
+}
+
 function safeProjectFile(project, relPath) {
-  const dir = managedDir(project);
+  const dir = projectFilesDir(project);
   const rel = safeRelPath(relPath);
   if (!rel || isProtectedProjectFile(rel)) return null;
   const abs = path.join(dir, rel);
@@ -128,7 +141,7 @@ function isBinaryFile(abs, size) {
 
 
 module.exports = {
-  COMPOSE_DIR, COMPOSE_FILENAMES, validateProjectName, managedDir, safeRelPath, STACKS_DIR, stacksAvailable, localStacksFolder, findComposeFile, findComposeFiles,
+  COMPOSE_DIR, COMPOSE_FILENAMES, validateProjectName, managedDir, safeRelPath, STACKS_DIR, stacksAvailable, localStacksFolder, projectFilesDir, findComposeFile, findComposeFiles,
   deployMetaPath, readDeployMeta, writeDeployMeta, remoteProjectCtx, safeRemoteProjectPath,
   isProtectedProjectFile, safeProjectFile, isBinaryFile,
 };
