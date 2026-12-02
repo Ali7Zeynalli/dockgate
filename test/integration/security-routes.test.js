@@ -675,3 +675,38 @@ test('review4: a services user is not an admin; narrowing group sudo warns about
   r = await status('put', 'bob/sudo', { level: 'services', units: ['nginx', 'redis'] });
   assert.ok(!r.body.unchanged, 'other units = a change');
 });
+
+// ---- phase 5a: activity
+test('activity: logins and sudo for bob only, newest first, capped; keys last used; source', async () => {
+  const fpB = P.parsePublicKey(KEY_A).fingerprint;
+  const auth = [
+    `2026-12-01T10:00:00+0000 h sshd[1]: Accepted publickey for bob from 203.0.113.5 port 1 ssh2: ED25519 ${fpB}`,
+    '2026-12-02T10:00:00+0000 h sshd[2]: Failed password for bob from 198.51.100.7 port 2 ssh2',
+    '2026-12-02T11:00:00+0000 h sshd[3]: Accepted password for bobby from 203.0.113.6 port 3 ssh2',
+    ...Array.from({ length: 250 }, (_, i) => `2026-11-01T00:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}+0000 h sshd[9]: Failed password for bob from 192.0.2.1 port 4 ssh2`),
+  ].join('\n');
+  const sudo = ['2026-12-02T10:30:00+0000 h sudo[5]:      bob : TTY=pts/0 ; PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/apt update',
+    '2026-12-02T10:31:00+0000 h sudo[6]:      bobby : TTY=pts/1 ; PWD=/ ; USER=root ; COMMAND=/bin/ls'].join('\n');
+  fixture = { ...PW_FIXTURE(), src: 'journal', auth, sudo };
+  const r = await request(app).get('/api/servers/srv/users/bob/activity');
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body).slice(0, 300));
+  assert.strictEqual(r.body.source, 'journal');
+  assert.strictEqual(r.body.logins.length, 200, 'capped');
+  assert.ok(r.body.logins.every(e => e.user === 'bob'), 'bob only, not bobby');
+  assert.deepEqual([r.body.logins[0].kind, r.body.logins[1].kind], ['failed', 'accepted'], 'newest first');
+  assert.deepEqual(r.body.sudo.map(s => s.command), ['/usr/bin/apt update']);
+  assert.deepEqual(r.body.keys, [{ fingerprint: fpB, lastUsed: Date.parse('2026-12-01T10:00:00Z') }]);
+  fixture = { ...PW_FIXTURE(), src: '', auth: '', sudo: '' };
+  const none = await request(app).get('/api/servers/srv/users/bob/activity');
+  assert.deepEqual([none.body.source, none.body.logins.length], ['none', 0]);
+});
+
+test('sessions: open SSH sessions, DockGate\'s own marked', async () => {
+  fixture = { ...PW_FIXTURE(), ps: '  1234 bob        345 sshd: bob@pts/0\n  1300 deploy      12 sshd: deploy@notty', who: 'bob      pts/0        2026-12-02 10:11 (203.0.113.5)' };
+  const r = await request(app).get('/api/servers/srv/users/sessions');
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(r.body.sessions, [
+    { pid: 1234, user: 'bob', tty: 'pts/0', seconds: 345, ip: '203.0.113.5', dockgate: false },
+    { pid: 1300, user: 'deploy', tty: 'notty', seconds: 12, ip: null, dockgate: true },
+  ]);
+});

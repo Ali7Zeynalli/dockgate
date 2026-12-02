@@ -78,6 +78,24 @@ const READ_USERS = [
   `${HUMAN_USERS} | awk -F: '{print $1":"$6}' | while IFS=: read -r u h; do echo "@@keys $u"; {{S}}cat "$h/.ssh/authorized_keys" 2>/dev/null; done`,
 ].join('; ');
 
+/** Open SSH sessions (security/activity parseSessions). user:32 - ps cuts user names to 8 characters otherwise. */
+const READ_SESSIONS = 'echo @@ps; ps -eo pid=,user:32=,etimes=,args= 2>/dev/null; echo @@who; who 2>/dev/null';
+
+/**
+ * SSH login and sudo lines of the last 30 days (security/activity parseAuthEvents / parseSudoEvents): journald
+ * when it holds anything, else /var/log/auth.log and /var/log/secure. Each source capped at 2000 lines.
+ * @@src = journal | file | none.
+ */
+const READ_ACTIVITY = [
+  'if command -v journalctl >/dev/null 2>&1 && [ -n "$({{S}}journalctl -q -n 1 --no-pager 2>/dev/null)" ]; then',
+  "echo @@src; echo journal; echo @@auth; {{S}}journalctl -q _COMM=sshd _COMM=sshd-session --since '30 days ago' -o short-iso --no-pager 2>/dev/null | grep -E 'Accepted |Failed |Invalid user ' | tail -n 2000;",
+  "echo @@sudo; {{S}}journalctl -q _COMM=sudo --since '30 days ago' -o short-iso --no-pager 2>/dev/null | grep 'COMMAND=' | tail -n 2000;",
+  'else F=""; for f in /var/log/auth.log /var/log/secure; do {{S}}test -r "$f" && F="$F $f"; done;',
+  'if [ -n "$F" ]; then echo @@src; echo file; echo @@auth; {{S}}grep -hE \'sshd(-session)?\\[[0-9]+\\]: (Accepted|Failed|Invalid user)\' $F 2>/dev/null | tail -n 2000;',
+  "echo @@sudo; {{S}}grep -h 'sudo.*COMMAND=' $F 2>/dev/null | tail -n 2000;",
+  'else echo @@src; echo none; fi; fi',
+].join(' ');
+
 /** Only DockGate's sshd drop-in (per-user SSH rules) - e.g. before creating a user. */
 const READ_DROPIN = `echo @@dropin; {{S}}cat ${DROPIN} 2>/dev/null`;
 
@@ -606,7 +624,7 @@ const REBOOT = `{{S}}sh -c ${shq('nohup sh -c "sleep 2; systemctl reboot 2>/dev/
 
 module.exports = {
   readFilesScript, fail2banWritePlan,
-  DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_DROPIN, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
+  DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_DROPIN, READ_SESSIONS, READ_ACTIVITY, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
   accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan, accountPlan, shellPlan, renamePlan, sudoLevelPlan, logsAccessPlan, serviceUnits, SUDO_LEVELS,
   isolationPlan, exposeCmd, deleteRulesCmd, addRuleCmd, REBOOT, b64, shq,
 };

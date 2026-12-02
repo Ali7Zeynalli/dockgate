@@ -813,3 +813,14 @@ test('review4: logs access fails clearly when the user did not get / lose the gr
   assert.match(plans.logsAccessPlan('bob', true).steps[0].cmd, /id -nG bob \| grep -qwE 'adm\|systemd-journal' \|\| \{ echo "bob is not in adm or systemd-journal/);
   assert.match(plans.logsAccessPlan('bob', false).steps[0].cmd, /id -nG bob \| grep -qwE 'adm\|systemd-journal' && \{ echo "bob is still in/);
 });
+
+// ---------------------------------------------------------------- phase 5a: activity
+test('activity: read scripts - full user names in ps, journald first, files as fallback, 30 days, capped', () => {
+  assert.match(plans.READ_SESSIONS, /echo @@ps; ps -eo pid=,user:32=,etimes=,args= 2>\/dev\/null; echo @@who; who 2>\/dev\/null/);
+  const a = plans.READ_ACTIVITY;
+  assert.match(a, /journalctl -q _COMM=sshd _COMM=sshd-session --since '30 days ago' -o short-iso --no-pager/);
+  assert.match(a, /journalctl -q _COMM=sudo --since '30 days ago' -o short-iso --no-pager/);
+  assert.match(a, /\/var\/log\/auth\.log \/var\/log\/secure/);
+  assert.equal((a.match(/tail -n 2000/g) || []).length, 4, 'every source capped');
+  assert.match(a, /echo @@src; echo none/);
+});

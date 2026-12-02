@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.29] - 2026-12-02
+
+### Added
+- **API: user activity** - `GET /api/servers/:id/users/:name/activity` gives the user's SSH logins (accepted, failed, invalid user; method, address, key) and sudo commands of the last 30 days, newest first, and when each key last logged in; read from journald, or from /var/log/auth.log / /var/log/secure. `GET .../users/sessions` lists open SSH sessions, DockGate's own marked. Nothing of it is logged or stored by DockGate.
+
+---
+
 ## [2.93.28] - 2026-12-02
 
 ### Added

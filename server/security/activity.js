@@ -49,7 +49,8 @@ function parseAuthEvents(text, now = new Date()) {
   return out;
 }
 
-const SUDO_RE = /sudo(?:\[\d+\])?:\s+(\S+) : (.*?)\s*;?\s*TTY=[^;]*; PWD=([^;]*) ; USER=([^;]*) ; COMMAND=(.*)$/;
+// TTY= is missing when sudo runs without a terminal (e.g. ssh host "sudo ...").
+const SUDO_RE = /sudo(?:\[\d+\])?:\s+(\S+) : (.*?)\s*;?\s*(?:TTY=[^;]*; )?PWD=([^;]*) ; USER=([^;]*) ; COMMAND=(.*)$/;
 /** sudo lines -> [{ time, user, runAs, command, pwd, failed }]; failed = refused (wrong password, not in sudoers). */
 function parseSudoEvents(text, now = new Date()) {
   const out = [];

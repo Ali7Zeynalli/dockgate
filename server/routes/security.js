@@ -319,6 +319,36 @@ router.delete('/:id/users/:name', send(async (req) => {
   return { success: true };
 }));
 
+// ---------------------------------------------------------------- activity (read only)
+const ACT = require('../security/activity');
+const ACTIVITY_MAX = 200;
+
+// Open SSH sessions; dockgate = DockGate's own connection (its user, no terminal).
+router.get('/:id/users/sessions', send(async (req) => {
+  const row = loadServer(req);
+  const sec = await readState(row, plans.READ_SESSIONS);
+  return { sessions: ACT.parseSessions(sec.ps, sec.who).map(s => ({ ...s, dockgate: s.user === row.username && s.tty === 'notty' })) };
+}));
+
+// One user's SSH logins and sudo commands of the last 30 days (newest first, capped) and when each key
+// fingerprint last logged in. Shown to the admin only - nothing of it is logged or stored.
+router.get('/:id/users/:name/activity', send(async (req) => {
+  const row = loadServer(req);
+  const name = req.params.name;
+  if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
+  const sec = await readState(row, plans.READ_ACTIVITY);
+  const newest = (a, b) => (b.time || 0) - (a.time || 0);
+  const logins = ACT.parseAuthEvents(sec.auth).filter(e => e.user === name).sort(newest);
+  const lastUsed = new Map();
+  for (const e of logins) if (e.kind === 'accepted' && e.fingerprint && !lastUsed.has(e.fingerprint)) lastUsed.set(e.fingerprint, e.time);
+  return {
+    source: String(sec.src || '').trim() || 'none',
+    logins: logins.slice(0, ACTIVITY_MAX),
+    sudo: ACT.parseSudoEvents(sec.sudo).filter(e => e.user === name).sort(newest).slice(0, ACTIVITY_MAX),
+    keys: [...lastUsed].map(([fingerprint, t]) => ({ fingerprint, lastUsed: t })),
+  };
+}));
+
 // Password: set or reset. The password travels only in the plan step's stdin (chpasswd) - it is in no
 // command, label, audit detail, response or error.
 router.put('/:id/users/:name/password', send(async (req) => {

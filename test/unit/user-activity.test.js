@@ -54,3 +54,8 @@ test('activity: sessions from ps (sshd and sshd-session titles) with the address
     { pid: 1400, user: 'bobby', tty: 'pts/1', seconds: 50, ip: '2001:db8::1' },
   ]);
 });
+
+test('activity: a sudo line without TTY (sudo over ssh with no terminal) is read too', () => {
+  const [s] = A.parseSudoEvents('2026-12-02T00:51:42.865166+00:00 h sudo:      bob : PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/id -u', NOW);
+  assert.deepEqual(s, { time: Date.parse('2026-12-02T00:51:42.865Z'), user: 'bob', runAs: 'root', command: '/usr/bin/id -u', pwd: '/home/bob', failed: false });
+});
