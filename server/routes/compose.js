@@ -30,6 +30,37 @@ function gitMetaPath(project) { return path.join(managedDir(project), '.dockgate
 function readGitMeta(project) {
   try { return JSON.parse(fs.readFileSync(gitMetaPath(project), 'utf8')); } catch (e) { return null; }
 }
+
+/**
+ * A project DockGate already keeps under this name (its folder in COMPOSE_DIR is not empty), running or not, on any
+ * server - names are one namespace for every server. null when the name is free. A first deploy must never land
+ * on it: the local deploy used to rmSync the folder and the remote clone ran rm -rf on its folder.
+ */
+function existingProject(name) {
+  let entries;
+  try { entries = fs.readdirSync(managedDir(name)); } catch (e) { return null; }
+  if (!entries.length) return null;
+  const dm = readDeployMeta(name), gm = readGitMeta(name);
+  const serverId = (dm && dm.serverId) || (gm && gm.serverId) || 'local';
+  let serverName = 'this DockGate host';
+  if (serverId !== 'local') { try { const row = require('../db').stmts.getServer.get(serverId); serverName = (row && (row.name || row.host)) || serverId; } catch (e) { serverName = serverId; } }
+  return { serverId, serverName };
+}
+function existingProjectError(name, hit) {
+  return Object.assign(new Error(`A project named "${name}" already exists (on ${hit.serverName}, running or not) - pick another name, or delete that project first.`), { statusCode: 409, projectExists: true });
+}
+
+/**
+ * Throws 409 when `remotePath` on the server exists and is not empty: a first deploy never writes into (or clones
+ * over) a folder that already holds something - DockGate used to rm -rf it.
+ */
+async function assertRemoteFolderFree(server, remotePath) {
+  const p = remoteCompose.shq(remotePath);
+  const r = await remoteCompose.execRemote(server, `if [ -e ${p} ]; then ls -A ${p} | head -n 1; fi`);
+  if (String(r.stdout || '').trim()) {
+    throw Object.assign(new Error(`The folder ${remotePath} on ${server.name || server.host} is not empty - DockGate does not overwrite it. Pick another folder, or use "Already on the server" (Adopt) for a project that is there, or Connect to Git for a folder without Git.`), { statusCode: 409 });
+  }
+}
 // Run a git command; if a shallow (--depth) op is rejected by the server (dumb HTTP / old git), retry full.
 async function gitRun(args, opts = {}) {
   const { onData, ...rest } = opts;
@@ -721,6 +752,8 @@ router.post('/create', async (req, res) => {
     if (await dockerService.getComposeProject(project).then(p => p.total > 0).catch(() => false)) {
       return res.status(409).json({ error: `A project named "${project}" already exists` });
     }
+    const taken = existingProject(project);
+    if (taken) { const e = existingProjectError(project, taken); return res.status(409).json({ error: e.message, projectExists: true }); }
     const dir = managedDir(project);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'docker-compose.yml'), yaml, 'utf8');
@@ -804,6 +837,8 @@ router.post('/deploy-folder', async (req, res) => {
     if (await dockerService.getComposeProject(project).then(p => p.total > 0).catch(() => false)) {
       return res.status(409).json({ error: `A project named "${project}" already exists` });
     }
+    const taken = existingProject(project);
+    if (taken) { const e = existingProjectError(project, taken); return res.status(409).json({ error: e.message, projectExists: true }); }
     const dir = managedDir(project);
     fs.mkdirSync(dir, { recursive: true });
     let total = 0;
@@ -986,7 +1021,10 @@ async function runDeployJob(job, u, composeFile, up, reqIp) {
     } else {
       const dir = managedDir(u.project);
       current = 'upload'; setStep(job, 'upload', 'running'); job.phase = 'promote'; jobLog(job, 'Staging project files...');
-      fs.rmSync(dir, { recursive: true, force: true });
+      // Never replace a project folder that holds something (it appeared after the name check) - fail instead.
+      const taken = existingProject(u.project);
+      if (taken) throw existingProjectError(u.project, taken);
+      fs.rmSync(dir, { recursive: true, force: true }); // an empty leftover folder only
       fs.renameSync(u.dir, dir);
       setStep(job, 'upload', 'done'); baseDir = dir;
     }
@@ -1095,9 +1133,9 @@ async function runGitDeployJob(job, p) {
       current = 'clone'; setStep(job, 'clone', 'running'); job.phase = 'clone';
       jobLog(job, `[${server.host}] $ git clone ${p.branch ? '-b ' + p.branch + ' ' : ''}${redactToken(p.repoUrl, p.token)} ${remotePath}\n`);
 
-      // Ensure directory is clean and ready on remote server
+      // Clone only into a missing or empty folder - never rm -rf what is there (Deploy Phase 0)
+      await assertRemoteFolderFree(server, remotePath);
       await remoteCompose.execRemote(server, `mkdir -p ${remoteCompose.shq(path.posix.dirname(remotePath))}`);
-      await remoteCompose.execRemote(server, `rm -rf ${remoteCompose.shq(remotePath)}`);
 
       const cloneArgs = ['clone', '--depth', '1', '--progress'];
       if (p.branch) cloneArgs.push('--branch', p.branch);
@@ -1200,6 +1238,8 @@ router.post('/deploy-folder-start', async (req, res) => {
       if (await dockerService.getComposeProject(project).then(p => p.total > 0).catch(() => false)) {
         return res.status(409).json({ error: `A project named "${project}" already exists` });
       }
+      const taken = existingProject(project);
+      if (taken) { const e = existingProjectError(project, taken); return res.status(409).json({ error: e.message, projectExists: true }); }
       // target: { mode: 'remote', remotePath } -> files land on the active remote host. Default: local (DockGate).
       if (target && target.mode === 'remote') {
         const server = remoteCompose.getActiveRemoteServer();
@@ -1208,6 +1248,7 @@ router.post('/deploy-folder-start', async (req, res) => {
           return res.status(400).json({ error: 'docker compose (v2) is not available on the remote host - install it there first.' });
         }
         const remotePath = await remoteCompose.resolveRemotePath(server, (target.remotePath || `~/.dockgate/projects/${project}`));
+        await assertRemoteFolderFree(server, remotePath); // a first deploy never writes into a folder that holds something
         deploy = { mode: 'remote', server, remotePath, source: 'folder' };
       }
     }
@@ -1217,7 +1258,7 @@ router.post('/deploy-folder-start', async (req, res) => {
     fs.mkdirSync(dir, { recursive: true });
     folderUploads.set(uploadId, { project, dir, total: 0, files: 0, created: Date.now(), deploy });
     res.json({ uploadId, target: deploy.mode, remotePath: deploy.remotePath, update: !!deploy.update });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
 });
 
 router.post('/deploy-folder-file', (req, res) => {
@@ -1560,6 +1601,8 @@ router.post('/deploy-git-prepare', async (req, res) => {
     if (await dockerService.getComposeProject(project).then(p => p.total > 0).catch(() => false)) {
       return res.status(409).json({ error: `A project named "${project}" already exists`, projectExists: true, project });
     }
+    const taken = existingProject(project);
+    if (taken) return res.status(409).json({ error: existingProjectError(project, taken).message, projectExists: true, project });
     const uploadId = crypto.randomBytes(16).toString('hex');
     const secret = crypto.randomBytes(18).toString('hex');
 
@@ -1572,9 +1615,9 @@ router.post('/deploy-git-prepare', async (req, res) => {
       const remotePath = await remoteCompose.resolveRemotePath(server, (target.remotePath || `~/.dockgate/projects/${project}`));
       const deploy = { mode: 'remote', server, remotePath, source: 'git', serverId: server.id };
 
-      // Ensure directory is clean and ready on remote server
+      // Clone only into a missing or empty folder - never rm -rf what is there (Deploy Phase 0)
+      await assertRemoteFolderFree(server, remotePath);
       await remoteCompose.execRemote(server, `mkdir -p ${remoteCompose.shq(path.posix.dirname(remotePath))}`);
-      await remoteCompose.execRemote(server, `rm -rf ${remoteCompose.shq(remotePath)}`);
 
       const cloneArgs = ['clone', '--depth', '1'];
       if (branch) cloneArgs.push('--branch', branch);
@@ -1608,7 +1651,7 @@ router.post('/deploy-git-prepare', async (req, res) => {
     try { deployedCommit = (await gitRun(['-C', dir, 'rev-parse', 'HEAD'])).stdout.trim(); } catch (e) { }
     folderUploads.set(uploadId, { project, dir, total: 0, files: 1, created: Date.now(), deploy, git: { repoUrl, branch, keyId: keyId || '', token: keyId ? '' : token, secret, deployedCommit, serverId: 'local' } });
     res.json({ uploadId, files: scanned, target: deploy.mode, remotePath: deploy.remotePath, webhookSecret: secret });
-  } catch (err) { res.status(500).json({ error: redactToken(err.message, token) }); }
+  } catch (err) { res.status(err.statusCode || 500).json({ error: redactToken(err.message, token) }); }
 });
 
 router.post('/deploy-git', async (req, res) => {
@@ -1624,6 +1667,8 @@ router.post('/deploy-git', async (req, res) => {
     if (await dockerService.getComposeProject(project).then(p => p.total > 0).catch(() => false)) {
       return res.status(409).json({ error: `A project named "${project}" already exists` });
     }
+    const taken = existingProject(project);
+    if (taken) { const e = existingProjectError(project, taken); return res.status(409).json({ error: e.message, projectExists: true }); }
     // Hand off to a background job (clone -> transfer -> up) with live per-step status, like folder deploy.
     const secret = crypto.randomBytes(18).toString('hex');
     const job = { id: crypto.randomBytes(8).toString('hex'), project, status: 'running', phase: 'starting', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null };

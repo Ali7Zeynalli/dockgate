@@ -1,0 +1,112 @@
+// Deploy safety (Deploy Phase 0): a first deploy never replaces an existing project or folder, Sync updates a
+// checkout in place, nothing resets or deletes without force, background runs stay on their server.
+// Local projects use the real file system and real git (file:// bare repos); the remote server is a fake.
+const os = require('node:os');
+const fs = require('node:fs');
+const path = require('node:path');
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dockgate-deploy-safety-test-'));
+
+const { test, beforeEach } = require('node:test');
+const assert = require('node:assert');
+const express = require('express');
+const request = require('supertest');
+
+const { stmts } = require('../../server/db');
+const remoteCompose = require('../../server/remote-compose');
+const { COMPOSE_DIR } = require('../../server/routes/compose-shared');
+
+// ---- fake remote server: every command is recorded; `ls -A` answers from `remoteFolders`
+const SERVER = { id: 'srvb', name: 'Server B', host: '203.0.113.20', port: 22, username: 'deploy', type: 'ssh' };
+stmts.insertServer.run('srvb', 'ssh', SERVER.host, 22, 'deploy', null, null, null, '', 'Server B', 0);
+let remoteActive = false;
+let remoteFolders = {}; // path -> 'listing' ('' = empty folder)
+const remoteCmds = [];
+remoteCompose.getActiveRemoteServer = () => (remoteActive ? SERVER : null);
+remoteCompose.checkComposeAvailable = async () => true;
+remoteCompose.resolveRemotePath = async (s, p) => String(p).replace(/^~\//, '/home/deploy/');
+remoteCompose.execRemote = async (s, cmd) => {
+  remoteCmds.push(cmd);
+  const m = /ls -A '([^']+)'/.exec(cmd);
+  if (m) return { code: 0, stdout: remoteFolders[m[1]] || '', stderr: '' };
+  return { code: 0, stdout: '', stderr: '' };
+};
+remoteCompose.runGitOnRemote = async (s, keyId, cwd, args) => { remoteCmds.push(`git ${args.join(' ')}`); return ''; };
+
+const app = express();
+app.use(express.json());
+app.use('/api/compose', require('../../server/routes/compose'));
+
+const project = (name, files) => {
+  const dir = path.join(COMPOSE_DIR, name);
+  for (const [f, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), body); }
+  return dir;
+};
+const YAML = 'services:\n  web:\n    image: nginx\n';
+
+beforeEach(() => { remoteActive = false; remoteFolders = {}; remoteCmds.length = 0; });
+
+// ---------------------------------------------------------------- task 1
+test('first deploy: the name of a stopped local project is refused by every way in, its files untouched', async () => {
+  const dir = project('shop', { 'docker-compose.yml': YAML, 'data/keep.txt': 'precious', '.dockgate-deploy.json': JSON.stringify({ mode: 'local', serverId: 'local', workingDir: '/x', composeFile: 'docker-compose.yml', source: 'folder' }) });
+  for (const [route, body] of [
+    ['/create', { project: 'shop', yaml: YAML, up: false }],
+    ['/deploy-folder-start', { project: 'shop' }],
+    ['/deploy-git-prepare', { project: 'shop', repoUrl: 'https://example.invalid/r.git' }],
+  ]) {
+    const r = await request(app).post('/api/compose' + route).send(body);
+    assert.strictEqual(r.status, 409, `${route}: ${JSON.stringify(r.body)}`);
+    assert.match(r.body.error, /"shop" already exists/);
+  }
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'data/keep.txt'), 'utf8'), 'precious');
+  assert.ok(fs.existsSync(path.join(dir, 'docker-compose.yml')));
+});
+
+test('first deploy: a name recorded for another server is refused and the message names that server', async () => {
+  project('api', { '.dockgate-deploy.json': JSON.stringify({ mode: 'remote', serverId: 'srvb', remotePath: '/home/deploy/.dockgate/projects/api', composeFile: 'docker-compose.yml', source: 'git' }) });
+  const r = await request(app).post('/api/compose/deploy-folder-start').send({ project: 'api' });
+  assert.strictEqual(r.status, 409);
+  assert.match(r.body.error, /Server B/);
+});
+
+test('first deploy, remote Git: a non-empty folder on the server is refused - nothing is deleted there', async () => {
+  remoteActive = true;
+  remoteFolders['/home/deploy/.dockgate/projects/web'] = 'docker-compose.yml\n';
+  const r = await request(app).post('/api/compose/deploy-git-prepare').send({ project: 'web', repoUrl: 'https://example.invalid/r.git', target: { mode: 'remote' } });
+  assert.strictEqual(r.status, 409, JSON.stringify(r.body));
+  assert.match(r.body.error, /not empty/);
+  assert.match(r.body.error, /Adopt|Connect to Git/);
+  assert.ok(!remoteCmds.some(c => /rm -rf/.test(c)), `no rm -rf: ${remoteCmds.join(' | ')}`);
+  assert.ok(!remoteCmds.some(c => /^git clone/.test(c)), 'no clone over it');
+});
+
+test('first deploy, remote Git: an empty or missing folder still clones, without rm -rf', async () => {
+  remoteActive = true;
+  const r = await request(app).post('/api/compose/deploy-git-prepare').send({ project: 'web2', repoUrl: 'https://example.invalid/r.git', target: { mode: 'remote' } });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.ok(remoteCmds.some(c => /^git clone .* \/home\/deploy\/\.dockgate\/projects\/web2$/.test(c)), remoteCmds.join(' | '));
+  assert.ok(!remoteCmds.some(c => /rm -rf/.test(c)), `no rm -rf: ${remoteCmds.join(' | ')}`);
+  await request(app).post('/api/compose/deploy-folder-abort').send({ uploadId: r.body.uploadId });
+});
+
+test('first deploy, remote folder: a non-empty target folder is refused', async () => {
+  remoteActive = true;
+  remoteFolders['/srv/app'] = 'index.html\n';
+  const r = await request(app).post('/api/compose/deploy-folder-start').send({ project: 'site', target: { mode: 'remote', remotePath: '/srv/app' } });
+  assert.strictEqual(r.status, 409, JSON.stringify(r.body));
+  assert.match(r.body.error, /\/srv\/app .*not empty/);
+});
+
+test('first deploy, local: a folder that appeared during the upload is not replaced - the job fails, the folder stays', async () => {
+  const s = await request(app).post('/api/compose/deploy-folder-start').send({ project: 'late' });
+  assert.strictEqual(s.status, 200, JSON.stringify(s.body));
+  await request(app).post('/api/compose/deploy-folder-file').send({ uploadId: s.body.uploadId, path: 'docker-compose.yml', b64: Buffer.from(YAML).toString('base64') });
+  const dir = project('late', { 'notes.txt': 'mine' });
+  const f = await request(app).post('/api/compose/deploy-folder-finish').send({ uploadId: s.body.uploadId, composeFile: 'docker-compose.yml', up: false });
+  assert.strictEqual(f.status, 200, JSON.stringify(f.body));
+  let job;
+  for (let i = 0; i < 50; i++) { job = (await request(app).get(`/api/compose/deploy-job/${f.body.jobId}`)).body; if (job.status !== 'running') break; await new Promise(x => setTimeout(x, 50)); }
+  assert.strictEqual(job.status, 'error', JSON.stringify(job));
+  assert.match(job.error, /already exists/);
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'notes.txt'), 'utf8'), 'mine');
+  assert.ok(!fs.existsSync(path.join(dir, 'docker-compose.yml')), 'the upload did not land in it');
+});

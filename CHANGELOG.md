@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.60] - 2026-12-02
+
+### Fixed
+- **A new deploy could delete an existing project's files.** Deploying under the name of a project that was not running (stopped, or only prepared) replaced its folder, and a remote Git deploy ran `rm -rf` on its target folder first. Now a new deploy is refused when DockGate already keeps a project with that name (the message says on which server), and a remote deploy is refused when its folder on the server is not empty - use "Already on the server" (Adopt) or Connect to Git for a folder that is there. Nothing is deleted.
+
+---
+
 ## [2.93.59] - 2026-12-02
 
 ### Fixed
