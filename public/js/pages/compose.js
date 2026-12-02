@@ -291,8 +291,8 @@ Router.register('compose', async (content, params = {}) => {
       </div>${stackImageNote(p) ? `<div style="margin-top:12px">${stackImageNote(p)}</div>` : ''}`;
     } else if (tab === 'git') {
       // Git: where the code comes from, every update of it (Pull, Force pull, branch, go back, undo) and what can be undone
-      let hist = [];
-      try { hist = (await API.get(`/compose/${enc}/git/history`)).updates || []; } catch (e) { /* the table says it is empty */ }
+      let hist = [], hold = null;
+      try { const h = await API.get(`/compose/${enc}/git/history`); hist = h.updates || []; hold = h.hold || null; } catch (e) { /* the table says it is empty */ }
       if (stale()) return;
       const rows = hist.map(r => {
         const t = window.GitWindow.historyRowText(r);
@@ -307,6 +307,7 @@ Router.register('compose', async (content, params = {}) => {
       });
       body.innerHTML = `${card('Git', `${row('Repository', `<span class="td-mono">${escapeHtml(git.repoUrl || '-')}</span>`)}${row('Branch', escapeHtml(git.branch || '(the repository\'s default)'))}${row('Deployed commit', `<span class="td-mono">${escapeHtml(String(git.deployedCommit || '-').slice(0, 12))}</span>`)}
           <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">${UI.btn('Update from Git...', `data-git-update="${n}"`, 'btn-primary')} ${UI.btn('Change branch...', 'data-gw-branch')} ${UI.btn('Access...', `data-git-access="${n}"`)}</div>`)}
+        ${hold ? `<div class="insight-card warning" style="margin-top:12px">Held at <span class="td-mono">${escapeHtml(String(hold.commit).slice(0, 7))}</span> after ${escapeHtml(hold.reason || 'a change by hand')} (${escapeHtml(formatTime(new Date(hold.at).toISOString()))}) - schedules, webhooks and Update all leave it here. <b>Update from Git...</b> moves it on.</div>` : ''}
         <div style="margin-top:12px">${card('History', UI.table([{ label: 'When' }, { label: 'Update' }, { label: 'Result' }, { label: 'By' }, { label: '', align: 'right' }], rows, { empty: 'No updates yet - every Pull, Force pull, branch change, go back and undo is listed here.', minWidth: 720 }))}</div>`;
       const opts = { openLog: openDeployLog, onDone: render };
       body.querySelector('[data-gw-branch]').onclick = () => window.GitWindow.open(name, { ...opts, focusBranch: true });

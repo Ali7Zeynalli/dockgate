@@ -113,7 +113,7 @@ Then you choose:
 | **Branch** + **Preview this branch** | Shows what changing to another branch would do; **Change branch** (or **Force change branch...**) then switches the copy and DockGate remembers the branch |
 | **Start the stack again after the update** | Runs `docker compose up -d --build` after the files changed. The commit counts as *deployed* only when that start worked; without it the files are updated and the containers keep running the old code |
 
-**Go back...** in the history previews going back to the commit before an update and does it as a force (with a backup).
+**Go back...** in the history previews going back to the commit before an update and does it as a force (with a backup). After a Go back or an **Undo...** the stack is **held** there: schedules, webhooks and Update all leave it (the Git tab says so) until you update it in **Update from Git**.
 
 Files outside Git are never deleted or overwritten - not by Pull, not by Force pull. An update that would write over such a file is refused until you move it away.
 

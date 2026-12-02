@@ -319,6 +319,16 @@ migrate(`CREATE TABLE IF NOT EXISTS git_updates (
   created_at INTEGER NOT NULL
 )`);
 migrate('CREATE INDEX IF NOT EXISTS idx_git_updates_project ON git_updates (server_id, project, id)');
+// A project put back by hand (Go back / Undo) is held there: schedules, webhooks and Update all leave it until
+// someone updates it in Update from Git.
+migrate(`CREATE TABLE IF NOT EXISTS git_holds (
+  server_id TEXT NOT NULL,
+  project TEXT NOT NULL,
+  commit_sha TEXT NOT NULL,
+  reason TEXT,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (server_id, project)
+)`);
 migrate('ALTER TABLE notification_rules ADD COLUMN params TEXT');
 migrate(`CREATE TABLE IF NOT EXISTS alert_overrides (
   server_id TEXT NOT NULL,
@@ -483,6 +493,9 @@ const stmts = {
   setGitUpdateDeploy: db.prepare('UPDATE git_updates SET deploy = ? WHERE id = ?'),
   getGitUpdates: db.prepare('SELECT * FROM git_updates WHERE server_id = ? AND project = ? ORDER BY id DESC LIMIT ?'),
   getGitUpdate: db.prepare('SELECT * FROM git_updates WHERE id = ?'),
+  setGitHold: db.prepare('INSERT OR REPLACE INTO git_holds (server_id, project, commit_sha, reason, created_at) VALUES (?, ?, ?, ?, ?)'),
+  getGitHold: db.prepare('SELECT * FROM git_holds WHERE server_id = ? AND project = ?'),
+  clearGitHold: db.prepare('DELETE FROM git_holds WHERE server_id = ? AND project = ?'),
   insertComposeDeploy: db.prepare('INSERT INTO compose_deploys (project, server_id, kind, source, git_commit, status, error, files, files_hash, source_ip, started_at, finished_at, details) VALUES (@project, @server_id, @kind, @source, @git_commit, @status, @error, @files, @files_hash, @source_ip, @started_at, @finished_at, @details)'),
   getComposeDeploys: db.prepare('SELECT id, project, server_id, kind, source, git_commit, status, error, files_hash, source_ip, started_at, finished_at, details, files IS NOT NULL AS has_files FROM compose_deploys WHERE project = ? AND (server_id = ? OR server_id IS NULL) ORDER BY id DESC LIMIT ?'),
   getComposeDeploy: db.prepare('SELECT * FROM compose_deploys WHERE id = ? AND project = ?'),

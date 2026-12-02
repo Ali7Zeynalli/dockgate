@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.78] - 2026-12-02
+
+### Fixed
+- **Go back was undone by the next scheduled sync.** After going back to an earlier commit (or an Undo), the schedule, a webhook or Update all pulled the newer commit again within the hour. Now such a stack is **held** at the commit it was put back to: automatic updates leave it (and report it as held, not as a failure), the Git tab shows the hold, and an update by hand in Update from Git ends it.
+
+---
+
 ## [2.93.77] - 2026-12-02
 
 ### Fixed

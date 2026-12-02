@@ -212,3 +212,30 @@ test('engine everywhere: a Git sync schedule names the skipped project in its re
   assert.strictEqual(r.result.ok, false, 'a project that could not update needs attention');
   assert.match(r.result.message, /skipped gw12/);
 });
+
+// ---------------------------------------------------------------- final review fixes
+test('hold: after Go back the schedule and the webhook leave the project where it is, until an update by hand', async () => {
+  const p = managed('gw13');
+  const m = p.meta(); fs.writeFileSync(path.join(p.dir, '.dockgate-git.json'), JSON.stringify({ ...m, secret: 'k3y' }));
+  const c2 = p.push('v2\n');
+  const pv = (await request(app).post(api('gw13/git/preview')).send({})).body;
+  await update('gw13', { previewId: pv.previewId, mode: 'pull' });
+  const row = (await history('gw13'))[0];
+  const back = (await request(app).post(api('gw13/git/preview')).send({ target: row.from_commit })).body;
+  await update('gw13', { previewId: back.previewId, mode: 'force' });
+  assert.strictEqual(p.head(), p.c1);
+  const h = (await request(app).get(api('gw13/git/history'))).body;
+  assert.strictEqual(h.hold && h.hold.commit, p.c1, 'the Git tab knows the project is held');
+  const out = await compose.scheduledGitSync('local', ['gw13']);
+  assert.strictEqual(out[0].status, 'held', JSON.stringify(out));
+  const wh = await request(app).post(api('webhook/gw13') + '?key=k3y').send({});
+  assert.strictEqual(wh.status, 200); assert.strictEqual(wh.body.held, true);
+  assert.strictEqual(p.head(), p.c1, 'still where it was put back');
+  const n = (await history('gw13')).length;
+  await compose.scheduledGitSync('local', ['gw13']);
+  assert.strictEqual((await history('gw13')).length, n, 'a held project adds no rows');
+  const again = (await request(app).post(api('gw13/git/preview')).send({})).body;
+  await update('gw13', { previewId: again.previewId, mode: 'pull' });
+  assert.strictEqual(p.head(), c2);
+  assert.strictEqual((await request(app).get(api('gw13/git/history'))).body.hold, null, 'an update by hand ends the hold');
+});
