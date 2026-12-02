@@ -84,6 +84,24 @@ const READ_USERS = [
  */
 const READ_SESSIONS = 'echo @@ps; {{S}}ps -eo pid=,user:32=,etimes=,args= 2>/dev/null; echo @@who; who 2>/dev/null';
 
+/**
+ * Account alerts (security/users-watch): the users, their authorized_keys and root's SSH logins since sinceSec
+ * (epoch seconds). Light on purpose - no sudo -l, which would write sudo log lines every few minutes.
+ * Root logins: rsyslog files when there are any (like readActivityScript), else root-run sshd in journald.
+ */
+function readWatchScript(sinceSec) {
+  if (!Number.isInteger(sinceSec) || sinceSec < 0) throw P.httpError(400, 'Invalid time');
+  const root = "grep -E 'sshd(-session)?\\[[0-9]+\\]: Accepted [^ ]+ for root from '";
+  return [
+    `echo @@passwd; ${HUMAN_USERS};`,
+    "echo @@logindefs; grep -E '^UID_MIN' /etc/login.defs 2>/dev/null;",
+    `${HUMAN_USERS} | awk -F: '{print $1":"$6}' | while IFS=: read -r u h; do echo "@@keys $u"; {{S}}cat "$h/.ssh/authorized_keys" 2>/dev/null; done;`,
+    'echo @@tz; date +%z; echo @@root;',
+    `if {{S}}test -e /var/log/auth.log || {{S}}test -e /var/log/secure; then {{S}}sh -c 'cat /var/log/auth.log /var/log/secure 2>/dev/null' | ${root} | tail -n 200;`,
+    `else {{S}}journalctl -q _COMM=sshd _COMM=sshd-session _UID=0 --since @${sinceSec} -o short-iso --no-pager 2>/dev/null | ${root} | tail -n 200; fi`,
+  ].join(' ');
+}
+
 const ACTIVITY_LINES = 2000;
 /**
  * One user's SSH login and sudo lines of the last 30 days (security/activity parsers), filtered to that user
@@ -666,7 +684,7 @@ const REBOOT = `{{S}}sh -c ${shq('nohup sh -c "sleep 2; systemctl reboot 2>/dev/
 
 module.exports = {
   readFilesScript, fail2banWritePlan,
-  DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_DROPIN, READ_SESSIONS, readActivityScript, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
+  DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_DROPIN, READ_SESSIONS, readActivityScript, readWatchScript, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
   accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan, accountPlan, shellPlan, renamePlan, sudoLevelPlan, logsAccessPlan, serviceUnits, SUDO_LEVELS, endSessionPlan, endAllSessionsPlan,
   isolationPlan, exposeCmd, deleteRulesCmd, addRuleCmd, REBOOT, b64, shq,
 };

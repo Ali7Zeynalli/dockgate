@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.34] - 2026-12-02
+
+### Added
+- **Account alerts** (Settings > Notifications, all on): *Root logged in over SSH*, *User account added outside DockGate* and *SSH keys changed outside DockGate*. Every SSH server is looked at every few minutes with one light read (no sudo log noise); changes DockGate made itself and its own root logins are left out (when DockGate logs in as root with a password, root logins cannot be told apart and are not alerted). Keys with a forced command (git hosting) are not counted. The first look of a server only remembers what is there.
+
+---
+
 ## [2.93.33] - 2026-12-02
 
 ### Added

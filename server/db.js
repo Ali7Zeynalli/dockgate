@@ -328,6 +328,17 @@ insertHealthRule.run('swarm_quorum', 'Swarm managers lost their majority', 0, 1,
 insertHealthRule.run('swarm_autoscale', 'Swarm autoscale changed a service', 0, 1, '{}');
 // Compose without Swarm: auto-heal restarted a container, or gave up (the agent sends these itself when it runs the rules).
 insertHealthRule.run('compose_heal', 'Auto-heal restarted a Compose container', 0, 1, '{}');
+// Account alerts (server/security/users-watch.js, every 10 minutes per SSH server): each finding is new, so no quiet period.
+insertHealthRule.run('ssh_root_login', 'Root logged in over SSH', 0, 1, '{}');
+insertHealthRule.run('user_added', 'User account added outside DockGate', 0, 1, '{}');
+insertHealthRule.run('ssh_keys_changed', 'SSH keys changed outside DockGate', 0, 1, '{}');
+// Last picture per server for those alerts: { user: [key fingerprints] }, newest root login seen, when checked.
+migrate(`CREATE TABLE IF NOT EXISTS users_watch (
+  server_id TEXT PRIMARY KEY,
+  users TEXT NOT NULL,
+  last_root_login INTEGER,
+  checked_at INTEGER NOT NULL
+)`);
 insertHealthRule.run('compose_autoscale', 'Auto Scaling changed a Compose service, or the server was full', 0, 1, '{}');
 // "Newer image available" is opt-in: it was just inserted by defaultRules (enabled = 1) on databases that
 // did not have it yet - turn it off once, then leave it to the user.
@@ -475,6 +486,10 @@ const stmts = {
   setServerPort: db.prepare('UPDATE servers SET port = ? WHERE id = ?'),
   insertGeneratedKey: db.prepare('INSERT INTO generated_keys (server_id, username, fingerprint, key_path) VALUES (?, ?, ?, ?)'),
   getGeneratedKeys: db.prepare('SELECT * FROM generated_keys WHERE server_id = ?'),
+  getUsersWatch: db.prepare('SELECT * FROM users_watch WHERE server_id = ?'),
+  setUsersWatch: db.prepare('INSERT OR REPLACE INTO users_watch (server_id, users, last_root_login, checked_at) VALUES (?, ?, ?, ?)'),
+  // DockGate's own user / key changes on a server since a time (created_at is "YYYY-MM-DD HH:MM:SS" UTC)
+  getUserAuditSince: db.prepare("SELECT action, details FROM activity WHERE server = ? AND created_at >= ? AND (action LIKE 'user-%' OR action = 'deploy-user')"),
   renameGeneratedKeys: db.prepare('UPDATE generated_keys SET username = ? WHERE server_id = ? AND username = ?'), // Users > Rename
   getGeneratedKey: db.prepare('SELECT * FROM generated_keys WHERE server_id = ? AND username = ? AND fingerprint = ?'),
   deleteGeneratedKey: db.prepare('DELETE FROM generated_keys WHERE id = ?'),
