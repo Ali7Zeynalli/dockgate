@@ -2563,7 +2563,11 @@ async function engineUpdate(project, ctx, { force = false, source = 'button', ip
   if (p.upToDate) { log(`✓ Already at the newest commit ${p.head.slice(0, 7)} of ${branch}\n`); return { before: p.head, after: p.head, changed: false, backup: null, historyId: null }; }
   if (!force && !p.canPull) {
     const message = `${p.reason}. Use Force pull to replace this copy with the repository's (a backup is kept).`;
-    const historyId = gitHistoryAdd(ctx, project, { mode: 'pull', source, branch, from: p.head, to: fetched, files: p.files, result: 'skipped', message: p.reason, ip });
+    // the same refusal again (same commits, same reason - a schedule every hour) is not a new row: older rows with
+    // their Undo stay in reach of the Git tab
+    const last = require('../db').stmts.getGitUpdates.get(ctx.serverId || 'local', project, 1);
+    const same = last && last.result === 'skipped' && last.from_commit === p.head && last.to_commit === fetched && last.message === p.reason;
+    const historyId = same ? last.id : gitHistoryAdd(ctx, project, { mode: 'pull', source, branch, from: p.head, to: fetched, files: p.files, result: 'skipped', message: p.reason, ip });
     throw Object.assign(new Error(message), { statusCode: 409, skipped: true, diverged: true, historyId });
   }
   log(force ? `$ force pull ${branch} -> ${fetched.slice(0, 7)} (backup first)\n` : `$ pull ${branch} -> ${fetched.slice(0, 7)} (fast-forward)\n`);

@@ -239,3 +239,16 @@ test('hold: after Go back the schedule and the webhook leave the project where i
   assert.strictEqual(p.head(), c2);
   assert.strictEqual((await request(app).get(api('gw13/git/history'))).body.hold, null, 'an update by hand ends the hold');
 });
+
+test('history: the same skip again (same commit, same reason) is not a new row - the Undo rows stay in reach', async () => {
+  const p = managed('gw14');
+  p.push('v2\n'); diverge(p);
+  await compose.scheduledGitSync('local', ['gw14']);
+  await compose.scheduledGitSync('local', ['gw14']);
+  await compose.scheduledGitSync('local', ['gw14']);
+  const h = await history('gw14');
+  assert.strictEqual(h.filter(r => r.result === 'skipped').length, 1, JSON.stringify(h.map(r => [r.result, r.message])));
+  p.push('v3\n');
+  await compose.scheduledGitSync('local', ['gw14']);
+  assert.strictEqual((await history('gw14')).filter(r => r.result === 'skipped').length, 2, 'a new commit upstream is a new row');
+});

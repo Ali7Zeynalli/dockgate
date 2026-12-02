@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.79] - 2026-12-02
+
+### Fixed
+- **Skipped updates filled the Git history.** A schedule that could not update a stack (its copy has changes of its own) wrote a new "skipped" row every run, and after a day or two the rows with **Undo** were out of reach. The same refusal again - same commits, same reason - no longer adds a row; a new commit upstream does.
+
+---
+
 ## [2.93.78] - 2026-12-02
 
 ### Fixed
