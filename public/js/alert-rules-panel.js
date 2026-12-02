@@ -32,6 +32,9 @@ function alertWhen(type, p) {
     case 'site_slow': return 'a check answers slower than its "slow above" limit on several checks in a row';
     case 'cert_expiring': return 'a certificate has 30, 14, 7 or 1 days left (once each)';
     case 'cert_invalid': return 'a certificate has expired, is not for the name, or is not trusted';
+    case 'ssh_root_login': return 'someone logs in as root over SSH (checked every 10 min; DockGate\'s own key logins are left out)';
+    case 'user_added': return 'a user account appears that DockGate did not create (checked every 10 min)';
+    case 'ssh_keys_changed': return 'a user\'s authorized_keys changes outside DockGate (checked every 10 min)';
     default: return 'when Docker reports it';
   }
 }

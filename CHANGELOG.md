@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.35] - 2026-12-02
+
+### Added
+- Settings > Notifications explains when each account alert fires; the account check runs 2 minutes after DockGate starts, then every 10 minutes.
+
+---
+
 ## [2.93.34] - 2026-12-02
 
 ### Added
