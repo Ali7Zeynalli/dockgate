@@ -8,7 +8,7 @@ function load() {
   const ctx = { console, escapeHtml: (s) => String(s) };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../public/js/server-security.js'), 'utf8') +
-    '\n;this.sudoRoleText = sudoRoleText; this.sudoSourceText = sudoSourceText; this.sshLoginText = sshLoginText; this.accountNotes = accountNotes; this.sinceText = sinceText; this.loginResultText = loginResultText; this.keyBadges = keyBadges;', ctx);
+    '\n;this.sudoRoleText = sudoRoleText; this.sudoSourceText = sudoSourceText; this.sshLoginText = sshLoginText; this.accountNotes = accountNotes; this.sinceText = sinceText; this.loginResultText = loginResultText; this.keyBadges = keyBadges; this.roleOf = roleOf;', ctx);
   return ctx;
 }
 
@@ -79,4 +79,22 @@ test('keys: badges for source, end date, forwarding and weak keys', () => {
   assert.deepEqual(keyBadges({ opts: { from: null, expiryTime: '20200101', noForwarding: false }, weak: null }, today), ['expired 2019-12-31']);
   assert.deepEqual(keyBadges({ opts: { from: null, expiryTime: '202612020930', noForwarding: false } }, today), ['until 2026-12-01'], 'with a time: the day before');
   assert.deepEqual(keyBadges({}, today), []);
+});
+
+test('users: SFTP-only login text', () => {
+  const { sshLoginText } = load();
+  assert.equal(sshLoginText({ sshLogin: 'sftp', sshRule: 'sftp' }), 'SFTP only (rule)');
+});
+
+test('roles: a user\'s rights read as Admin, Developer, Logs reader, SFTP only or Custom', () => {
+  const { roleOf } = load();
+  const u = (x) => ({ uid: 1000, sudoLevel: 'none', docker: false, logs: false, sshRule: null, ...x });
+  assert.equal(roleOf(u({ sudoLevel: 'nopasswd', docker: true, logs: true })), 'admin');
+  assert.equal(roleOf(u({ docker: true, logs: true })), 'developer');
+  assert.equal(roleOf(u({ logs: true })), 'logs');
+  assert.equal(roleOf(u({ sshRule: 'sftp' })), 'sftp');
+  assert.equal(roleOf(u({ sudoLevel: 'password', docker: true, logs: true })), 'custom');
+  assert.equal(roleOf(u({ docker: true, logs: true, sshRule: 'sftp' })), 'custom', 'SFTP with docker is not a preset');
+  assert.equal(roleOf(u({ sudoLevel: 'nopasswd', docker: true, logs: true, sshRule: 'keys' })), 'admin', 'a keys-only rule keeps the role');
+  assert.equal(roleOf({ uid: 0 }), null);
 });

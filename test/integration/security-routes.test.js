@@ -814,3 +814,52 @@ test('review7: a DSA key does not count as the last login key; 409 when the key 
   r = await request(app).put('/api/servers/srv/users/bob/keys/options').send({ fingerprint: fpA, from: ['192.168.1.10/24'] });
   assert.strictEqual(r.status, 400, 'checked before reading the server');
 });
+
+// ---- phase 7: sftp-only rule
+test('sftp rule: set for bob (verified), refused for DockGate\'s own user, shown in the users list', async () => {
+  fixture = SSH_FIXTURE();
+  let r = await setSsh('bob', 'sftp');
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.match(dropinOf(started.at(-1)), /^Match User bob\n {4}ForceCommand internal-sftp$/m);
+  assert.match(started.at(-1).steps.find(s => /effective SSH rules/.test(s.label)).cmd, /user=bob,[^;]*; \{ echo "\$T" \| grep -qx 'forcecommand internal-sftp'/);
+  r = await setSsh('deploy', 'sftp');
+  assert.strictEqual(r.status, 400); assert.match(r.body.error, /DockGate connects as this user/);
+  fixture = SSH_FIXTURE({ dropin: 'PasswordAuthentication yes\nMatch User bob\n    ForceCommand internal-sftp\n    AllowTcpForwarding no\n    X11Forwarding no\n    PermitTTY no\n' });
+  r = await request(app).get('/api/servers/srv/users');
+  assert.strictEqual(r.body.users.find(u => u.name === 'bob').sshLogin, 'sftp');
+});
+
+test('sftp rule: the last admin cannot be limited to SFTP, and an SFTP-only admin does not count as one', async () => {
+  fixture = SSH_FIXTURE({ admins: 'alice' });
+  let r = await setSsh('alice', 'sftp');
+  assert.strictEqual(r.status, 400); assert.match(r.body.error, /last admin/);
+  fixture = SSH_FIXTURE({ admins: 'alice,bob', dropin: 'PasswordAuthentication yes\nMatch User alice\n    ForceCommand internal-sftp\n    AllowTcpForwarding no\n    X11Forwarding no\n    PermitTTY no\n' });
+  r = await request(app).put('/api/servers/srv/users/bob').send({ locked: true });
+  assert.strictEqual(r.status, 400, 'alice is SFTP only - bob is the last admin'); assert.match(r.body.error, /last active sudo user/);
+});
+
+// ---- phase 7: offboard
+test('offboard: runs the plan; guards; a partial failure says which steps finished', async () => {
+  fixture = { ...SSH_FIXTURE(), groups: 'sudo:x:27:deploy,alice,bob\ndocker:x:998:bob\nadm:x:4:bob' };
+  const off = (name, body = { confirm: true }) => request(app).post(`/api/servers/srv/users/${name}/offboard`).send(body);
+  let r = await off('bob');
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(ran.at(-1).steps.map(s => s.label), ['Lock bob', 'End every session of bob', 'Remove the SSH keys of bob', 'Revoke sudo', 'Leave the docker group', 'Stop bob reading logs']);
+  const before = ran.length;
+  assert.strictEqual((await off('bob', {})).status, 409, 'needs confirmation');
+  for (const [name, re, fx] of [['root', /root/], ['deploy', /DockGate connects as this user/], ['alice', /last admin/, { ...SSH_FIXTURE({ admins: 'alice' }) }],
+    ['bob', /\/etc\/sudoers/, { ...SSH_FIXTURE(), sudol: '## bob\nUser bob may run the following commands on h:\n    (ALL) ALL', sudosrc: '/etc/sudoers:25:bob ALL=(ALL) ALL\n/etc/sudoers:31:%sudo ALL=(ALL:ALL) ALL' }]]) {
+    fixture = fx || SSH_FIXTURE();
+    r = await off(name);
+    assert.strictEqual(r.status, 400, `${name}: ${r.status} ${JSON.stringify(r.body)}`); assert.match(r.body.error, re);
+  }
+  assert.strictEqual(ran.length, before);
+  fixture = SSH_FIXTURE();
+  const orig = runner.runAndWait;
+  runner.runAndWait = async (cfg, plan) => { ran.push(plan); return { status: 'error', error: 'tee: failed', steps: plan.steps.map((s, i) => ({ label: s.label, state: i < 2 ? 'done' : i === 2 ? 'failed' : 'pending' })) }; };
+  try {
+    r = await off('bob');
+    assert.strictEqual(r.status, 400);
+    assert.match(r.body.error, /Done: Lock bob, End every session of bob\. Failed: Remove the SSH keys of bob \(tee: failed\)/);
+  } finally { runner.runAndWait = orig; }
+});

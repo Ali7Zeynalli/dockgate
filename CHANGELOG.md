@@ -2,6 +2,48 @@
 
 ---
 
+## [2.93.46] - 2026-12-02
+
+### Fixed
+- **Security: the last step of a keys rewrite could still be redirected into a directory.** If a user turned `authorized_keys` into a directory or a link to one (e.g. `/root/.ssh`) right before DockGate put the new file in place, the file was moved *into* that directory, owned by the user. The new file now replaces the name itself (`mv -T`): a link is replaced, a directory makes the step fail.
+
+---
+
+## [2.93.45] - 2026-12-02
+
+### Fixed
+- **Security: the 2.93.43 link check could still be raced.** A user with a shell could swap `authorized_keys` or `.ssh` for a link between DockGate's check and its write, or use a hard link to a root file, and get root to write or take ownership of that file. Adding and removing keys, key options and offboarding now open the old file once and check the opened file itself (a plain file of that user, one name), build the new file in a root-only folder inside `.ssh` and rename it into place, so nothing is written through a link. A keys file that is a link, a hard link, a FIFO or owned by someone other than the user is refused with a message; fix it on the server (`chown <user> ~<user>/.ssh/authorized_keys`) and retry.
+
+---
+
+## [2.93.44] - 2026-12-02
+
+### Added
+- **Users & keys: roles and Offboard.** Add user and Edit have a **Role** choice - Admin (sudo without a password, Docker, logs), Developer (Docker and logs, no sudo), Logs reader, SFTP only - that sets the rights in one go; the Role column says which role a user's rights match. Each user has an **Offboard...** button (lock, end sessions, remove keys with a copy kept on the server, revoke sudo / Docker / logs; the account and home stay).
+
+---
+
+## [2.93.43] - 2026-12-02
+
+### Fixed
+- **Security: root could be made to write through a link in a user's home.** Adding, removing or changing SSH keys and offboarding run as root inside the user's `.ssh`; a user who replaced `.ssh` or `authorized_keys` with a symbolic link (e.g. to `/etc/sudoers.d/...` or `/root/.ssh/authorized_keys`) could get root to write or change that file. These steps now refuse a symbolic link there and leave everything untouched. Offboarding also no longer writes its backup next to the keys: the old file is copied to `/var/lib/dockgate/offboard/<user>.authorized_keys.<time>` (root only), and the new file is created fresh and moved into place.
+
+---
+
+## [2.93.42] - 2026-12-02
+
+### Added
+- **Offboard a user** (`POST /api/servers/:id/users/:name/offboard` with `confirm: true`): one step locks the account, ends its sessions, removes its SSH keys (comment lines kept, the old file kept as `authorized_keys.dockgate-offboard`), revokes sudo, takes it out of the docker group and stops it reading logs. The account and its home stay. Refused for root, the user DockGate connects as, the last admin and sudo from /etc/sudoers; if a step fails, the message says which ones already finished.
+
+---
+
+## [2.93.41] - 2026-12-02
+
+### Added
+- **SSH login: SFTP only.** A user can be limited to file transfer over SFTP (no shell, no tunnels, no terminal) - in Edit > SSH login and through `POST .../users/:name/ssh` with mode `sftp`. It is applied like the other SSH rules (checked with sshd, 120 s rollback); refused for the user DockGate connects as and for the last admin, and an SFTP-only admin no longer counts as one who can administer the server.
+
+---
+
 ## [2.93.40] - 2026-12-02
 
 ### Fixed

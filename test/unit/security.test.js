@@ -845,3 +845,46 @@ test('sessions: ending one re-checks on the server that the pid is still that us
   for (const bad of [0, 1, -5, 1.5, '12;rm', 'abc']) assert.throws(() => plans.endSessionPlan(bad, 'bob', 'pts/0'), e => e.statusCode === 400, String(bad));
   assert.throws(() => plans.endSessionPlan(1234, 'bob', 'pts/0;id'), e => e.statusCode === 400);
 });
+
+// ---------------------------------------------------------------- phase 7: sftp-only rule
+test('sftp rule: the Match block DockGate writes, read back; a hand-written ForceCommand block is kept', () => {
+  const conf = P.buildAccessConf({ userRules: { sam: 'sftp' } });
+  assert.equal(conf.slice(conf.indexOf('Match User sam')), ['Match User sam', '    ForceCommand internal-sftp', '    AllowTcpForwarding no', '    X11Forwarding no', '    PermitTTY no', ''].join('\n'));
+  assert.deepEqual(P.parseAccessConf(conf).userRules, { sam: 'sftp' });
+  const hand = P.parseAccessConf('Match User bob\n    ForceCommand /usr/local/bin/backup\n');
+  assert.deepEqual(hand.userRules, {});
+  assert.match(P.buildAccessConf(hand), /^Match User bob\n {4}ForceCommand \/usr\/local\/bin\/backup$/m, 'kept as written');
+  const plan = plans.accessPlan({ id: 'x9', content: conf, test: { username: 'deploy' }, verify: [{ user: 'sam', password: null, denied: false, sftp: true }] });
+  assert.match(plan.steps.find(s => /effective SSH rules/.test(s.label)).cmd, /grep -qx 'forcecommand internal-sftp'/);
+});
+
+// ---------------------------------------------------------------- phase 7: offboard
+test('offboard plan: lock, end sessions, remove keys (comments kept, backup), revoke sudo, docker, logs - in that order', () => {
+  const plan = plans.offboardPlan('bob', { sources: [{ kind: 'group', group: 'sudo' }], docker: true, logs: true });
+  assert.deepEqual(plan.steps.map(s => s.label), ['Lock bob', 'End every session of bob', 'Remove the SSH keys of bob', 'Revoke sudo', 'Leave the docker group', 'Stop bob reading logs']);
+  const keys = plan.steps[2].cmd;
+  assert.match(keys, /cat old > "\/var\/lib\/dockgate\/offboard\/bob\.authorized_keys\./, 'backup outside the home, from the checked copy');
+  assert.match(keys, /grep -E '\\''\^\[\[:space:\]\]\*\(#\|\$\)'\\'' old > new/, 'comment lines kept');
+  assert.match(keys, /\[ "\$had" = 1 \] \|\| exit 0/, 'no keys file: nothing to do');
+  assert.deepEqual(plans.offboardPlan('eve', { sources: [], docker: false, logs: false }).steps.map(s => s.label), ['Lock eve', 'End every session of eve', 'Remove the SSH keys of eve', 'Revoke sudo']);
+  assert.throws(() => plans.offboardPlan('a b', {}), e => e.statusCode === 400);
+});
+
+test('security: authorized_keys is written race-safe as root (no write through links, hard links or a swapped .ssh)', () => {
+  const cmds = {
+    write: plans.writeKeysPlan('bob', 'x').steps[0].cmd,
+    add: plans.addKeysPlan('bob', [{ b64: 'AAAA', line: 'ssh-ed25519 AAAA' }]).steps[0].cmd,
+    offboard: plans.offboardPlan('bob', {}).steps[2].cmd,
+  };
+  for (const [name, cmd] of Object.entries(cmds)) {
+    assert.match(cmd, /^\{\{S\}\}sh -c '/, `${name}: one root shell`);
+    assert.doesNotMatch(cmd, /\btee\b|\{\{S\}\}[^s]/, `${name}: no per-command sudo, no tee through a path`);
+    assert.match(cmd, /if \[ -L "\$H\/\.ssh" \] \|\| \[ -L "\$H\/\.ssh\/authorized_keys" \]; then echo "refusing: \$H\/\.ssh or its authorized_keys is a symbolic link"; exit 1; fi/, `${name}: plain symlinks refused`);
+    assert.match(cmd, /cd -P "\$H\/\.ssh" && \[ "\$\(pwd -P\)" = "\$\(cd "\$H" && pwd -P\)\/\.ssh" \]/, `${name}: .ssh pinned as the working directory`);
+    assert.match(cmd, /\[ -f \/proc\/\$\$\/fd\/3 \] && \[ "\$\(stat -L -c '\\''%u %h'\\'' \/proc\/\$\$\/fd\/3\)" = "\$I 1" \]/, `${name}: the opened file is the user's own, with one link`);
+    assert.match(cmd, /w=\$\(mktemp -d \.\/\.dockgate\.XXXXXX\)/, `${name}: root-only work directory inside .ssh`);
+    assert.match(cmd, /cd -P "\.\/\$w" && \[ "\$\(pwd -P\)" = "\$P\/\$w" \] && \[ "\$\(stat -c %u \.\)" = 0 \]/, `${name}: the work directory is root's`);
+    assert.match(cmd, /chown -h bob:"\$G" new && mv -fT new \.\.\/authorized_keys/, `${name}: replaced by rename, never written through; -T: a name swapped to a directory (or a link to one) is not moved into`);
+  }
+  assert.match(cmds.add, /grep -qF AAAA old \|\|/, 'add: a key already there is not added twice');
+});

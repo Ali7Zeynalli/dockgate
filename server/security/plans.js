@@ -162,6 +162,31 @@ function endAllSessionsPlan(user) {
   };
 }
 
+/**
+ * Offboard a user in one go, in this order: lock (no new logins), end its sessions, remove its SSH keys (comment
+ * lines kept; the old file is copied to /var/lib/dockgate/offboard/<user>.authorized_keys.<time> for an undo),
+ * revoke sudo from every changeable source, leave the docker group, stop reading logs. The account and its home
+ * are kept.
+ * sources: parse.usersState sudoSources (/etc/sudoers throws 400); docker / logs: whether to revoke those.
+ */
+function offboardPlan(u, { sources = [], docker = false, logs = false } = {}) {
+  if (!P.validExistingUsername(u)) throw P.httpError(400, 'Invalid username');
+  // keysFileCmd does the root-safe rewrite; the backup is the checked copy (`old`), kept in a root-only
+  // directory outside the home.
+  const keys = keysFileCmd(u,
+    `install -d -m 700 /var/lib/dockgate/offboard && cat old > "/var/lib/dockgate/offboard/${u}.authorized_keys.$(date +%Y%m%d%H%M%S)" || exit 1; ` +
+    `grep -E '^[[:space:]]*(#|$)' old > new; [ $? -le 1 ] || exit 1;`, { skipIfMissing: true });
+  const steps = [
+    lockPlan(u, true).steps[0],
+    endAllSessionsPlan(u).steps[0],
+    { label: `Remove the SSH keys of ${u}`, cmd: keys },
+    sudoLevelPlan(u, 'none', sources).steps[0],
+  ];
+  if (docker) steps.push({ label: 'Leave the docker group', cmd: revokeDockerCmd(u) });
+  if (logs) steps.push(logsAccessPlan(u, false).steps[0]);
+  return { steps };
+}
+
 /** Only DockGate's sshd drop-in (per-user SSH rules) - e.g. before creating a user. */
 const READ_DROPIN = `echo @@dropin; {{S}}cat ${DROPIN} 2>/dev/null`;
 
@@ -308,22 +333,47 @@ const dockerGroupCmd = (u) =>
 const revokeDockerCmd = (u) =>
   `if id -nG ${u} | grep -qw docker; then {{S}}gpasswd -d ${u} docker >/dev/null 2>&1 || {{S}}delgroup ${u} docker; fi; true`;
 
-const SSH_DIR = (u) => `H=$(getent passwd ${u} | cut -d: -f6); G=$(id -gn ${u}); {{S}}install -d -m 700 -o ${u} -g "$G" "$H/.ssh"`;
+/**
+ * Rewrite a user's ~/.ssh/authorized_keys as root without ever acting through something the user controls.
+ * The user owns ~ and ~/.ssh, so any path below them can be swapped (symlink, hard link, FIFO, another
+ * directory) between a check and a write; every step therefore works on pinned objects, not on paths:
+ * - .ssh: plain symlinks are refused, then it becomes the working directory and `pwd -P` must still be ~/.ssh;
+ * - the old file is opened once (fd 3) and the opened file itself must be a regular file owned by the user with
+ *   one link, so a swap to /etc/shadow or a hard link to a root file is refused and never read;
+ * - the new file is built in a root-only directory made by mktemp -d inside .ssh (checked by path and owner
+ *   after cd), then renamed over authorized_keys - rename replaces the name and never writes through it; -T keeps
+ *   a name swapped to a directory (or a link to one) from being treated as "move into that directory".
+ * `body` runs inside the work directory: it reads `old` (the current file, empty when there was none) and
+ * writes `new`; `skipIfMissing` ends quietly when there is no authorized_keys.
+ */
+function keysFileCmd(u, body, { skipIfMissing = false } = {}) {
+  return `{{S}}sh -c ${shq(
+    `H=$(getent passwd ${u} | cut -d: -f6); G=$(id -gn ${u}); I=$(id -u ${u}); [ -n "$H" ] && [ -n "$I" ] || { echo "user ${u} not found"; exit 1; }; ` +
+    `if [ -L "$H/.ssh" ] || [ -L "$H/.ssh/authorized_keys" ]; then echo "refusing: $H/.ssh or its authorized_keys is a symbolic link"; exit 1; fi; ` +
+    `[ -e "$H/.ssh" ] || { mkdir -m 700 "$H/.ssh" && chown -h ${u}:"$G" "$H/.ssh"; } || exit 1; ` +
+    `cd -P "$H/.ssh" && [ "$(pwd -P)" = "$(cd "$H" && pwd -P)/.ssh" ] || { echo "refusing: $H/.ssh changed while it was checked"; exit 1; }; ` +
+    `P=$(pwd -P); chown -h ${u}:"$G" . && chmod 700 . || exit 1; ` +
+    `had=0; if [ -e authorized_keys ] || [ -L authorized_keys ]; then ` +
+    `{ [ -f authorized_keys ] && exec 3< authorized_keys && [ -f /proc/$$/fd/3 ] && [ "$(stat -L -c '%u %h' /proc/$$/fd/3)" = "$I 1" ]; } || ` +
+    `{ echo "refusing: $H/.ssh/authorized_keys must be a plain file of ${u} with one name (no link)"; exit 1; }; had=1; fi; ` +
+    (skipIfMissing ? '[ "$had" = 1 ] || exit 0; ' : '') +
+    `w=$(mktemp -d ./.dockgate.XXXXXX) && w=\${w##*/} || exit 1; ` +
+    `trap 'cd -P "$P" 2>/dev/null && [ "$(pwd -P)" = "$P" ] && rm -rf "./$w"' EXIT; ` +
+    `cd -P "./$w" && [ "$(pwd -P)" = "$P/$w" ] && [ "$(stat -c %u .)" = 0 ] || { echo "refusing: the work directory changed"; exit 1; }; ` +
+    `if [ "$had" = 1 ]; then cat <&3 > old; else : > old; fi || exit 1; ` +
+    `${body} ` +
+    `chmod 600 new && chown -h ${u}:"$G" new && mv -fT new ../authorized_keys`)}`;
+}
 
 /** Append public key lines (skipping ones already present). Each key: { b64, line }. */
 function addKeysCmd(u, keys) {
-  const parts = [SSH_DIR(u)];
-  for (const k of keys) {
-    // Leading newline: an existing file may lack a trailing newline. Empty lines are harmless.
-    parts.push(`{ {{S}}grep -qF ${k.b64} "$H/.ssh/authorized_keys" 2>/dev/null || echo ${b64('\n' + k.line + '\n')} | base64 -d | {{S}}tee -a "$H/.ssh/authorized_keys" >/dev/null; }`);
-  }
-  parts.push(`{{S}}chown ${u}:"$G" "$H/.ssh/authorized_keys" && {{S}}chmod 600 "$H/.ssh/authorized_keys"`);
-  return parts.join(' && ');
+  // Leading newline: an existing file may lack a trailing newline. Empty lines are harmless.
+  const adds = keys.map(k => `{ grep -qF ${k.b64} old || echo ${b64('\n' + k.line + '\n')} | base64 -d >> new; } || exit 1; `).join('');
+  return keysFileCmd(u, `cp old new || exit 1; ${adds}`);
 }
 
 /** Replace authorized_keys with `content` (used for removal). */
-const writeKeysCmd = (u, content) =>
-  `${SSH_DIR(u)} && echo ${b64(content)} | base64 -d | {{S}}tee "$H/.ssh/authorized_keys" >/dev/null && {{S}}chown ${u}:"$G" "$H/.ssh/authorized_keys" && {{S}}chmod 600 "$H/.ssh/authorized_keys"`;
+const writeKeysCmd = (u, content) => keysFileCmd(u, `echo ${b64(content)} | base64 -d > new || exit 1;`);
 
 // ---------------------------------------------------------------- lifeline (rollback timer)
 /**
@@ -382,10 +432,11 @@ function accessPlan({ id, content, test, portChange, verify }) {
   });
   if (verify && verify.length) {
     const putBack = `if {{S}}test -f ${prev}; then {{S}}mv -f ${prev} ${DROPIN}; else {{S}}rm -f ${DROPIN}; fi; [ -f ${lprev} ] && {{S}}mv -f ${lprev} ${LEGACY}`;
-    const checks = verify.map(({ user, password, denied }) => {
+    const checks = verify.map(({ user, password, denied, sftp }) => {
       if (!P.validExistingUsername(user)) throw P.httpError(400, 'Invalid username in SSH rules');
       const conds = [];
       if (typeof password === 'boolean') conds.push(`echo "$T" | grep -qx 'passwordauthentication ${password ? 'yes' : 'no'}'`);
+      if (sftp) conds.push(`echo "$T" | grep -qx 'forcecommand internal-sftp'`);
       const inDeny = `echo "$T" | grep -i '^denyusers ' | tr ' ' '\\n' | grep -qx ${user}`;
       conds.push(denied ? inDeny : `! { ${inDeny}; }`);
       return `T=$({{S}}sshd -T -C user=${user},host=dockgate,addr=127.0.0.1 2>/dev/null); { ${conds.join(' && ')}; } || { ${putBack}; echo "SSH rule check failed for ${user} - nothing was applied"; exit 1; }`;
@@ -691,7 +742,7 @@ const REBOOT = `{{S}}sh -c ${shq('nohup sh -c "sleep 2; systemctl reboot 2>/dev/
 module.exports = {
   readFilesScript, fail2banWritePlan,
   DROPIN, DOCKER_BLOCK, DOCKER_BLOCK6, dockerBlock, dockerBlock6, ourLiveRules, READ_ACCESS, READ_FIREWALL, READ_USERS, READ_DROPIN, READ_SESSIONS, readActivityScript, readWatchScript, READ_POSTURE, readKeysScript, SSHD_RELOAD_ROOT,
-  accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan, accountPlan, shellPlan, renamePlan, sudoLevelPlan, logsAccessPlan, serviceUnits, SUDO_LEVELS, endSessionPlan, endAllSessionsPlan,
+  accessPlan, deployUserPlan, createUserPlan, setPermsPlan, lockPlan, deleteUserPlan, addKeysPlan, writeKeysPlan, setPasswordPlan, removePasswordPlan, accountPlan, shellPlan, renamePlan, sudoLevelPlan, logsAccessPlan, serviceUnits, SUDO_LEVELS, endSessionPlan, endAllSessionsPlan, offboardPlan,
   isolationPlan, exposeCmd, deleteRulesCmd, addRuleCmd, REBOOT, b64, shq,
 };
 
