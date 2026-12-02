@@ -7,6 +7,7 @@
 const httpError = (code, message, extra = {}) => Object.assign(new Error(message), { statusCode: code, ...extra });
 const BRANCH_RE = /^[\w.][\w./-]{0,99}$/;
 const MAX_IN_THE_WAY_CHECK = 500;
+const DOCKGATE_RECORD = /(^|\/)\.dockgate-[^/]*$/;
 
 /** A git error as text, without credentials in URLs. */
 const gitText = (e) => String((e && (e.stderr || e.message)) || e).replace(/\/\/[^@/\s]+@/g, '//***@').trim();
@@ -68,7 +69,7 @@ async function localState(git) {
   const changedHere = [], untracked = [];
   for (let i = 0; i < st.length; i++) {
     const e = st[i], x = e.slice(0, 2), p = e.slice(3);
-    if (x === '??') untracked.push(p);
+    if (x === '??') { if (!DOCKGATE_RECORD.test(p)) untracked.push(p); } // DockGate's own .dockgate-* records are not the user's files
     else if (x !== '!!') { changedHere.push(p); if (x[0] === 'R' || x[0] === 'C') i++; } // a rename carries its old path next
   }
   return { changedHere, untracked: untracked.length };

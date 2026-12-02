@@ -81,6 +81,7 @@ test('engine: a file changed here that the update does not touch - Pull is allow
 test('engine: changed here and in the update - Pull refused; Force pull leaves .env, saves the change as a patch, Undo restores it', async () => {
   const r = setup();
   fs.writeFileSync(path.join(r.co, '.env'), 'SECRET=keep\n');
+  fs.writeFileSync(path.join(r.co, '.dockgate-git.json'), '{}'); // DockGate's own record: not "a file outside Git" to the user
   fs.writeFileSync(path.join(r.co, 'app.txt'), 'edited here\n');
   r.commit('app.txt', 'v2\n');
   const f = await E.fetch(r.git, { src: 'origin', branch: '' });

@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.73] - 2026-12-02
+
+### Changed
+- Update from Git: DockGate's own record files in a project folder (`.dockgate-*.json`) are no longer counted as "files outside Git" in the preview.
+
+---
+
 ## [2.93.72] - 2026-12-02
 
 ### Changed
