@@ -16,6 +16,9 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       # Required for persistent data (settings, tags, history)
       - ./data:/app/data
+      # Projects deployed "On the server" for this host live here. Same path inside and outside the container,
+      # so a project's relative bind mounts (./data) point at the real folder on the host.
+      - /opt/stacks:/opt/stacks
       # (Optional) Required if you want to manage Compose files located on the host
       # - /:/host:ro # Mount host file system if you need to access host compose directories
     

@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.82] - 2026-12-02
+
+### Added
+- **"On the server" for DockGate's own host: `/opt/stacks`.** DockGate's `docker-compose.yml` now mounts `/opt/stacks` at the same path inside the container, and `GET /api/compose/places` tells where a new project's files can go: on the server (this host: `/opt/stacks/<name>`; an SSH server: `~/.dockgate/projects/<name>` or a folder you choose) or in DockGate. Projects kept in DockGate's own folder have a known limit: a relative bind mount such as `./data` points at a folder that only exists inside DockGate's container, so the service sees an empty folder - a project in `/opt/stacks` does not have this problem. **Update DockGate's compose file and restart it to use this.**
+
+---
+
 ## [2.93.81] - 2026-12-02
 
 ### Fixed

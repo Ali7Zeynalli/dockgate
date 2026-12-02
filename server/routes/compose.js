@@ -14,7 +14,7 @@ const fileManager = require('../file-manager');
 const sshKeys = require('../ssh-keys');
 const {
   COMPOSE_DIR, COMPOSE_FILENAMES, validateProjectName, managedDir, safeRelPath, findComposeFile, findComposeFiles,
-  readDeployMeta, writeDeployMeta, remoteProjectCtx,
+  readDeployMeta, writeDeployMeta, remoteProjectCtx, STACKS_DIR, stacksAvailable, localStacksFolder,
 } = require('./compose-shared');
 
 // ---- Git deploy (#2-B) helpers ----
@@ -54,6 +54,46 @@ function existingProjectError(name, hit) {
  * Throws 409 when `remotePath` on the server exists and is not empty: a first deploy never writes into (or clones
  * over) a folder that already holds something - DockGate used to rm -rf it.
  */
+/** Throws 409 when a local folder exists and is not empty (a first deploy never writes into one). */
+function assertLocalFolderFree(dir) {
+  let entries = [];
+  try { entries = fs.readdirSync(dir); } catch (e) { return; } // missing: fine
+  if (entries.length) throw Object.assign(new Error(`The folder ${dir} is not empty - DockGate does not overwrite it. Pick another folder, or use Connect to Git for a folder that is there.`), { statusCode: 409 });
+}
+
+const STACKS_MISSING = `"On the server" for this host needs the folder ${STACKS_DIR} inside DockGate's container: add "- ${STACKS_DIR}:${STACKS_DIR}" under volumes in DockGate's docker-compose.yml and restart DockGate`;
+
+/**
+ * Where a new project's files go (Deploy Phase 2a). target: { mode?: 'remote', place?: 'server' | 'dockgate', folder? };
+ * server: the active SSH server, or null for this host. Returns { place, remote, folder }.
+ * Local: 'server' = STACKS_DIR/<name> (or a folder inside STACKS_DIR), the default when STACKS_DIR is mounted;
+ * 'dockgate' = DockGate's own folder. Remote: 'server' = ~/.dockgate/projects/<name> or a chosen absolute folder;
+ * 'dockgate' (a mirror) comes in Phase 2b. Folders must be missing or empty.
+ */
+async function placeFor(target, server, name) {
+  const t = target || {};
+  if (server) {
+    if (t.place === 'dockgate') throw Object.assign(new Error('"In DockGate" for an SSH server (DockGate keeps the files and copies them to the server) is not available yet - choose "On the server"'), { statusCode: 400 });
+    const want = t.folder || t.remotePath || `~/.dockgate/projects/${name}`;
+    const folder = await remoteCompose.resolveRemotePath(server, want);
+    if (!isSafeHostPath(folder) || folder.split('/').includes('..')) throw Object.assign(new Error('The folder on the server must be an absolute path without ".." (letters, digits, . _ - / @ + : =)'), { statusCode: 400 });
+    return { place: 'server', remote: true, folder };
+  }
+  const place = t.place || (stacksAvailable() ? 'server' : 'dockgate');
+  if (place === 'dockgate') return { place, remote: false, folder: managedDir(name) };
+  if (place !== 'server') throw Object.assign(new Error('place must be "server" or "dockgate"'), { statusCode: 400 });
+  if (!stacksAvailable()) throw Object.assign(new Error(STACKS_MISSING), { statusCode: 400 });
+  let folder = localStacksFolder(name);
+  if (t.folder) {
+    const f = String(t.folder);
+    if (!path.isAbsolute(f) || f.split(/[\\/]/).includes('..')) throw Object.assign(new Error(`The folder must be an absolute path inside ${STACKS_DIR}`), { statusCode: 400 });
+    folder = path.resolve(f);
+    if (!folder.startsWith(STACKS_DIR + path.sep)) throw Object.assign(new Error(`The folder must be inside ${STACKS_DIR} (the folder this host shares with DockGate)`), { statusCode: 400 });
+  }
+  assertLocalFolderFree(folder);
+  return { place: 'server', remote: false, folder };
+}
+
 async function assertRemoteFolderFree(server, remotePath) {
   const p = remoteCompose.shq(remotePath);
   const r = await remoteCompose.execRemote(server, `if [ -e ${p} ]; then ls -A ${p} | head -n 1; fi`);
@@ -265,6 +305,14 @@ router.get('/', async (req, res) => {
 });
 
 // List all background deploy jobs (running + recent) - powers the "Deploys" console on the Compose page.
+// Where a new project's files can go on the server in use (Deploy Phase 2a) - the wizard's "Files live" choice.
+router.get('/places', (req, res) => {
+  const server = remoteCompose.getActiveRemoteServer();
+  if (server) return res.json({ remote: true, default: 'server', server: { available: true, folder: '~/.dockgate/projects' }, dockgate: { available: false, reason: '"In DockGate" for an SSH server comes in a later update' } });
+  const ok = stacksAvailable();
+  res.json({ remote: false, default: ok ? 'server' : 'dockgate', server: { available: ok, folder: STACKS_DIR, ...(ok ? {} : { reason: STACKS_MISSING }) }, dockgate: { available: true } });
+});
+
 // Defined BEFORE /:project so the literal path isn't captured as a project name. (deployJobs is defined
 // further down but referenced at call time, which is always after module load.)
 router.get('/deploy-jobs', (req, res) => {
@@ -3198,6 +3246,7 @@ async function scheduledGitSync(serverId, projects = []) {
   return out;
 }
 router.scheduledGitSync = scheduledGitSync;
+router.placeFor = placeFor;
 
 // Image updates of compose services run compose through the same file resolution.
 require('../image-update-runner').setComposeExec(execComposeAction, recordDeploy);

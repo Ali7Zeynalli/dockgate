@@ -18,6 +18,17 @@ function managedDir(project) {
   return path.join(COMPOSE_DIR, project);
 }
 
+// "On the server" for DockGate's own host: a host folder mounted into DockGate's container AT THE SAME PATH
+// (docker-compose.yml: /opt/stacks:/opt/stacks). Compose resolves ./data with DockGate's path and the host daemon
+// mounts that path on the host, so it has to be the same folder on both sides (Deploy Phase 2a).
+const STACKS_DIR = path.resolve(process.env.STACKS_DIR || '/opt/stacks');
+/** Is the stacks folder there and writable inside DockGate's container? */
+function stacksAvailable() {
+  try { if (!fs.statSync(STACKS_DIR).isDirectory()) return false; fs.accessSync(STACKS_DIR, fs.constants.W_OK); return true; }
+  catch (e) { return false; }
+}
+const localStacksFolder = (project) => path.join(STACKS_DIR, project);
+
 // Sanitize an uploaded relative file path: drop leading slashes and any "../" so it can't escape the dir.
 function safeRelPath(p) {
   const norm = path.normalize(String(p || '')).replace(/^([/\\]|\.\.([/\\]|$))+/, '');
@@ -117,7 +128,7 @@ function isBinaryFile(abs, size) {
 
 
 module.exports = {
-  COMPOSE_DIR, COMPOSE_FILENAMES, validateProjectName, managedDir, safeRelPath, findComposeFile, findComposeFiles,
+  COMPOSE_DIR, COMPOSE_FILENAMES, validateProjectName, managedDir, safeRelPath, STACKS_DIR, stacksAvailable, localStacksFolder, findComposeFile, findComposeFiles,
   deployMetaPath, readDeployMeta, writeDeployMeta, remoteProjectCtx, safeRemoteProjectPath,
   isProtectedProjectFile, safeProjectFile, isBinaryFile,
 };
