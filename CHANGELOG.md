@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.86] - 2026-12-02
+
+### Added
+- **Help: Files live.** The Projects guide explains where a new project's files go (On the server / In DockGate), why `/opt/stacks` is mounted at the same path, the bind-mount limit of projects kept in DockGate, and what Delete removes; Getting started lists the new `/opt/stacks` line of DockGate's compose file.
+
+---
+
 ## [2.93.85] - 2026-12-02
 
 ### Added

@@ -52,6 +52,19 @@ The top bar of the page: **Up**, **Restart**, **Rebuild...**, **Update from Git.
 | **Already on the server** | The compose folder is on an SSH server already (copied, cloned by hand, running) | *Adopt*: pick a folder, DockGate scans it for compose files, then deploys them in place. DockGate never moves or deletes an adopted folder. On the local server, stacks started with `docker compose` show in the list by themselves |
 | **Write a compose file** | A small stack: an image or two, ports, volumes | Paste or write `docker-compose.yml` in the editor, give it a name, deploy |
 | **App template** | A ready-made app (databases, CMS, monitoring, tools) | Opens **Deploy > App templates** |
+
+### Files live
+
+Every new project asks where its files live:
+
+| Choice | Where | When |
+|---|---|---|
+| **On the server** (default) | An SSH server: `~/.dockgate/projects/<name>` or a folder you pick. DockGate's own host: **`/opt/stacks/<name>`** (or another folder inside `/opt/stacks`) | Almost always. The files sit next to where the project runs; Git, Compose and the **Files** tab work there, and they stay when DockGate is stopped |
+| **In DockGate** | DockGate's data folder (`./data/compose/<name>`), DockGate's own host only | Only for projects without relative bind mounts: a `./data:/data` there points at a folder the host does not see, so the service gets an **empty** folder |
+
+`/opt/stacks` has to be mounted into DockGate's container **at the same path** (`- /opt/stacks:/opt/stacks` in DockGate's `docker-compose.yml`, there by default since 2.93.82). Docker resolves `./data` with DockGate's path and the host mounts that path, so the path must be the same inside and outside. Without the mount the choice says so and new projects stay in DockGate. A folder is never overwritten: a non-empty folder is refused.
+
+Written in the editor or from a template on an SSH server, the compose file is written into the server's folder and started there - any SSH login works (before 2.93.84 such projects needed a key without a passphrase). **Delete... with files** removes the project folder DockGate made; an adopted folder or `/opt/stacks` itself is never removed.
 | **Connect a stack to Git** | A stack you uploaded as files should now come from a repository | Pick the stack, then [Connect to Git](git-connect.md) |
 
 When a deploy finishes, **Open the project** in its log window opens the project's page.
