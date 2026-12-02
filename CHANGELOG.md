@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.61] - 2026-12-02
+
+### Fixed
+- **Git Sync deleted files of a local project and reset remote ones without asking.** Sync of a project DockGate deployed from Git re-cloned a local project over its folder (an `.env` or data folder inside it was lost) and ran `git reset --hard` on a remote one (changes made on the server were lost). Sync now updates the checkout where it is: fast-forward to the new commit, files outside Git stay. When the server's copy has its own changes, Sync stops and says so; **Force sync** replaces only the changed tracked files. A local project's Sync, scheduled sync and webhook now always run on DockGate's own Docker, whatever server the header shows.
+
+---
+
 ## [2.93.60] - 2026-12-02
 
 ### Fixed

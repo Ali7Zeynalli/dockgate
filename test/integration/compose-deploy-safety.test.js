@@ -110,3 +110,75 @@ test('first deploy, local: a folder that appeared during the upload is not repla
   assert.strictEqual(fs.readFileSync(path.join(dir, 'notes.txt'), 'utf8'), 'mine');
   assert.ok(!fs.existsSync(path.join(dir, 'docker-compose.yml')), 'the upload did not land in it');
 });
+
+// ---------------------------------------------------------------- task 2: Sync updates a managed checkout in place
+const { execSync } = require('node:child_process');
+const dockerService = require('../../server/docker');
+const sh = (cwd, cmd) => execSync(cmd, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+const G = 'git -c user.name=t -c user.email=t@t';
+
+/** A bare repo with one commit, a shallow clone of it as a local DockGate-managed Git project; returns helpers. */
+function managedGitProject(name) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-sync-'));
+  const bare = path.join(root, 'r.git'), src = path.join(root, 'src');
+  sh(root, `git init -q --bare ${bare} && git init -q ${src}`);
+  fs.writeFileSync(path.join(src, 'docker-compose.yml'), YAML);
+  fs.writeFileSync(path.join(src, 'app.txt'), 'v1\n');
+  sh(src, `${G} add -A && ${G} commit -qm one && git branch -M main && git push -q ${bare} main`);
+  const dir = path.join(COMPOSE_DIR, name);
+  sh(COMPOSE_DIR, `git clone -q --depth 1 --branch main file://${bare} ${dir}`);
+  const c1 = sh(dir, 'git rev-parse HEAD');
+  fs.writeFileSync(path.join(dir, '.dockgate-git.json'), JSON.stringify({ repoUrl: `file://${bare}`, branch: 'main', serverId: 'local', deployMode: 'local', composeFile: 'docker-compose.yml', deployedCommit: c1 }));
+  fs.writeFileSync(path.join(dir, '.dockgate-deploy.json'), JSON.stringify({ mode: 'local', serverId: 'local', workingDir: dir, composeFile: 'docker-compose.yml', source: 'git' }));
+  fs.writeFileSync(path.join(dir, '.env'), 'SECRET=keep-me\n');
+  fs.mkdirSync(path.join(dir, 'data')); fs.writeFileSync(path.join(dir, 'data', 'db.bin'), 'rows');
+  const push = (text) => { fs.writeFileSync(path.join(src, 'app.txt'), text); sh(src, `${G} commit -qam next && git push -q ${bare} main`); return sh(src, 'git rev-parse HEAD'); };
+  return { dir, c1, push, head: () => sh(dir, 'git rev-parse HEAD') };
+}
+async function syncJob(name, body = {}) {
+  const r = await request(app).post(`/api/compose/${name}/git-sync`).send(body);
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  let job;
+  for (let i = 0; i < 200; i++) { job = (await request(app).get(`/api/compose/deploy-job/${r.body.jobId}`)).body; if (job.status !== 'running') break; await new Promise(x => setTimeout(x, 50)); }
+  return job;
+}
+
+test('sync, local managed: the checkout moves to the new commit in place - .env and data stay, no re-clone', async () => {
+  const p = managedGitProject('lsync1');
+  const ino = fs.statSync(p.dir).ino;
+  const c2 = p.push('v2\n');
+  const job = await syncJob('lsync1');
+  assert.strictEqual(p.head(), c2, `checkout at the new commit: ${job.log}`);
+  assert.strictEqual(fs.readFileSync(path.join(p.dir, 'app.txt'), 'utf8'), 'v2\n');
+  assert.strictEqual(fs.readFileSync(path.join(p.dir, '.env'), 'utf8'), 'SECRET=keep-me\n', '.env kept');
+  assert.strictEqual(fs.readFileSync(path.join(p.dir, 'data', 'db.bin'), 'utf8'), 'rows', 'data kept');
+  assert.strictEqual(fs.statSync(p.dir).ino, ino, 'the same folder, not a new clone');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(p.dir, '.dockgate-git.json'), 'utf8')).deployedCommit, c2);
+  assert.match(job.log, /app\.txt/, 'the change is shown');
+});
+
+test('sync, local managed: a tracked file changed on the server stops Sync; force resets it and keeps untracked files', async () => {
+  const p = managedGitProject('lsync2');
+  p.push('v2\n');
+  fs.writeFileSync(path.join(p.dir, 'app.txt'), 'edited here\n');
+  const job = await syncJob('lsync2');
+  assert.strictEqual(job.status, 'error');
+  assert.match(job.error, /own changes or commits/);
+  assert.strictEqual(p.head(), p.c1, 'not moved');
+  assert.strictEqual(fs.readFileSync(path.join(p.dir, 'app.txt'), 'utf8'), 'edited here\n', 'the edit is not lost');
+  const forced = await syncJob('lsync2', { force: true });
+  assert.strictEqual(fs.readFileSync(path.join(p.dir, 'app.txt'), 'utf8'), 'v2\n', `force resets: ${forced.log}`);
+  assert.strictEqual(fs.readFileSync(path.join(p.dir, '.env'), 'utf8'), 'SECRET=keep-me\n', '.env kept');
+  assert.ok(fs.existsSync(path.join(p.dir, 'data', 'db.bin')), 'data kept');
+});
+
+test('sync, local managed: with a remote server in the header, Compose still runs on the local daemon', async () => {
+  const p = managedGitProject('lsync3');
+  p.push('v2\n');
+  dockerService.setActiveServer('srvb');
+  try {
+    const job = await syncJob('lsync3');
+    assert.match(job.log, /docker compose/, 'reached the compose step');
+    assert.doesNotMatch(String(job.error || ''), /key-based SSH server/, 'not sent to the remote server in the header');
+  } finally { dockerService.setActiveServer('local'); }
+});
