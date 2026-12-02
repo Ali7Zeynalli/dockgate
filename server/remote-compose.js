@@ -42,6 +42,13 @@ function withConn(server, fn) {
   });
 }
 
+/** Run fn(sftp) over one SSH connection (many file transfers, one handshake); resolves with fn's result. */
+function withSftp(server, fn) {
+  return withConn(server, conn => new Promise((resolve, reject) => {
+    conn.sftp((err, sftp) => { if (err) return reject(err); Promise.resolve(fn(sftp)).then(resolve, reject); });
+  }));
+}
+
 // Single-quote a string for safe use in a remote shell command.
 function shq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
 
@@ -288,6 +295,6 @@ function runDockerRemote(server, args, { files = {}, vars = null, registryJson =
 module.exports = { composeReason, runDockerRemote,
   getActiveRemoteServer, execRemote, resolveRemotePath, checkComposeAvailable, checkGitAvailable,
   ensureRemoteKey, removeRemoteKey, runGitOnRemote, persistGitSshConfig,
-  uploadDirToRemote, runComposeInRemoteDir, removeRemoteDir, shq,
+  uploadDirToRemote, runComposeInRemoteDir, removeRemoteDir, shq, withSftp,
 };
 

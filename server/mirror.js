@@ -120,7 +120,9 @@ async function applyMirror(adapter, localDir, { choice, log = () => {}, commit =
     else await adapter.get(d.path, abs);
     kept++;
   }
-  for (const rel of upload) { const f = local.get(rel); await adapter.put(rel, f.abs, f.mode); }
+  const items = upload.map(rel => ({ rel, abs: local.get(rel).abs, mode: local.get(rel).mode }));
+  if (adapter.putAll) await adapter.putAll(items); // the SSH adapter: one session for all files
+  else for (const i of items) await adapter.put(i.rel, i.abs, i.mode);
   if (remove.length) await adapter.remove(remove);
   await adapter.writeText(COMMIT_FILE, commit ? `${commit}\n` : '');
   writeManifest(localDir, shas(localFiles(localDir)));

@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.94] - 2026-12-02
+
+### Added
+- **The mirror's SSH side** (groundwork): file hashes on the server come from one `sha256sum` call per 200 names (only files DockGate knows - data folders are never read), and changed files go over one SFTP session with their mode bits, so scripts stay executable.
+
+---
+
 ## [2.93.93] - 2026-12-02
 
 ### Added
