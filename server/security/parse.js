@@ -3,6 +3,7 @@
 // No I/O here - everything is unit-tested in test/unit/security.test.js.
 const crypto = require('crypto');
 const { isIpOrCidr } = require('../provision/catalog');
+const net = require('net');
 
 // ---------------------------------------------------------------- validation
 const USERNAME_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
@@ -247,7 +248,6 @@ function accessState(sec) {
 }
 
 // ---------------------------------------------------------------- users
-/** Parse authorized_keys content into keys (index = position among KEY lines, used for deletion). */
 /** Split an authorized_keys options field on the commas outside double quotes (command="a,b" stays whole). */
 function splitKeyOptions(text) {
   const out = [];
@@ -255,7 +255,7 @@ function splitKeyOptions(text) {
   const s = String(text || '');
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
-    if (c === '\\' && quoted && i + 1 < s.length) { cur += c + s[++i]; continue; }
+    if (c === '\\' && quoted && s[i + 1] === '"') { cur += c + s[++i]; continue; } // only \" is an escape, as in OpenSSH
     if (c === '"') quoted = !quoted;
     if (c === ',' && !quoted) { if (cur.trim()) out.push(cur.trim()); cur = ''; continue; }
     cur += c;
@@ -274,7 +274,8 @@ function keyOptionsOf(tokens) {
   return {
     from: from ? from.split(',').map(x => x.trim()).filter(Boolean) : null,
     expiryTime: get('expiry-time'),
-    noForwarding: has('restrict') || NO_FORWARDING.every(has),
+    // restrict turns forwarding off unless an option after it turns some back on (restrict,port-forwarding)
+    noForwarding: (has('restrict') && !['port-forwarding', 'agent-forwarding', 'x11-forwarding'].some(has)) || NO_FORWARDING.every(has),
     command: get('command'),
   };
 }
@@ -301,6 +302,51 @@ function parseDssLine(t) {
   return { type: 'ssh-dss', b64: parts[i + 1], comment: parts.slice(i + 2).join(' ').replace(/[^A-Za-z0-9 @._+:-]/g, '').slice(0, 80), fingerprint: keyFingerprint(parts[i + 1]), options: i > 0 };
 }
 
+/**
+ * Where the key itself (type and base64) starts in a line: the LAST "type base64" pair, so a copy of the base64
+ * inside an option (command="echo AAAA...") is not taken for it.
+ */
+function keyStart(t, k) {
+  const re = new RegExp(`(^|\\s)${k.type.replace(/[.+]/g, '\\$&')}\\s+${k.b64.replace(/[+/=]/g, '\\$&')}(?=\\s|$)`, 'g');
+  let at = -1, m;
+  while ((m = re.exec(t))) at = m.index + m[1].length;
+  return at;
+}
+
+/** Can this key log in? Not DSA (OpenSSH >= 7.0 refuses it), not RSA under 1024 bits (refused since 9.1), not
+ * past its expiry-time, not a forced-command key. now: ms. */
+function keyCanLogIn(k, now = Date.now()) {
+  if (k.forced || k.type === 'ssh-dss' || (k.type === 'ssh-rsa' && k.bits && k.bits < 1024)) return false;
+  const t = /^(\d{4})(\d{2})(\d{2})/.exec((k.opts && k.opts.expiryTime) || '');
+  return !(t && Date.UTC(Number(t[1]), Number(t[2]) - 1, Number(t[3])) <= now);
+}
+
+/**
+ * An allowed-from entry DockGate writes: an IP address, or a CIDR range whose host bits are zero - sshd refuses
+ * the whole key (from every address) when one entry is like 192.168.1.10/24.
+ */
+function validFromEntry(s) {
+  const m = /^([^/]+)(?:\/(\d{1,3}))?$/.exec(String(s || '').trim());
+  if (!m) return false;
+  const v = net.isIP(m[1]);
+  if (!v) return false;
+  if (m[2] === undefined) return true;
+  const bits = Number(m[2]), size = v === 4 ? 32 : 128;
+  if (bits > size) return false;
+  let n;
+  if (v === 4) n = m[1].split('.').reduce((a, x) => (a << 8n) + BigInt(Number(x)), 0n);
+  else {
+    const [head, tail = ''] = m[1].includes('::') ? m[1].split('::') : [m[1], null];
+    const hp = head ? head.split(':') : [], tp = tail === null ? [] : (tail ? tail.split(':') : []);
+    const groups = tail === null ? hp : [...hp, ...Array(8 - hp.length - tp.length).fill('0'), ...tp];
+    if (groups.length !== 8 || groups.some(g => g.includes('.'))) return false; // IPv4-mapped forms: not offered
+    n = groups.reduce((a, g) => (a << 16n) + BigInt(parseInt(g || '0', 16)), 0n);
+  }
+  const hostBits = BigInt(size - bits);
+  return (n & ((1n << hostBits) - 1n)) === 0n;
+}
+
+/** Parse authorized_keys content into keys (index = position among KEY lines, used for deletion). */
 function parseAuthorizedKeys(text) {
   const keys = [];
   for (const line of String(text || '').split('\n')) {
@@ -309,8 +355,7 @@ function parseAuthorizedKeys(text) {
     const k = parsePublicKey(t) || parseDssLine(t);
     if (!k) continue;
     // the options field: everything before the key type
-    const before = t.slice(0, t.indexOf(k.b64)).trim();
-    const optText = k.options ? before.slice(0, before.length - k.type.length).trim() : '';
+    const optText = k.options ? t.slice(0, Math.max(0, keyStart(t, k))).trim() : '';
     const tokens = splitKeyOptions(optText);
     const opts = keyOptionsOf(tokens);
     // forced: a command="..." option - the key runs that program (git hosting, backups ... or a shell). Its
@@ -344,7 +389,7 @@ const FORWARDING_OPTS = ['no-port-forwarding', 'no-agent-forwarding', 'no-X11-fo
 function setKeyOptions(content, fingerprint, change = {}) {
   const { from, expiresDay, noForwarding } = change;
   if (from !== undefined && from !== null) {
-    if (!Array.isArray(from) || !from.length || from.length > 20 || !from.every(x => isIpOrCidr(String(x)))) throw httpError(400, 'Allowed from: 1-20 IP addresses or CIDR ranges');
+    if (!Array.isArray(from) || !from.length || from.length > 20 || !from.every(validFromEntry)) throw httpError(400, 'Allowed from: 1-20 IP addresses or CIDR ranges with a zero host part (192.168.1.0/24, not 192.168.1.10/24)');
   }
   if (expiresDay !== undefined && expiresDay !== null && !/^\d{8}$/.test(String(expiresDay))) throw httpError(400, 'Key end date: YYYYMMDD');
   let changed = 0;
@@ -353,9 +398,10 @@ function setKeyOptions(content, fingerprint, change = {}) {
     if (!t || t.startsWith('#')) return line;
     const k = parsePublicKey(t) || parseDssLine(t);
     if (!k || k.fingerprint !== fingerprint) return line;
-    const at = t.indexOf(k.b64);
-    const typeAt = t.lastIndexOf(k.type, at);
+    const typeAt = keyStart(t, k);
+    if (typeAt < 0) return line;
     let tokens = splitKeyOptions(k.options ? t.slice(0, typeAt).trim() : '');
+    if (noForwarding === false && tokens.some(x => optName(x) === 'restrict')) throw httpError(400, 'This key uses "restrict" - turn forwarding on for it by hand');
     const drop = (names) => { tokens = tokens.filter(x => !names.includes(optName(x))); };
     if (from !== undefined) { drop(['from']); if (from) tokens.push(`from="${from.join(',')}"`); }
     if (expiresDay !== undefined) { drop(['expiry-time']); if (expiresDay) tokens.push(`expiry-time="${expiresDay}"`); }
@@ -751,7 +797,7 @@ module.exports = {
   httpError, validUsername, validExistingUsername, dockgateSudoersName, assertNewUsername, assertPassword, assertExpiryDate, parseSudoList, parseSudoSources, parsePublicKey, assertPublicKey, keyFingerprint,
   validPort, assertPort, assertProto, assertSource,
   sections, parseSshdT, parseAccessConf, buildAccessConf, accessState, ROOT_LOGIN_VALUES,
-  parseAuthorizedKeys, splitKeyOptions, keyOptionsOf, removeAuthorizedKey, setKeyOptions, usersState,
+  parseAuthorizedKeys, splitKeyOptions, keyOptionsOf, keyCanLogIn, validFromEntry, removeAuthorizedKey, setKeyOptions, usersState,
   validHost, parseChronyConf,
   parseUfwNumbered, ruleTarget, targetCovers, parseFirewalld, FWD_ZONE_RE, FWD_SERVICE_RE, parseSs, parseDockerPorts, computePorts, ruleNumbersFor, isLoopback,
 };

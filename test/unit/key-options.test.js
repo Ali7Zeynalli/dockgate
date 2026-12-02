@@ -64,3 +64,40 @@ test('setKeyOptions: only that key\'s options change; command, no-pty and the co
   assert.throws(() => P.setKeyOptions(file, fp, { from: ['1.2.3.4"; rm'] }), e => e.statusCode === 400);
   assert.throws(() => P.setKeyOptions(file, fp, { expiresDay: '2027-02-01' }), e => e.statusCode === 400);
 });
+
+// ---------------------------------------------------------------- phase 6 final review fixes
+test('review7: a CIDR with host bits (it makes sshd refuse the key everywhere) and junk IPv6 are refused', () => {
+  const body = ED.split(' ').slice(0, 2).join(' '), fp = P.parsePublicKey(ED).fingerprint;
+  for (const bad of ['192.168.1.10/24', '127.0.0.1/8', '2001:db8::1/64', ':::::']) assert.throws(() => P.setKeyOptions(body, fp, { from: [bad] }), e => e.statusCode === 400, bad);
+  for (const ok of ['192.168.1.0/24', '10.0.0.0/8', '203.0.113.5', '2001:db8::/32', '2001:db8::1']) assert.equal(P.setKeyOptions(body, fp, { from: [ok] }).changed, 1, ok);
+});
+
+test('review7: restrict means no forwarding only without a re-enabling option; turning it off on restrict is refused', () => {
+  assert.equal(P.keyOptionsOf(P.splitKeyOptions('restrict,port-forwarding')).noForwarding, false);
+  assert.equal(P.keyOptionsOf(P.splitKeyOptions('restrict')).noForwarding, true);
+  const body = ED.split(' ').slice(0, 2).join(' '), fp = P.parsePublicKey(ED).fingerprint;
+  assert.throws(() => P.setKeyOptions(`restrict ${body}`, fp, { noForwarding: false }), e => e.statusCode === 400);
+});
+
+test('review7: the key is found by position, not by the first copy of its base64 in the options', () => {
+  const [type, b64] = ED.split(' ');
+  const line = `command="echo ${b64}",no-pty ${type} ${b64} c`;
+  const r = P.setKeyOptions(line, P.parsePublicKey(ED).fingerprint, { noForwarding: true });
+  assert.equal(r.content, `command="echo ${b64}",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ${type} ${b64} c`);
+});
+
+test('review7: only \\" is an escape inside quotes (as in OpenSSH)', () => {
+  assert.deepEqual(P.splitKeyOptions('command="a\\\\",from="1.2.3.4"'), ['command="a\\\\",from="1.2.3.4"'], 'a\\\\" ends nothing: the quote stays open like sshd sees it');
+  assert.deepEqual(P.splitKeyOptions('command="say \\"hi, you\\"",no-pty'), ['command="say \\"hi, you\\""', 'no-pty']);
+});
+
+test('review7: which keys can log in - not DSA, not RSA under 1024, not expired, not forced', () => {
+  const now = Date.parse('2026-12-02T00:00:00Z');
+  const can = (k) => P.keyCanLogIn({ forced: false, weak: null, type: 'ssh-ed25519', bits: null, opts: { expiryTime: null }, ...k }, now);
+  assert.equal(can({}), true);
+  assert.equal(can({ type: 'ssh-dss', weak: 'DSA' }), false);
+  assert.equal(can({ type: 'ssh-rsa', bits: 768, weak: 'RSA 768 bits' }), false);
+  assert.equal(can({ type: 'ssh-rsa', bits: 1024, weak: 'RSA 1024 bits' }), true, 'weak but still accepted by sshd');
+  assert.equal(can({ opts: { expiryTime: '20200101' } }), false);
+  assert.equal(can({ forced: true }), false);
+});

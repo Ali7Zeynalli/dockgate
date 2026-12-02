@@ -123,7 +123,7 @@ router.get('/:id/access', send(async (req) => {
     ...a,
     hostKey: hostKeyInfo(row),
     connection: { user: row.username, auth: row.key_path ? 'key' : 'password', host: row.host, port: row.port || 22 },
-    keyHolders: u.users.filter(x => !x.locked && x.keys.some(k => !k.forced)).map(x => x.name), // forced-command keys open no shell
+    keyHolders: u.users.filter(x => !x.locked && x.keys.some(k => P.keyCanLogIn(k))).map(x => x.name), // keys that can really log in
     safeForLockdown: safeForLockdown(row),
   };
 }));
@@ -232,6 +232,8 @@ function usersFromSections(row, sec) {
   }
   return st;
 }
+/** Keys that can really log in, on accounts that are not locked (the last-key guards). */
+const loginKeyCount = (st) => st.users.filter(x => !x.locked).reduce((n, x) => n + x.keys.filter(y => P.keyCanLogIn(y)).length, 0);
 const findUser = (st, name) => { const u = st.users.find(x => x.name === name); if (!u) throw P.httpError(404, 'User not found'); return u; };
 // People who can still administer the server: full sudo (limited sudo, e.g. docker only, does not count),
 // not locked and not blocked from SSH.
@@ -620,9 +622,8 @@ router.delete('/:id/users/:name/keys', send(async (req) => {
   const k = u.keys.find(x => x.fingerprint === fingerprint);
   if (!k) throw P.httpError(404, 'Key not found');
   if (k.connectionKey) throw P.httpError(400, 'DockGate uses this key to connect - it cannot be removed.');
-  // Keys a person can log in with; forced-command keys (git hosting, backups) open no shell.
-  const loginKeys = st.users.filter(x => !x.locked).reduce((n, x) => n + x.keys.filter(y => !y.forced).length, 0);
-  const keysLeft = loginKeys - (k.forced ? 0 : 1);
+  // Keys that can really log in (not forced, DSA, tiny RSA or expired - P.keyCanLogIn)
+  const keysLeft = loginKeyCount(st) - (P.keyCanLogIn(k) ? 1 : 0);
   if (!st.passwordAuth && keysLeft <= 0) throw P.httpError(400, 'Password login is off and this is the last key - removing it would lock everyone out.');
   const current = await runner.read(cfgOf(row), plans.readKeysScript(name));
   const { content, removed } = P.removeAuthorizedKey(current, fingerprint);
@@ -646,6 +647,7 @@ router.put('/:id/users/:name/keys/options', send(async (req) => {
   if ('from' in body) {
     if (body.from !== null && !(Array.isArray(body.from) && body.from.every(x => typeof x === 'string'))) throw P.httpError(400, 'Allowed from: a list of IP addresses or CIDR ranges');
     change.from = body.from === null ? null : body.from.map(x => x.trim()).filter(Boolean);
+    if (change.from && !change.from.every(P.validFromEntry)) throw P.httpError(400, 'Allowed from: IP addresses or CIDR ranges with a zero host part (192.168.1.0/24, not 192.168.1.10/24)');
   }
   // the dialog asks for the last day the key works; expiry-time is the first day it does not
   if ('expires' in body) change.expiresDay = body.expires === null ? null : new Date(Date.parse(`${P.assertExpiryDate(body.expires)}T00:00:00Z`) + 86400000).toISOString().slice(0, 10).replace(/-/g, '');
@@ -661,10 +663,7 @@ router.put('/:id/users/:name/keys/options', send(async (req) => {
   const limits = (change.from && change.from.length) || change.expiresDay;
   if (limits && k.connectionKey) throw P.httpError(400, 'DockGate logs in with this key - a source or end date could lock DockGate out.');
   if (change.expiresDay && !st.perUserSsh) throw P.httpError(400, 'A key end date needs OpenSSH 8.2 or newer on this server.');
-  if (limits && !st.passwordAuth && !k.forced) {
-    const loginKeys = st.users.filter(x => !x.locked).reduce((n, x) => n + x.keys.filter(y => !y.forced).length, 0);
-    if (loginKeys <= 1) throw P.httpError(400, 'Password login is off and this is the last key - limiting it could lock everyone out.');
-  }
+  if (limits && !st.passwordAuth && P.keyCanLogIn(k) && loginKeyCount(st) <= 1) throw P.httpError(400, 'Password login is off and this is the last key - limiting it could lock everyone out.');
   const current = await runner.read(cfgOf(row), plans.readKeysScript(name));
   const { content, changed } = P.setKeyOptions(current, fingerprint, change);
   if (!changed) throw P.httpError(409, 'The key changed on the server - refresh and try again');

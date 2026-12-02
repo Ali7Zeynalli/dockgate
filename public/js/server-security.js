@@ -741,20 +741,25 @@ function openKeyOptions(serverId, u, k, done) {
   const t = o.expiryTime && /^(\d{4})(\d{2})(\d{2})/.exec(o.expiryTime);
   const until = t ? dayToIso(Math.floor(Date.UTC(Number(t[1]), Number(t[2]) - 1, Number(t[3])) / DAY_MS) - 1) : '';
   UI.dialog({
-    title: `Key options, ${u.name}`, saveLabel: 'Save',
+    title: `Key options, ${escapeHtml(u.name)}`, saveLabel: 'Save', // u.name comes from the server's /etc/passwd
     body: `<div class="ui-sub td-mono" style="margin-bottom:8px;overflow-wrap:anywhere">${escapeHtml(k.comment || k.type)}, ${escapeHtml(k.fingerprint)}</div>
       <div class="ui-field"><label for="ko-from">Allowed from (IP addresses or CIDR ranges, comma separated; empty = anywhere)</label><input class="input" id="ko-from" value="${escapeHtml((o.from || []).join(', '))}" placeholder="203.0.113.5, 10.0.0.0/8" spellcheck="false" style="width:100%;font-family:var(--font-mono)"${k.connectionKey ? ' disabled' : ''}></div>
-      <div class="ui-field"><label for="ko-until">Last day the key works (empty = no end)</label><input class="input" id="ko-until" type="date" value="${until}" style="width:180px"${k.connectionKey ? ' disabled' : ''}></div>
+      <div class="ui-field"><label for="ko-until">Last day the key works (empty = no end; ends at midnight, server time)</label><input class="input" id="ko-until" type="date" value="${until}" style="width:180px"${k.connectionKey ? ' disabled' : ''}></div>
       <label class="flex items-center gap-1 text-sm"><input type="checkbox" id="ko-nofwd" ${o.noForwarding ? 'checked' : ''}> No port, agent or X11 forwarding</label>
       <span class="ui-help">${k.connectionKey ? 'DockGate logs in with this key - a source or end date could lock DockGate out, so only forwarding can be changed. ' : ''}A wrong address locks this key out; another key or password still works.</span>`,
+    // Only what was changed is sent: a partial no-port-forwarding, or a from= with host names DockGate does not
+    // edit, stays as it is on the server unless that field is touched.
     onSave: async (ov) => {
-      const body = { fingerprint: k.fingerprint, noForwarding: ov.querySelector('#ko-nofwd').checked };
+      const body = { fingerprint: k.fingerprint };
+      const nofwd = ov.querySelector('#ko-nofwd').checked;
+      if (nofwd !== !!o.noForwarding) body.noForwarding = nofwd;
       if (!k.connectionKey) {
         const from = ov.querySelector('#ko-from').value.split(',').map(x => x.trim()).filter(Boolean);
-        body.from = from.length ? from : null;
+        if (from.join(',') !== (o.from || []).join(',')) body.from = from.length ? from : null;
         const day = ov.querySelector('#ko-until').value;
         if (day !== until) body.expires = day || null;
       }
+      if (Object.keys(body).length === 1) return; // nothing changed
       await API.put(`/servers/${serverId}/users/${encodeURIComponent(u.name)}/keys/options`, body);
       showToast('Key options saved');
       done && done();

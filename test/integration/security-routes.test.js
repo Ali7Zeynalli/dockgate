@@ -791,3 +791,26 @@ test('key options: from / until / no forwarding on bob\'s key; guards', async ()
     stmts.setServerConnection.run('deploy', null, 'srv');
   } finally { runner.read = origRead; }
 });
+
+// ---- phase 6 final review fixes
+test('review7: a DSA key does not count as the last login key; 409 when the key is gone', async () => {
+  const crypto = require('crypto');
+  const mp = (b) => { const x = b[0] & 0x80 ? Buffer.concat([Buffer.from([0]), b]) : b; const l = Buffer.alloc(4); l.writeUInt32BE(x.length); return Buffer.concat([l, x]); };
+  const st = (s) => { const b = Buffer.from(s); const l = Buffer.alloc(4); l.writeUInt32BE(b.length); return Buffer.concat([l, b]); };
+  const dsa = `ssh-dss ${Buffer.concat([st('ssh-dss'), mp(crypto.randomBytes(128)), mp(crypto.randomBytes(20)), mp(crypto.randomBytes(128)), mp(crypto.randomBytes(128))]).toString('base64')} old`;
+  const fpA = P.parsePublicKey(KEY_A).fingerprint;
+  fixture = { ...SSH_FIXTURE(), sshd: 'passwordauthentication no', keys: ['', '@@keys bob', KEY_A, dsa].join('\n') };
+  let r = await request(app).delete(`/api/servers/srv/users/bob/keys?fingerprint=${encodeURIComponent(fpA)}`);
+  assert.strictEqual(r.status, 400, JSON.stringify(r.body)); assert.match(r.body.error, /last key/);
+  r = await request(app).put('/api/servers/srv/users/bob/keys/options').send({ fingerprint: fpA, from: ['203.0.113.0/24'] });
+  assert.strictEqual(r.status, 400); assert.match(r.body.error, /last key/);
+  fixture = SSH_FIXTURE();
+  const origRead = runner.read;
+  runner.read = async (cfg, script) => (script.includes('@@') ? origRead(cfg, script) : ''); // the file no longer has the key
+  try {
+    r = await request(app).put('/api/servers/srv/users/bob/keys/options').send({ fingerprint: fpA, noForwarding: true });
+    assert.strictEqual(r.status, 409, JSON.stringify(r.body));
+  } finally { runner.read = origRead; }
+  r = await request(app).put('/api/servers/srv/users/bob/keys/options').send({ fingerprint: fpA, from: ['192.168.1.10/24'] });
+  assert.strictEqual(r.status, 400, 'checked before reading the server');
+});
