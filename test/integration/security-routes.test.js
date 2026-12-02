@@ -289,9 +289,8 @@ test('users: limited sudo does not count as an admin for the last-sudo-user guar
 });
 
 test('users: keys with a forced command (git hosting) do not count as a way in for the last-key guard', async () => {
-  const { utils } = require('ssh2');
-  const mine = utils.generateKeyPairSync('ed25519', { comment: 'me' }).public;
-  const gitKey = 'command="gitlab-shell key-1",no-port-forwarding ' + utils.generateKeyPairSync('ed25519').public;
+  const mine = validPublicKey('me');
+  const gitKey = 'command="gitlab-shell key-1",no-port-forwarding ' + validPublicKey('git');
   fixture = {
     passwd: ['root:x:0:0:root:/root:/bin/bash', 'deploy:x:1000:1000::/home/deploy:/bin/bash', 'git:x:1001:1001::/var/opt/gitlab:/bin/sh'].join('\n'),
     groups: 'sudo:x:27:deploy', shadow: 'root:!:\ndeploy:!:\ngit:!:', sshd: 'passwordauthentication no',
@@ -317,8 +316,14 @@ test('users: a limited-sudo user can be locked while one full admin remains', as
 
 // ---- phase 2: SSH login per user
 const { utils: sshUtils } = require('ssh2');
-const KEY_A = sshUtils.generateKeyPairSync('ed25519', { comment: 'bob' }).public;
-const KEY_B = sshUtils.generateKeyPairSync('ed25519', { comment: 'alice' }).public;
+// ssh2 sometimes generates an ed25519 key that parsePublicKey rightly rejects (~1 in 200, see
+// security/service.js generateKey) - keep generating until the key is a valid one, so tests do not flake.
+const validPublicKey = (comment) => {
+  for (let i = 0; i < 20; i++) { const k = sshUtils.generateKeyPairSync('ed25519', { comment }).public; if (P.parsePublicKey(k)) return k; }
+  throw new Error('could not generate a valid test key');
+};
+const KEY_A = validPublicKey('bob');
+const KEY_B = validPublicKey('alice');
 const SSH_FIXTURE = ({ dropin = 'PasswordAuthentication yes\n', sshver = 'OpenSSH_9.2p1 Debian-2', admins = 'deploy,alice' } = {}) => ({
   uid: '0', sshdT: 'port 22\npasswordauthentication yes\npermitrootlogin prohibit-password', include: 'Include /etc/ssh/sshd_config.d/*.conf',
   sshver, dropin, legacy: '',
@@ -617,9 +622,9 @@ test('review3: a rename that fails after usermod -l still moves DockGate keys an
 // ---- phase 4: sudo levels
 test('sudo level: services for bob; guards; same level is a no-op', async () => {
   fixture = PW_FIXTURE();
-  let r = await status('put', 'bob/sudo', { level: 'services' });
+  let r = await status('put', 'bob/sudo', { level: 'services', units: ['nginx'] });
   assert.strictEqual(r.status, 200, JSON.stringify(r.body));
-  assert.match(Buffer.from(/echo (\S+) \| base64 -d/.exec(cmds(ran.at(-1)))[1], 'base64').toString(), /^bob ALL=\(root\) NOPASSWD: \/usr\/bin\/systemctl start \*/m);
+  assert.match(Buffer.from(/echo (\S+) \| base64 -d/.exec(cmds(ran.at(-1)))[1], 'base64').toString(), /^bob ALL=\(root\) NOPASSWD: \/usr\/bin\/systemctl start nginx\.service/m);
   const before = ran.length;
   r = await status('put', 'bob/sudo', { level: 'none' });
   assert.deepEqual([r.status, r.body.unchanged], [200, true], 'bob has no sudo already');
@@ -627,7 +632,8 @@ test('sudo level: services for bob; guards; same level is a no-op', async () => 
     ['deploy', { level: 'password' }, /DockGate connects as this user - it needs full sudo without a password/],
     ['bob', { level: 'everything' }, /Sudo level must be/],
     ['root', { level: 'none' }, /root/],
-    ['alice', { level: 'services' }, /last admin/, PW_FIXTURE({ groups: 'sudo:x:27:alice' })],
+    ['alice', { level: 'services', units: ['nginx'] }, /last admin/, PW_FIXTURE({ groups: 'sudo:x:27:alice' })],
+    ['bob', { level: 'services' }, /pick at least one service/],
     ['git', { level: 'password' }, /git has no password/],
     ['bob', { level: 'nopasswd' }, /\/etc\/sudoers/, PW_FIXTURE({ sudol: '## bob\nUser bob may run the following commands on h:\n    (ALL) ALL', sudosrc: '/etc/sudoers:25:bob ALL=(ALL) ALL' })],
   ]) {
@@ -650,4 +656,22 @@ test('logs: let bob read logs, then stop; same state is a no-op', async () => {
   r = await status('put', 'bob/logs', { on: false });
   assert.match(cmds(ran.at(-1)), /gpasswd -d bob "\$g"/);
   assert.strictEqual((await status('put', 'bob/logs', { on: 'yes' })).status, 400);
+});
+
+// ---- phase 4 final review fixes
+test('review4: a services user is not an admin; narrowing group sudo warns about open sessions', async () => {
+  const svcLine = '    (root) NOPASSWD: /usr/bin/systemctl start nginx.service, /usr/bin/systemctl stop nginx.service, /usr/bin/systemctl restart nginx.service';
+  fixture = PW_FIXTURE({ groups: 'sudo:x:27:bob', sudol: `## alice\nUser alice may run the following commands on h:\n${svcLine}\n## bob\nUser bob may run the following commands on h:\n    (ALL : ALL) ALL`, sudosrc: '/etc/sudoers.d/90-dockgate-alice:2:alice ALL=(root) NOPASSWD: /usr/bin/systemctl start nginx.service\n/etc/sudoers:31:%sudo ALL=(ALL:ALL) ALL' });
+  let r = await status('put', 'bob/sudo', { level: 'none' });
+  assert.strictEqual(r.status, 400, 'alice (services only) does not count - bob is the last admin');
+  fixture = PW_FIXTURE({ groups: 'sudo:x:27:deploy,bob', sudol: '## bob\nUser bob may run the following commands on h:\n    (ALL : ALL) ALL', sudosrc: '/etc/sudoers:31:%sudo ALL=(ALL:ALL) ALL' });
+  r = await status('put', 'bob/sudo', { level: 'services', units: ['nginx'] });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.match(r.body.note, /next login - sessions bob already has open keep the old sudo until they end/);
+  assert.match(cmds(ran.at(-1)), /gpasswd -d bob sudo/);
+  fixture = PW_FIXTURE({ sudol: `## bob\nUser bob may run the following commands on h:\n${svcLine}`, sudosrc: '/etc/sudoers.d/90-dockgate-bob:2:bob ALL=(root) NOPASSWD: /usr/bin/systemctl start nginx.service' });
+  r = await status('put', 'bob/sudo', { level: 'services', units: ['nginx'] });
+  assert.strictEqual(r.body.unchanged, true, 'same units = no-op');
+  r = await status('put', 'bob/sudo', { level: 'services', units: ['nginx', 'redis'] });
+  assert.ok(!r.body.unchanged, 'other units = a change');
 });

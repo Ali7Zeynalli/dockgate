@@ -2,6 +2,16 @@
 
 ---
 
+## [2.93.27] - 2026-12-02
+
+### Fixed
+- **"Services only" sudo could do far more than restart services**: its `systemctl start *` rule also allowed targets (reboot, rescue, emergency), templates (`modprobe@...`), `debug-shell.service` (a root shell on the console), any option, and stopping ssh, fail2ban or the firewall. The level is now a list of services you name: exactly `start`, `stop` and `restart` of those, with ssh, fail2ban, the firewall, cron, targets and templates refused; a server without systemd is refused before anything changes.
+- **The check after setting a sudo level accepted a leftover rule** that DockGate cannot see (a `User_Alias`, LDAP, a line in /etc/sudoers): the user kept full sudo while DockGate said it was narrowed. Now "full, asks for the password" fails if any NOPASSWD rule remains, and "services" fails if any other rule remains, saying so.
+- Narrowing sudo that came from a group now says it takes effect at the user's next login (sessions already open keep group sudo until they end).
+- The Edit dialog saves the sudo level first and, when a later part fails, says which parts were already saved; *Read logs* is checked after the change and its help says the logs show every user's sudo commands and failed logins.
+
+---
+
 ## [2.93.26] - 2026-12-01
 
 ### Added

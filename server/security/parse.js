@@ -322,8 +322,20 @@ function parseSudoSources(text) {
   return out;
 }
 
-// DockGate's "services" level (plans SUDO_LEVELS): only systemctl start / stop / restart.
-const SERVICES_CMD_RE = /^\/(usr\/)?bin\/systemctl (start|stop|restart) \*$/;
+// DockGate's "services" level (plans SUDO_LEVELS): systemctl start / stop / restart of named .service units.
+const SERVICES_CMD_RE = /^\/(usr\/)?bin\/systemctl (start|stop|restart) ([A-Za-z0-9_][A-Za-z0-9_.-]*\.service)$/;
+/** The named units of a "services" rule, or null when the rule is anything else (wildcards, missing verbs). */
+function serviceUnitsOf(commands) {
+  if (!commands || !commands.length) return null;
+  const verbs = new Map();
+  for (const c of commands) {
+    const m = SERVICES_CMD_RE.exec(c);
+    if (!m) return null;
+    if (!verbs.has(m[3])) verbs.set(m[3], new Set());
+    verbs.get(m[3]).add(m[2]);
+  }
+  return [...verbs.values()].every(v => v.size === 3) ? [...verbs.keys()].sort() : null;
+}
 /**
  * The sudo level as Users & keys offers it: none | nopasswd | password | services | other (limited in another
  * way, or unknown because sudo -l gave nothing). listed: parseSudoList entry.
@@ -333,7 +345,7 @@ function sudoLevelOf(uid, listed, sources) {
   if (!listed) return sources.length ? 'other' : 'none';
   if (!listed.allowed) return 'none';
   if (listed.mode !== 'limited') return listed.mode;
-  return listed.commands.length && listed.commands.every(c => SERVICES_CMD_RE.test(c)) ? 'services' : 'other';
+  return serviceUnitsOf(listed.commands) ? 'services' : 'other';
 }
 
 /**
@@ -416,6 +428,7 @@ function usersState(sec, today = Math.floor(Date.now() / 86400000)) {
       sudo: uid === 0 || (listed ? listed.allowed : sudoSources.length > 0),
       sudoMode: listed ? listed.mode : null,
       sudoLevel: sudoLevelOf(uid, listed, sudoSources),
+      sudoUnits: (listed && listed.mode === 'limited' && serviceUnitsOf(listed.commands)) || [],
       sudoSources,
       docker: uid === 0 || inGroup('docker', name),
       logs: inGroup('adm', name) || inGroup('systemd-journal', name), // read logs without sudo

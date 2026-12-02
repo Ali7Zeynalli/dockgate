@@ -436,16 +436,19 @@ router.put('/:id/users/:name/sudo', send(async (req) => {
   if (!P.validExistingUsername(name)) throw P.httpError(400, 'Invalid username');
   const level = (req.body || {}).level;
   if (!['none', 'nopasswd', 'password', 'services'].includes(level)) throw P.httpError(400, 'Sudo level must be none, nopasswd, password or services');
+  const units = level === 'services' ? plans.serviceUnits((req.body || {}).units) : null; // named services only
   const st = await usersOf(row);
   const u = findUser(st, name);
   if (u.uid === 0) throw P.httpError(400, 'root always has full sudo');
   if (u.isConnection && level !== 'nopasswd') throw P.httpError(400, 'DockGate connects as this user - it needs full sudo without a password.');
-  if (level === u.sudoLevel) return { success: true, unchanged: true };
+  if (level === u.sudoLevel && (!units || units.join(' ') === (u.sudoUnits || []).join(' '))) return { success: true, unchanged: true };
   if ((level === 'none' || level === 'services') && isLastAdmin(st, u)) throw P.httpError(400, 'This is the last admin - at least one must keep full sudo.');
   if (level === 'password' && !u.hasPassword) throw P.httpError(400, `${name} has no password - sudo would ask for one. Set a password first.`);
-  await runOrThrow(row, plans.sudoLevelPlan(name, level, u.sudoSources || []), `Sudo for ${name}`); // /etc/sudoers source → 400
-  audit(req, row, 'user-sudo-level', { name, level });
-  return { success: true };
+  await runOrThrow(row, plans.sudoLevelPlan(name, level, u.sudoSources || [], { units }), `Sudo for ${name}`); // /etc/sudoers source → 400
+  audit(req, row, 'user-sudo-level', { name, level, units });
+  // sudo matches %group against a process's own groups: sessions open before the change keep group sudo.
+  const narrowedGroup = level !== 'nopasswd' && (u.sudoSources || []).some(s => s.kind === 'group');
+  return { success: true, note: narrowedGroup ? `Takes effect at ${name}'s next login - sessions ${name} already has open keep the old sudo until they end.` : undefined };
 }));
 
 // Read logs without sudo: groups adm + systemd-journal.

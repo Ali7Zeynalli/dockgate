@@ -745,18 +745,17 @@ test('sudo level: the rule DockGate writes for each level, checked with sudo -l'
   const content = (lvl) => Buffer.from(/echo (\S+) \| base64 -d/.exec(steps(lvl).at(-1).cmd)[1], 'base64').toString();
   assert.match(content('nopasswd'), /^bob ALL=\(ALL\) NOPASSWD:ALL$/m);
   assert.match(content('password'), /^bob ALL=\(ALL\) ALL$/m);
-  assert.match(content('services'), /^bob ALL=\(root\) NOPASSWD: \/usr\/bin\/systemctl start \*, \/usr\/bin\/systemctl stop \*, \/usr\/bin\/systemctl restart \*, \/bin\/systemctl start \*, \/bin\/systemctl stop \*, \/bin\/systemctl restart \*$/m);
   assert.match(steps('nopasswd').at(-1).cmd, /visudo -cf \/etc\/sudoers\.d\/90-dockgate-bob/);
   assert.match(steps('nopasswd').at(-1).cmd, /sudo -l -U bob 2>\/dev\/null \| grep -q 'NOPASSWD: ALL'/);
   assert.match(steps('password').at(-1).cmd, /grep -q '\(ALL\) ALL'/);
-  assert.match(steps('services').at(-1).cmd, /grep -q 'systemctl restart'/);
+  assert.match(steps('password').at(-1).cmd, /grep -q NOPASSWD && \{ echo/, 'no NOPASSWD may remain');
   assert.equal(steps('password').length, 1, 'no other sources, nothing to remove');
   const two = steps('password', [{ kind: 'group', group: 'sudo' }, { kind: 'file', path: '/etc/sudoers.d/90-cloud-init-users' }, { kind: 'dockgate' }]);
   assert.equal(two.length, 2);
   assert.match(two[0].cmd, /gpasswd -d bob sudo/);
   assert.match(two[0].cmd, /90-cloud-init-users\.dockgate-bak/);
   assert.doesNotMatch(two[0].cmd, /rm -f \/etc\/sudoers\.d\/90-dockgate-bob|is not allowed/, 'keeps DockGate\'s file, no not-allowed check');
-  assert.throws(() => steps('services', [{ kind: 'sudoers', path: '/etc/sudoers' }]), e => e.statusCode === 400);
+  assert.throws(() => plans.sudoLevelPlan('bob', 'services', [{ kind: 'sudoers', path: '/etc/sudoers' }], { units: ['nginx'] }), e => e.statusCode === 400);
   assert.match(steps('none', [{ kind: 'group', group: 'sudo' }])[0].cmd, /is not allowed/, 'none = revoke');
   assert.throws(() => steps('everything'), e => e.statusCode === 400);
 });
@@ -768,7 +767,7 @@ test('logs access: adm and systemd-journal, only the groups that exist', () => {
 });
 
 test('sudo level: read from sudo -l - nopasswd, password, services, other, none; logs from groups', () => {
-  const svc = '    (root) NOPASSWD: /usr/bin/systemctl start *, /usr/bin/systemctl stop *, /usr/bin/systemctl restart *, /bin/systemctl start *, /bin/systemctl stop *, /bin/systemctl restart *';
+  const svc = '    (root) NOPASSWD: /usr/bin/systemctl start nginx.service, /usr/bin/systemctl stop nginx.service, /usr/bin/systemctl restart nginx.service, /bin/systemctl start nginx.service, /bin/systemctl stop nginx.service, /bin/systemctl restart nginx.service';
   const out = ['@@passwd', ...['a', 'b', 'c', 'd', 'e'].map((n, i) => `${n}:x:${1000 + i}:${1000 + i}::/home/${n}:/bin/bash`),
     '@@groups', 'adm:x:4:a', 'systemd-journal:x:101:c', '@@sudol',
     '## a', 'User a may run the following commands on h:', '    (ALL) NOPASSWD: ALL',
@@ -779,4 +778,38 @@ test('sudo level: read from sudo -l - nopasswd, password, services, other, none;
   const by = Object.fromEntries(P.usersState(P.sections(out), 20000).users.map(u => [u.name, u]));
   assert.deepEqual(['a', 'b', 'c', 'd', 'e'].map(n => by[n].sudoLevel), ['nopasswd', 'password', 'services', 'other', 'none']);
   assert.deepEqual(['a', 'b', 'c', 'd', 'e'].map(n => by[n].logs), [true, false, true, false, false]);
+});
+
+// ---------------------------------------------------------------- phase 4 final review fixes
+test('review4: services = named units only - exact commands, no wildcard, templates, targets or critical units', () => {
+  const plan = plans.sudoLevelPlan('bob', 'services', [], { units: ['nginx', 'php8.2-fpm.service'] });
+  const write = plan.steps.at(-1).cmd;
+  const content = Buffer.from(/echo (\S+) \| base64 -d/.exec(write)[1], 'base64').toString();
+  for (const c of ['/usr/bin/systemctl restart nginx.service', '/bin/systemctl stop php8.2-fpm.service', '/usr/bin/systemctl start php8.2-fpm.service']) assert.ok(content.includes(c), c);
+  assert.ok(!content.includes('*'), 'no wildcard');
+  assert.match(plan.steps[0].cmd, /command -v systemctl >\/dev\/null 2>&1 \|\| \{ echo "this server has no systemd/, 'checked before any source is removed');
+  for (const bad of [[], ['a@b'], ['rescue.target'], ['ssh'], ['sshd.service'], ['debug-shell'], ['fail2ban'], ['ufw'], ['nft ables'], ['-H']]) {
+    assert.throws(() => plans.sudoLevelPlan('bob', 'services', [], { units: bad }), e => e.statusCode === 400, JSON.stringify(bad));
+  }
+});
+
+test('review4: the check after writing fails when sudo still allows more than the level', () => {
+  const svc = plans.sudoLevelPlan('bob', 'services', [], { units: ['nginx'] }).steps.at(-1).cmd;
+  assert.match(svc, /sed -n '\/may run the following\/,\$p' \| grep -E '\^\[\[:space:\]\]\+\\\(' \| grep -vq 'NOPASSWD: \/usr\/bin\/systemctl' && \{ echo "sudo for bob still allows more than these services/);
+  assert.match(svc, /other sudo sources were already removed/, 'the error says what already happened');
+});
+
+test('review4: services level and units are read back; a wildcard rule is other', () => {
+  const head = ['@@passwd', 'a:x:1000:1000::/home/a:/bin/bash', 'b:x:1001:1001::/home/b:/bin/bash', '@@groups', '', '@@sudol'];
+  const st = P.usersState(P.sections([...head,
+    '## a', 'User a may run the following commands on h:', '    (root) NOPASSWD: /usr/bin/systemctl start nginx.service, /usr/bin/systemctl stop nginx.service, /usr/bin/systemctl restart nginx.service, /bin/systemctl start nginx.service, /bin/systemctl stop nginx.service, /bin/systemctl restart nginx.service',
+    '## b', 'User b may run the following commands on h:', '    (root) NOPASSWD: /usr/bin/systemctl start *, /usr/bin/systemctl restart *'].join('\n')), 20000);
+  const by = Object.fromEntries(st.users.map(u => [u.name, u]));
+  assert.deepEqual([by.a.sudoLevel, [...by.a.sudoUnits]], ['services', ['nginx.service']]);
+  assert.equal(by.b.sudoLevel, 'other', 'the old wildcard rule is not DockGate\'s services level');
+});
+
+test('review4: logs access fails clearly when the user did not get / lose the groups', () => {
+  assert.match(plans.logsAccessPlan('bob', true).steps[0].cmd, /id -nG bob \| grep -qwE 'adm\|systemd-journal' \|\| \{ echo "bob is not in adm or systemd-journal/);
+  assert.match(plans.logsAccessPlan('bob', false).steps[0].cmd, /id -nG bob \| grep -qwE 'adm\|systemd-journal' && \{ echo "bob is still in/);
 });
