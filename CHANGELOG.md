@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.63] - 2026-12-02
+
+### Fixed
+- **Sync all / Pull all reached projects of other servers.** They took every Git project DockGate keeps, whichever server it belongs to, while saying "on this server". They now act only on the projects of the server they are run for.
+
+---
+
 ## [2.93.62] - 2026-12-02
 
 ### Fixed

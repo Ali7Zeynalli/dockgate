@@ -229,3 +229,18 @@ test('sync all: a clean project is updated, a diverged one is skipped with the r
   assert.strictEqual(step.status, 'skipped', JSON.stringify(job.steps));
   assert.match(job.log, /\[all2\] skipped: .*own changes or commits/);
 });
+
+// ---------------------------------------------------------------- task 4: Sync all / Pull all only on their server
+test('sync all / pull all with another server in the header do not touch this host\'s projects', async () => {
+  const p = managedGitProject('scope1');
+  p.push('v2\n');
+  dockerService.setActiveServer('srvb');
+  remoteActive = true;
+  try {
+    for (const route of ['/git-sync-all', '/git-pull-all']) {
+      const r = await request(app).post('/api/compose' + route).send({});
+      if (r.status === 200 && r.body.jobId) await waitJob(r.body.jobId);
+      assert.strictEqual(p.head(), p.c1, `${route}: the local project was not updated from server B's list (${r.status} ${JSON.stringify(r.body).slice(0, 200)})`);
+    }
+  } finally { dockerService.setActiveServer('local'); }
+});

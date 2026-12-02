@@ -2561,10 +2561,16 @@ async function getAllGitProjects(activeId, server) {
     }
   } catch (e) { }
 
-  // 2. Stopped / down projects in COMPOSE_DIR
+  // 2. Stopped / down projects in COMPOSE_DIR - only those recorded for THIS server (the folder holds every
+  //    server's projects; Sync all / Pull all must not reach into another server's - Deploy Phase 0).
   if (fs.existsSync(COMPOSE_DIR)) {
     for (const name of fs.readdirSync(COMPOSE_DIR)) {
       if (!validateProjectName(name) || seenNames.has(name)) continue;
+      const gm = readGitMeta(name), dm = readDeployMeta(name);
+      const remoteMode = (gm && gm.deployMode === 'remote') || (dm && dm.mode === 'remote');
+      // an old remote record without a serverId belongs to the active server (as resolveProjectGitContext reads it)
+      const recorded = (gm && gm.serverId) || (dm && dm.serverId) || (remoteMode ? activeId : 'local');
+      if (recorded !== (activeId || 'local')) continue;
       seenNames.add(name);
       candidates.push(name);
     }
