@@ -50,9 +50,11 @@ function fleetCellHtml(c) {
   return `${escapeHtml(role)}${c.locked ? ' ' + UI.pill('bad', 'locked') : ''}${c.isConnection ? ' ' + UI.pill('info', 'DockGate') : ''}<div class="ui-sub">${c.keys} key${c.keys === 1 ? '' : 's'}</div>`;
 }
 
+/** A column head: the server name; a locked server gets a button that opens it (where its password is asked). */
 function fleetColumnHead(c) {
-  const note = c.status === 'locked' ? UI.pill('warn', 'locked') : c.status === 'error' ? UI.pill('bad', 'unreadable') : '';
-  return `${escapeHtml(c.name)}${note ? ' ' + note : ''}`;
+  if (c.status === 'locked') return `${escapeHtml(c.name)} ${UI.btn('locked - open', `data-open="${escapeHtml(c.id)}" title="This server needs its access password in this session - open it to type it" aria-label="${escapeHtml(c.name)} needs its access password - open it"`)}`;
+  if (c.status === 'error') return `${escapeHtml(c.name)} ${UI.pill('bad', 'unreadable')}`;
+  return escapeHtml(c.name);
 }
 
 async function renderFleetUsersInto(el) {

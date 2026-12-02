@@ -70,6 +70,9 @@ function rowsFor(ids) {
   return [...new Set(ids)].map(id => { const r = all.get(id); if (!r) throw P.httpError(400, `Unknown server: ${id}`); return r; });
 }
 
+/** Why DockGate will not touch a user with this name (it would go into shell commands), or null. */
+const nameRefusal = (name) => (P.validExistingUsername(name) ? null : `DockGate cannot change a user named ${name} (not a plain user name)`);
+
 const short = (e) => String((e && e.message) || e).trim().split('\n').slice(-2).join(' ');
 
 /**
@@ -81,6 +84,8 @@ function addKey(rows, { key, user, isUnlocked, audit }) {
     const name = user || row.username;
     const r = { serverId: row.id, serverName: row.name || row.id, user: name };
     if (!isUnlocked(row.id)) return { ...r, status: 'locked' };
+    const badName = nameRefusal(name); // the connection user comes from DockGate's own record, not the request
+    if (badName) return { ...r, status: 'refused', message: badName };
     const srv = await readOne(row);
     if (srv.status !== 'ok') return { ...r, status: 'error', message: srv.error };
     const u = srv.users.find(x => x.name === name);
@@ -100,7 +105,7 @@ async function findKey(rows, { fingerprint, isUnlocked }) {
   for (const srv of servers.filter(s => s.status === 'ok')) {
     for (const u of srv.users) {
       const k = u.keys.find(x => x.fingerprint === fingerprint);
-      if (k) found.push({ serverId: srv.id, serverName: srv.name, user: u.name, comment: k.comment || '', refused: svc.keyRemovalRefusal(srv, k) });
+      if (k) found.push({ serverId: srv.id, serverName: srv.name, user: u.name, comment: k.comment || '', refused: nameRefusal(u.name) || svc.keyRemovalRefusal(srv, k) });
     }
   }
   return { fingerprint, found, servers: servers.map(s => ({ id: s.id, name: s.name, status: s.status, ...(s.error ? { error: s.error } : {}) })) };
@@ -112,12 +117,17 @@ async function findKey(rows, { fingerprint, isUnlocked }) {
  * audit(row, details) is called once per removal.
  */
 async function removeKey(targets, { fingerprint, isUnlocked, audit }) {
+  // one place once: a repeated { serverId, user } would only fail with "Key not found" after the first removal
+  const seen = new Set();
+  targets = targets.filter(t => { const k = `${t.serverId}\n${t.user}`; if (seen.has(k)) return false; seen.add(k); return true; });
   const rows = rowsFor(targets.map(t => t.serverId));
   const perServer = await mapLimit(rows, FLEET_CONCURRENCY, async (row) => {
     const out = [];
     for (const t of targets.filter(x => x.serverId === row.id)) {
       const r = { serverId: row.id, serverName: row.name || row.id, user: t.user };
       if (!isUnlocked(row.id)) { out.push({ ...r, status: 'locked' }); continue; }
+      const badName = nameRefusal(t.user);
+      if (badName) { out.push({ ...r, status: 'refused', message: badName }); continue; } // never reaches a shell command
       try {
         const st = svc.usersFromSections(row, P.sections(await runner.read(svc.cfgOf(row), plans.READ_USERS)));
         const u = st.users.find(x => x.name === t.user);

@@ -858,6 +858,15 @@ test('sftp rule: the Match block DockGate writes, read back; a hand-written Forc
   assert.match(plan.steps.find(s => /effective SSH rules/.test(s.label)).cmd, /grep -qx 'forcecommand internal-sftp'/);
 });
 
+test('sftp rule: a hand-written block that only starts like DockGate\'s (internal-sftp with arguments) is kept, not rewritten', () => {
+  const text = ['Match User bob', '    ForceCommand internal-sftp -d /srv/up -u 0027', '    AllowTcpForwarding no', '    X11Forwarding no', '    PermitTTY no', ''].join('\n');
+  const parsed = P.parseAccessConf(text);
+  assert.deepEqual(parsed.userRules, {}, 'not read as DockGate\'s sftp rule');
+  assert.match(P.buildAccessConf(parsed), /^ {4}ForceCommand internal-sftp -d \/srv\/up -u 0027$/m, 'arguments survive the next write');
+  // DockGate's own block with other spacing is still DockGate's
+  assert.deepEqual(P.parseAccessConf('Match User sam\n\tForceCommand   internal-sftp\n  AllowTcpForwarding no\n  X11Forwarding no\n  PermitTTY no\n').userRules, { sam: 'sftp' });
+});
+
 // ---------------------------------------------------------------- phase 7: offboard
 test('offboard plan: lock, end sessions, remove keys (comments kept, backup), revoke sudo, docker, logs - in that order', () => {
   const plan = plans.offboardPlan('bob', { sources: [{ kind: 'group', group: 'sudo' }], docker: true, logs: true });

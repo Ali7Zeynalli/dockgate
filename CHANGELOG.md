@@ -2,6 +2,62 @@
 
 ---
 
+## [2.93.58] - 2026-12-02
+
+### Fixed
+- **Servers > Users > Remove a key: the same place sent twice reported a false failure** ("Key not found" after the first removal). Each place is now handled once.
+
+---
+
+## [2.93.57] - 2026-12-02
+
+### Fixed
+- **Servers > Users > Add a key: the user DockGate connects as is checked like any typed name** before it goes into a command; a name that is not a plain user name is refused on that server.
+
+---
+
+## [2.93.56] - 2026-12-02
+
+### Changed
+- **Servers > Users: a locked server's column now opens it from its heading.** The heading has a **locked - open** button (it says the server needs its access password in this session); before, only the note under the table had the link.
+
+---
+
+## [2.93.55] - 2026-12-02
+
+### Fixed
+- **Help: Servers > Users was missing from the guide.** The Servers page of the guide now has a Users section (the table, Add a key..., Remove a key..., what is never removed, locked and unreadable servers) and its errors with fixes; the access password notes say it covers Servers > Users too.
+
+---
+
+## [2.93.54] - 2026-12-02
+
+### Fixed
+- **Servers > Users > Remove a key: one odd user name stopped the whole removal.** A place whose user has a name DockGate does not touch (e.g. `host$`) is now shown as refused in the search, and if it is sent anyway only that place fails - the others are still removed.
+
+---
+
+## [2.93.53] - 2026-12-02
+
+### Fixed
+- **A hand-written SFTP block lost its arguments.** A `Match User` block written by hand with `ForceCommand internal-sftp -d /srv/up -u 0027` and the other three SFTP lines was read as DockGate's own SFTP rule, so the next SSH rule change rewrote it without `-d` / `-u`. Blocks are now compared line by line in full; such a block is kept exactly as written.
+
+---
+
+## [2.93.52] - 2026-12-02
+
+### Fixed
+- **Edit: choosing a role for a user whose sudo comes from /etc/sudoers silently kept that sudo.** The dialog now says that the user keeps full sudo (DockGate does not edit /etc/sudoers), that the rest of the role is applied, and that the sudo line is removed with visudo.
+
+---
+
+## [2.93.51] - 2026-12-02
+
+### Fixed
+- **Add user: the Sudo and Docker switches could say something other than what the role applied.** With a role chosen, the switches were still clickable but ignored (Admin with Sudo switched off still got passwordless sudo). A role now sets the switches to its values and locks them; Custom unlocks them.
+
+---
+
 ## [2.93.50] - 2026-12-02
 
 ### Fixed

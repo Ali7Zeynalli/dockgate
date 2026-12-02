@@ -140,7 +140,8 @@ function parseAccessConf(text) {
     if (!block) return;
     const mu = /^Match\s+User\s+(\S+)$/.exec(block.head);
     const pw = block.lines.find(([k]) => k === 'PasswordAuthentication');
-    const asText = block.lines.map(([k, v]) => `${k} ${v}`).join('\n');
+    // whole lines (spacing normalised), not key + first word: "ForceCommand internal-sftp -d /srv" is someone else's
+    const asText = block.lines.map(([, , raw]) => raw.replace(/\s+/g, ' ')).join('\n');
     if (mu && validExistingUsername(mu[1]) && pw && block.lines.every(([k]) => MANAGED_MATCH_KEYS.has(k))) s.userRules[mu[1]] = pw[1] === 'yes' ? 'password' : 'keys';
     else if (mu && validExistingUsername(mu[1]) && asText === SFTP_BLOCK.join('\n')) s.userRules[mu[1]] = 'sftp'; // exactly DockGate's block
     else s.keptBlocks.push([block.head, ...block.lines.map(([, , raw]) => `    ${raw}`)].join('\n'));

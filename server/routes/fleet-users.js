@@ -46,7 +46,8 @@ router.post('/keys/remove', send(async (req) => {
   const targets = Array.isArray(b.targets) ? b.targets : [];
   if (!targets.length) throw P.httpError(400, 'Choose at least one place to remove the key from');
   for (const t of targets) {
-    if (!t || typeof t.serverId !== 'string' || !P.validExistingUsername(t.user)) throw P.httpError(400, 'Each target needs a server and a valid username');
+    // a name DockGate cannot use fails only its own target (fleet.removeKey), not the whole request
+    if (!t || typeof t.serverId !== 'string' || typeof t.user !== 'string' || !t.user) throw P.httpError(400, 'Each target needs a server and a user');
   }
   return { results: await fleet.removeKey(targets, { fingerprint, isUnlocked: unlockedFor(req), audit: auditFor(req, 'user-key-remove') }) };
 }));

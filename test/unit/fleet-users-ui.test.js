@@ -5,10 +5,10 @@ const assert = require('node:assert/strict');
 const fs = require('fs'); const vm = require('vm'); const path = require('path');
 
 function load() {
-  const ctx = { console, escapeHtml: (s) => String(s) };
+  const ctx = { console, escapeHtml: (s) => String(s), UI: { pill: (l, t) => `<pill ${l}>${t}</pill>`, btn: (label, attrs = '') => `<button ${attrs}>${label}</button>` } };
   vm.createContext(ctx);
   const src = ['server-security.js', 'fleet-users.js'].map(f => fs.readFileSync(path.join(__dirname, '../../public/js', f), 'utf8')).join('\n;\n');
-  vm.runInContext(src + '\n;this.buildUserMatrix = buildUserMatrix; this.fleetResultText = fleetResultText;', ctx);
+  vm.runInContext(src + '\n;this.buildUserMatrix = buildUserMatrix; this.fleetResultText = fleetResultText; this.fleetColumnHead = fleetColumnHead;', ctx);
   return ctx;
 }
 
@@ -55,4 +55,16 @@ test('fleet results: each status has a short text', () => {
   assert.equal(fleetResultText({ status: 'skipped', message: 'no user bob on this server' }), 'skipped: no user bob on this server');
   assert.equal(fleetResultText({ status: 'refused', message: 'DockGate uses this key' }), 'refused: DockGate uses this key');
   assert.equal(fleetResultText({ status: 'error', message: 'boom' }), 'failed: boom');
+});
+
+test('fleet matrix: a locked server\'s column head opens the server and says why; an unreadable one says so', () => {
+  const { fleetColumnHead } = load();
+  const locked = fleetColumnHead({ id: 'c', name: 'Gamma', status: 'locked' });
+  assert.match(locked, /^Gamma /);
+  assert.match(locked, /<button [^>]*data-open="c"/);
+  assert.match(locked, /needs its access password/);
+  const bad = fleetColumnHead({ id: 'd', name: 'Delta', status: 'error', error: 'x' });
+  assert.match(bad, /unreadable/);
+  assert.doesNotMatch(bad, /data-open/);
+  assert.equal(fleetColumnHead({ id: 'a', name: 'Alpha', status: 'ok' }), 'Alpha');
 });

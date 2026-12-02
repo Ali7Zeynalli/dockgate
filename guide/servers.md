@@ -1,4 +1,4 @@
-# Servers > Servers, SSH keys, Edge agent
+# Servers > Servers, Users, SSH keys, Edge agent
 
 > **Where:** sidebar **Servers**
 
@@ -29,9 +29,25 @@ Edit, remove and Docker access of a server are in its console -> **Settings**. A
 **How the access password works.** It is asked once per DockGate session (this browser, this login):
 
 - Switching to the server, opening its Server Console, or any page that works on it while it is the server in use (Containers, Compose, Proxies & SSL, Files ...) asks for it if this session has not typed it yet.
-- It covers every way in: the pages, the Server Console APIs (`/api/servers/<id>/...`), and live streams - terminals, logs, stats, events, builds.
+- It covers every way in: the pages, the Server Console APIs (`/api/servers/<id>/...`), live streams - terminals, logs, stats, events, builds - and **Servers > Users** (a server this session has not unlocked is listed there but not read or changed).
 - After it is typed, this session can use the server for 12 hours. Signing out, another browser or login, and a DockGate restart ask again. One person unlocking it does not unlock it for anyone else.
 - The health numbers on the dashboards (CPU, memory, disk, alerts) are shown without it.
+
+---
+
+## Users
+
+Every user that can log in, on every SSH server, in one table: users as rows, servers as columns. A cell shows the **role** the user's rights match (Admin, Developer, Logs reader, SFTP only, or Custom), **locked**, how many SSH keys it has, and **DockGate** for the user DockGate connects as. **-** means there is no such user on that server. Change one user on its own server in **Server > Security > Users & keys**.
+
+Readable servers come first. A server with an **access password** that this session has not typed shows **locked** and is neither read nor changed (**Open server** asks for the password); a server that cannot be reached shows **unreadable** with the reason. The others still work.
+
+| Action | What it does |
+|---|---|
+| **Add a key...** | Paste a **public** key, choose the user - **the user DockGate connects as on each server**, or **this user** by name - and tick the servers. Each server answers on its own: *added*, *already there*, *skipped* (no such user: no user is created), *needs its access password* or *failed* with the reason |
+| **Remove a key...** | Paste the key's **fingerprint** (`SHA256:...`) or the public key and **Find**: every server and user that has it is listed. Untick what should stay, **Remove**, confirm. Each place answers on its own: *removed*, *refused* or *failed* |
+| **Refresh** | Reads every server again |
+
+What is never removed, on any server: the key **DockGate connects with**, and the **last key that can log in while password login is off** (that would lock everyone out). Such places are listed but cannot be ticked. Every change is in the **Audit log** ([Logs & events](observe.md#audit-log)) for that server, like a change made in Users & keys, so account alerts do not report it as a change outside DockGate.
 
 ---
 
@@ -90,6 +106,12 @@ Installs and updates run as **agent jobs** with a log; closing the window does n
 | `Host key mismatch - this server presented a different SSH host key than the one DockGate pinned. ...` | The server's host key changed | If you rebuilt or reinstalled the server, re-trust it in **Server > Security > Access & SSH**. Otherwise do not connect (possible man-in-the-middle) |
 | `Current access password is incorrect - cannot change or remove this server` | The server has an access password | Enter the right one |
 | `SSH key not found` | The key was deleted | Pick another key |
+| Users: a column shows **locked** | The server has an access password this session has not typed | **Open server**, type it, come back and **Refresh** |
+| Users: a column shows **unreadable** | DockGate could not reach the server or read its users (the reason is under the table) | Check the server is up and DockGate's login works (**Test** in its Settings) |
+| Users > Add a key: *skipped: no user ... on this server* | That user does not exist there | Create it on that server first (**Server > Security > Users & keys**), or pick other servers |
+| Users > Remove a key: *refused: DockGate uses this key to connect* | Removing it would cut DockGate off | Give DockGate another key first (**Server > Security > Access & SSH**) |
+| Users > Remove a key: *refused: Password login is off and this is the last key* | It is the last way in | Add another key or turn password login on first |
+| Users > Remove a key: *refused: DockGate cannot change a user named ...* | The name is not a plain user name, so DockGate does not put it into commands | Remove the key on that server by hand |
 | *No notification channel is set up yet, so the agent installs in metrics-only mode.* | No channel | Set up Telegram, email or a webhook first |
 | The Edge agent's memory looks high (e.g. 26 %) | The percentage is of the agent's **own limit of 96 MB** (and 0.25 CPU), not of the server - about 25 MB. It can not use more than its limit | Nothing to do |
 | Edge agent: **Moved to Swarm** | The agent container was moved to Swarm (docker run > Swarm, before DockGate kept its own containers out). DockGate can not find, update or command it that way | **Update** - DockGate removes that Swarm service and runs the agent as a container on the server again |
