@@ -436,6 +436,17 @@ function roleSwitches(key) {
   const r = ROLES[key];
   return r ? { sudo: r.level === 'nopasswd', docker: r.docker } : null;
 }
+/**
+ * Edit: the note shown when a role cannot be fully applied because the user's sudo comes from /etc/sudoers
+ * (DockGate never edits that file): the role's Docker / logs / SSH are applied, the sudo stays. null = no note.
+ */
+function roleSudoNote(u, key) {
+  const r = ROLES[key];
+  if (!r || !u.sudo || !(u.sudoSources || []).some(x => x.kind === 'sudoers')) return null;
+  const now = u.sudoLevel || 'nopasswd';
+  if (now === r.level) return null;
+  return `${u.name} keeps full sudo: it comes from /etc/sudoers, which DockGate does not edit. The rest of the role is applied; remove that line with visudo for the sudo part.`;
+}
 /** The role a user's rights match, 'custom' when none, null for root. */
 function roleOf(u) {
   if (u.uid === 0) return null;
@@ -727,7 +738,7 @@ function openUserPerms(serverId, u, reload, perUserSsh) {
   if (u.sudoLevel === 'other') LEVELS.push(['other', 'Custom (set outside DockGate) - kept']);
   const m = showModal(`Permissions, ${escapeHtml(u.name)}`, `
     <div class="ui-field" style="padding:8px 0"><label for="up-role">Role</label><select class="select" id="up-role"${u.isConnection ? ' disabled' : ''}>${[['custom', 'Custom (set the fields below)'], ...Object.entries(ROLES).map(([k, r]) => [k, `${r.label} - ${r.help}`])].map(([k, l]) => `<option value="${k}" ${k === roleOf(u) ? 'selected' : ''}>${escapeHtml(l)}</option>`).join('')}</select>
-      <span class="ui-help">A role fills the fields below; Save applies them.</span></div>
+      <span class="ui-help">A role fills the fields below; Save applies them.</span><div data-role-note></div></div>
     <div class="ui-field" style="padding:8px 0"><label for="up-level">Sudo</label><select class="select" id="up-level"${fromSudoers || u.isConnection ? ' disabled' : ''}>${LEVELS.map(([k, l]) => `<option value="${k}" ${k === (u.sudoLevel || (u.sudo ? 'nopasswd' : 'none')) ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <span class="ui-help">${u.isConnection ? 'DockGate connects as this user - it keeps full sudo without a password.' : sudoDesc}</span></div>
     <div class="ui-field" data-units ${u.sudoLevel === 'services' ? '' : 'hidden'}><label for="up-units">Services (names, comma separated)</label><input class="input" id="up-units" value="${escapeHtml(unitsNow)}" placeholder="nginx, php8.2-fpm" spellcheck="false" style="width:100%;font-family:var(--font-mono)">
@@ -744,6 +755,8 @@ function openUserPerms(serverId, u, reload, perUserSsh) {
   const setSsh = (mode) => { sshMode = mode; ov.querySelectorAll('[data-ssh]').forEach(x => x.setAttribute('aria-pressed', x.dataset.ssh === mode)); };
   ov.querySelectorAll('[data-ssh]').forEach(b => b.onclick = () => setSsh(b.dataset.ssh));
   ov.querySelector('#up-role').addEventListener('change', (e) => {
+    const note = roleSudoNote(u, e.target.value);
+    ov.querySelector('[data-role-note]').innerHTML = note ? `<div class="insight-card warning" style="margin-top:6px">${escapeHtml(note)}</div>` : '';
     const r = ROLES[e.target.value];
     if (!r) return;
     if (!fromSudoers) ov.querySelector('#up-level').value = r.level;

@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.52] - 2026-12-02
+
+### Fixed
+- **Edit: choosing a role for a user whose sudo comes from /etc/sudoers silently kept that sudo.** The dialog now says that the user keeps full sudo (DockGate does not edit /etc/sudoers), that the rest of the role is applied, and that the sudo line is removed with visudo.
+
+---
+
 ## [2.93.51] - 2026-12-02
 
 ### Fixed

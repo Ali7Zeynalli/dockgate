@@ -8,7 +8,7 @@ function load() {
   const ctx = { console, escapeHtml: (s) => String(s) };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../public/js/server-security.js'), 'utf8') +
-    '\n;this.sudoRoleText = sudoRoleText; this.sudoSourceText = sudoSourceText; this.sshLoginText = sshLoginText; this.accountNotes = accountNotes; this.sinceText = sinceText; this.loginResultText = loginResultText; this.keyBadges = keyBadges; this.roleOf = roleOf; this.roleSwitches = roleSwitches;', ctx);
+    '\n;this.sudoRoleText = sudoRoleText; this.sudoSourceText = sudoSourceText; this.sshLoginText = sshLoginText; this.accountNotes = accountNotes; this.sinceText = sinceText; this.loginResultText = loginResultText; this.keyBadges = keyBadges; this.roleOf = roleOf; this.roleSwitches = roleSwitches; this.roleSudoNote = roleSudoNote;', ctx);
   return ctx;
 }
 
@@ -107,4 +107,15 @@ test('add user: a role fills the Sudo / Docker switches (and locks them); Custom
   assert.deepEqual({ ...roleSwitches('sftp') }, { sudo: false, docker: false });
   assert.equal(roleSwitches('custom'), null);
   assert.equal(roleSwitches('nope'), null);
+});
+
+test('edit: a role on a user whose sudo comes from /etc/sudoers says that sudo stays', () => {
+  const { roleSudoNote } = load();
+  const fromSudoers = { name: 'bob', uid: 1001, sudo: true, sudoLevel: 'password', sudoSources: [{ kind: 'sudoers', path: '/etc/sudoers' }] };
+  assert.match(roleSudoNote(fromSudoers, 'developer'), /bob keeps full sudo.*\/etc\/sudoers.*visudo/);
+  assert.match(roleSudoNote(fromSudoers, 'admin'), /keeps/, 'admin wants nopasswd, the sudoers line asks for a password');
+  assert.equal(roleSudoNote({ ...fromSudoers, sudoLevel: 'nopasswd' }, 'admin'), null, 'already what the role wants');
+  assert.equal(roleSudoNote(fromSudoers, 'custom'), null);
+  assert.equal(roleSudoNote({ ...fromSudoers, sudoSources: [{ kind: 'group', group: 'sudo' }] }, 'developer'), null, 'DockGate can change group sudo');
+  assert.equal(roleSudoNote({ name: 'eve', uid: 1002, sudo: false, sudoLevel: 'none', sudoSources: [] }, 'logs'), null);
 });
