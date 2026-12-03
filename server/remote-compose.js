@@ -116,6 +116,24 @@ async function removeRemoteKey(server, keyId) {
   } catch (e) { }
 }
 
+/**
+ * The shell line that runs `git args` in cwd as the owner of its .git (sudo -n -H -u: the owner's own HOME and config).
+ * An access token comes on stdin and goes to a 0600 file only the owner reads (GIT_CONFIG_PARAMETERS names it), a deploy
+ * key to a copy the owner reads; both are removed after. Exit 97: no passwordless sudo to that user.
+ */
+function gitAsOwnerLine(cwd, gitArgs, { cred = null, remoteKey = null } = {}) {
+  const GC = require('./git-cred');
+  const tag = require('crypto').randomBytes(6).toString('hex');
+  const credFile = `/tmp/dg-git-${tag}`, keyFile = `/tmp/dg-key-${tag}`;
+  const ssh = `ssh ${remoteKey ? `-i ${keyFile} -o IdentitiesOnly=yes ` : ''}-o BatchMode=yes -o StrictHostKeyChecking=accept-new`;
+  return `cd ${shq(cwd)} || exit 1; o=$(stat -c %U .git 2>/dev/null || stat -c %U .); `
+    + `{ [ -n "$o" ] && [ "$o" != "$(id -un)" ] && sudo -n -H -u "$o" true 2>/dev/null; } || exit 97; umask 077; `
+    + (cred ? `${GC.READ} printf '%s\n%s\n%s\n' "$DG_GIT_HOST" "$DG_GIT_USER" "$DG_GIT_TOKEN" > ${credFile} && sudo -n chown "$o" ${credFile} || exit 1; ` : '')
+    + (remoteKey ? `cp ${remoteKey} ${keyFile} && sudo -n chown "$o" ${keyFile} || exit 1; ` : '')
+    + `sudo -n -H -u "$o" env GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=${shq(ssh)}${cred ? ` GIT_CONFIG_PARAMETERS=${shq(GC.configParams(credFile))}` : ''} git ${gitArgs.map(shq).join(' ')}; `
+    + `rc=$?; sudo -n rm -f ${credFile} ${keyFile}; exit $rc`;
+}
+
 // Run a git command natively on the remote host with the specified SSH deploy key (if any)
 async function runGitOnRemote(server, keyId, cwd, gitArgs, onData, cred = null) {
   const hasGit = await checkGitAvailable(server);
@@ -125,8 +143,9 @@ async function runGitOnRemote(server, keyId, cwd, gitArgs, onData, cred = null) 
     throw e;
   }
   let env = 'GIT_TERMINAL_PROMPT=0';
+  let remoteKey = null;
   if (keyId) {
-    const remoteKey = await ensureRemoteKey(server, keyId);
+    remoteKey = await ensureRemoteKey(server, keyId);
     const sshCmd = `ssh -i ${remoteKey} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new`;
     env += ` GIT_SSH_COMMAND=${shq(sshCmd)}`;
   } else {
@@ -141,7 +160,13 @@ async function runGitOnRemote(server, keyId, cwd, gitArgs, onData, cred = null) 
   // an access token (git-cred): read from stdin, given to git by DockGate's credential helper - not in the command
   const GC = require('./git-cred');
   if (cred) cmd = GC.remote(cmd, cred).cmd;
-  const r = await execRemote(server, cmd, onData, { stdin: GC.stdin(cred) });
+  let r = await execRemote(server, cmd, onData, { stdin: GC.stdin(cred) });
+  // git refuses a checkout of another user ("dubious ownership"): run it again as that user, when the SSH user may
+  // (passwordless sudo) - git's check stays on. Otherwise the error goes up as it is (it says what to do).
+  if (r.code !== 0 && cwd && /dubious ownership/i.test(`${r.stderr}${r.stdout}`)) {
+    const again = await execRemote(server, gitAsOwnerLine(cwd, gitArgs, { cred, remoteKey }), onData, { stdin: GC.stdin(cred) });
+    if (again.code !== 97) r = again; // 97: no sudo to the owner - the first error says why
+  }
   if (r.code !== 0) {
     const msg = (r.stderr || r.stdout || ('git exited ' + r.code)).trim();
     const er = new Error(onData ? msg : ('git failed: ' + msg));

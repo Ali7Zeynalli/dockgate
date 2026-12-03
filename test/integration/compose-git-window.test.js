@@ -398,3 +398,51 @@ test('Update all: a held stack is blocked with the reason and is not pulled; an 
   assert.strictEqual((await history('gw21'))[0].source, 'update-all');
   assert.strictEqual(held.head(), held.c1, 'the held one stayed');
 });
+
+test('a folder git can not read says why - in the window and in the list (not "Not a Git-managed project")', async () => {
+  fs.mkdirSync(COMPOSE_DIR, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-gw-broken-'));
+  sh(dir, 'git init -q');
+  fs.writeFileSync(path.join(dir, '.git', 'HEAD'), 'garbage\n'); // a .git that git refuses to read
+  fs.writeFileSync(path.join(dir, 'docker-compose.yml'), YAML);
+  fs.mkdirSync(path.join(COMPOSE_DIR, 'gwbroken'), { recursive: true });
+  fs.writeFileSync(path.join(COMPOSE_DIR, 'gwbroken', '.dockgate-deploy.json'), JSON.stringify({ mode: 'local', serverId: 'local', workingDir: dir, composeFile: 'docker-compose.yml', source: 'adopt' }));
+  const pv = await request(app).post(api('gwbroken/git/preview')).send({});
+  assert.strictEqual(pv.status, 400, JSON.stringify(pv.body));
+  assert.notStrictEqual(pv.body.error, 'Not a Git-managed or Git-connected project');
+  assert.ok(pv.body.error.includes(dir), `names the folder: ${pv.body.error}`);
+  const ds = require('../../server/docker'), orig = ds.listComposeProjects;
+  ds.listComposeProjects = async () => []; // no Docker needed: the project comes from its record
+  let list; try { list = (await request(app).get('/api/compose')).body; } finally { ds.listComposeProjects = orig; }
+  const row = list.find(p => p.name === 'gwbroken');
+  assert.ok(row && row.gitProblem, `the list says so too: ${JSON.stringify(row)}`);
+});
+
+test('git refusing a folder of another owner says what to do', () => {
+  const t = compose._gitProblem("fatal: detected dubious ownership in repository at '/opt/stacks/app'\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory /opt/stacks/app", '/opt/stacks/app');
+  assert.match(t, /\/opt\/stacks\/app/);
+  assert.match(t, /owner/i);
+  assert.doesNotMatch(t, /safe\.directory \*/, 'never advises turning the check off for every folder');
+  assert.strictEqual(compose._gitProblem('fatal: not a git repository (or any of the parent directories): .git', '/x', { hasGitDir: false }), null, 'a folder without Git is no problem');
+});
+
+test('this host, DockGate as root: git runs as the owner of a checkout that belongs to another user', { skip: typeof process.getuid === 'function' && process.getuid() === 0 ? false : 'needs root - DockGate runs as root in its container' }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-gw-owner-')); fs.chmodSync(root, 0o755);
+  const bare = path.join(root, 'r.git'), src = path.join(root, 'src'), dir = path.join(root, 'app');
+  sh(root, `git init -q --bare ${bare} && git --git-dir=${bare} symbolic-ref HEAD refs/heads/main && git init -q ${src}`);
+  fs.writeFileSync(path.join(src, 'docker-compose.yml'), YAML); fs.writeFileSync(path.join(src, 'app.txt'), 'v1\n');
+  sh(src, `${G} add -A && ${G} commit -qm one && git branch -M main && git push -q ${bare} main`);
+  sh(root, `git clone -q file://${bare} ${dir}`);
+  fs.writeFileSync(path.join(src, 'app.txt'), 'v2\n'); sh(src, `${G} commit -qam two && git push -q ${bare} main`);
+  const c2 = sh(src, 'git rev-parse HEAD');
+  // the checkout belongs to another user (an adopted stack); so does the file:// "remote" here (git reads it as that user)
+  sh(root, `chown -R 1000:1000 ${dir} ${bare}`);
+  fs.mkdirSync(path.join(COMPOSE_DIR, 'gwowner'), { recursive: true });
+  fs.writeFileSync(path.join(COMPOSE_DIR, 'gwowner', '.dockgate-deploy.json'), JSON.stringify({ mode: 'local', serverId: 'local', workingDir: dir, composeFile: 'docker-compose.yml', source: 'adopt' }));
+  const pv = await request(app).post(api('gwowner/git/preview')).send({});
+  assert.ok(pv.body.previewId, `git reads the folder as its owner: ${JSON.stringify(pv.body)}`);
+  await update('gwowner', { previewId: pv.body.previewId, mode: 'pull' });
+  assert.strictEqual(sh(dir, `git -c safe.directory=${dir} rev-parse HEAD`), c2);
+  assert.strictEqual(fs.statSync(path.join(dir, '.git', 'index')).uid, 1000, 'what git wrote belongs to the owner, not root');
+  assert.strictEqual(fs.statSync(path.join(dir, 'app.txt')).uid, 1000);
+});

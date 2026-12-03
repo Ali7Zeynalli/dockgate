@@ -14,6 +14,8 @@
   transition: all var(--transition-fast);
   white-space: nowrap;
 }
+/* display: inline-flex above wins over the browser's [hidden] rule - a hidden button must stay out of view */
+.btn[hidden] { display: none; }
 
 .btn svg { width: 16px; height: 16px; }
 
