@@ -158,7 +158,10 @@ function stepShell(s) {
     case 'git_pull': {
       const dir = need(s.dir, PATH_RE, 'Folder: an absolute path');
       const br = String(s.branch || '').trim(); if (br && !/^[\w./-]{1,100}$/.test(br)) throw bad('Branch');
-      return `cd ${shq(dir)}\ngit pull --ff-only${br ? ` origin ${shq(br)}` : ''}\ngit log -1 --format='now at %h %s'`;
+      // the server's own git access: an access token DockGate keeps (Git > Access) is never written to the server, so a
+      // script cron runs there can not use it - a refusal says what to do (Phase 4 review C1)
+      const hint = `git pull failed in ${dir}. If the repository is private: a script on the server uses the server's own access - give the server an SSH deploy key for the repository, or deploy with a recipe in Deploy > Tasks (it gets the token DockGate keeps)`;
+      return `cd ${shq(dir)}\ngit pull --ff-only${br ? ` origin ${shq(br)}` : ''} || { echo ${shq(hint)} >&2; false; }\ngit log -1 --format='now at %h %s'`;
     }
     case 'db_maintenance': {
       const c = need(s.container, CONTAINER_RE, 'Container name');

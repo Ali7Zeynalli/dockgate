@@ -54,10 +54,13 @@ function shq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
 
 // Run a shell command on the remote host. Returns { code, stdout, stderr }.
 // onData (optional): called with each output chunk as it arrives, for live streaming to a job log.
-function execRemote(server, cmd, onData) {
+// opts.stdin (optional): text written to the command's stdin, then closed - how a secret reaches a command without
+// being part of it (the command line is visible to every user of the server in `ps`).
+function execRemote(server, cmd, onData, { stdin = null } = {}) {
   return withConn(server, conn => new Promise((resolve, reject) => {
     conn.exec(cmd, (err, stream) => {
       if (err) return reject(err);
+      if (stdin != null) stream.end(stdin);
       let out = '', errout = '';
       stream.on('data', d => { const s = d.toString(); out += s; if (onData) onData(s); });
       stream.stderr.on('data', d => { const s = d.toString(); errout += s; if (onData) onData(s); });
@@ -114,7 +117,7 @@ async function removeRemoteKey(server, keyId) {
 }
 
 // Run a git command natively on the remote host with the specified SSH deploy key (if any)
-async function runGitOnRemote(server, keyId, cwd, gitArgs, onData) {
+async function runGitOnRemote(server, keyId, cwd, gitArgs, onData, cred = null) {
   const hasGit = await checkGitAvailable(server);
   if (!hasGit) {
     const e = new Error(`git is not installed on the remote server ("${server.host || 'remote'}"). Please install git (e.g. apt-get install -y git / dnf install -y git) on the server.`);
@@ -135,7 +138,10 @@ async function runGitOnRemote(server, keyId, cwd, gitArgs, onData) {
   if (cwd) {
     cmd = `cd ${shq(cwd)} && ${env} git ${argsStr}`;
   }
-  const r = await execRemote(server, cmd, onData);
+  // an access token (git-cred): read from stdin, given to git by DockGate's credential helper - not in the command
+  const GC = require('./git-cred');
+  if (cred) cmd = GC.remote(cmd, cred).cmd;
+  const r = await execRemote(server, cmd, onData, { stdin: GC.stdin(cred) });
   if (r.code !== 0) {
     const msg = (r.stderr || r.stdout || ('git exited ' + r.code)).trim();
     const er = new Error(onData ? msg : ('git failed: ' + msg));

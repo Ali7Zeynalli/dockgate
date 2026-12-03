@@ -17,15 +17,15 @@ test('URL forms: a token needs HTTPS, a key needs SSH', () => {
 });
 
 test('access is stored per server and project; the token is never described back', () => {
-  assert.deepEqual(GA.describe('srv-a', 'shop'), { method: 'server', keyId: null, hasToken: false });
+  assert.deepEqual(GA.describe('srv-a', 'shop'), { method: 'server', keyId: null, hasToken: false, host: null });
   GA.set('srv-a', 'shop', { method: 'token', token: 'ghp_secret123' });
-  assert.deepEqual(GA.describe('srv-a', 'shop'), { method: 'token', keyId: null, hasToken: true });
+  assert.deepEqual(GA.describe('srv-a', 'shop'), { method: 'token', keyId: null, hasToken: true, host: null });
   assert.equal(GA.get('srv-a', 'shop').token, 'ghp_secret123');
   assert.equal(GA.get('srv-b', 'shop').token, '', 'another server has its own');
   GA.set('srv-a', 'shop', { method: 'token', token: '' }); // empty keeps the saved one
   assert.equal(GA.get('srv-a', 'shop').token, 'ghp_secret123');
   GA.set('srv-a', 'shop', { method: 'key', keyId: '3' });
-  assert.deepEqual(GA.get('srv-a', 'shop'), { keyId: '3', token: '' });
+  assert.deepEqual(GA.get('srv-a', 'shop'), { keyId: '3', token: '', host: '' });
   GA.set('srv-a', 'shop', { method: 'server' });
   assert.deepEqual(GA.describe('srv-a', 'shop').method, 'server');
   assert.throws(() => GA.set('srv-a', 'x', { method: 'token', token: 'has space' }), /access token/);
@@ -40,4 +40,39 @@ test("git's auth errors say what to do", () => {
   assert.equal(GA.explain('fatal: not a git repository'), 'fatal: not a git repository');
   assert.doesNotMatch(GA.explain("fatal: could not read Password for 'https://OLDtok123@github.com': terminal prompts disabled"), /OLDtok123/, 'a token inside a URL is hidden');
   assert.equal(GA.hideUrlAuth('x https://user:pw@gitlab.com/a y'), 'x https://***@gitlab.com/a y');
+});
+
+// ---------------------------------------------------------------- Phase 4 review: a token belongs to its host (I2)
+test('a token is saved with the host of its repository and given to that host only', () => {
+  GA.set('srv-h', 'app', { method: 'token', token: 'ghp_HOST1', host: 'GitHub.com' });
+  assert.equal(GA.get('srv-h', 'app').host, 'github.com');
+  assert.deepEqual(GA.credFor('srv-h', 'app', 'https://github.com/me/app.git'), { host: 'github.com', user: 'x-access-token', token: 'ghp_HOST1' });
+  assert.deepEqual(GA.credFor('srv-h', 'app', 'git@github.com:me/app.git'), { host: 'github.com', user: 'x-access-token', token: 'ghp_HOST1' }, 'an SSH origin is fetched over https with the token');
+  assert.equal(GA.credFor('srv-h', 'app', 'https://gitea.example.com/me/app.git'), null, 'another host never gets it');
+  assert.equal(GA.credFor('srv-h', 'app', 'http://github.com/me/app.git'), null, 'nor plain http');
+  assert.equal(GA.credFor('srv-h', 'none', 'https://github.com/me/app.git'), null, 'no token saved');
+  assert.equal(GA.describe('srv-h', 'app').host, 'github.com', 'the page may show the host');
+});
+
+test('a token saved before hosts were kept is bound to the first host it is used for', () => {
+  GA.set('srv-h', 'old', { method: 'token', token: 'tok_OLDROW' });
+  assert.equal(GA.get('srv-h', 'old').host, '');
+  assert.ok(GA.credFor('srv-h', 'old', 'https://gitlab.example.com/a.git'));
+  assert.equal(GA.get('srv-h', 'old').host, 'gitlab.example.com');
+  assert.equal(GA.credFor('srv-h', 'old', 'https://github.com/a.git'), null);
+});
+
+test('the same token saved again keeps its host; a new token takes the host given with it', () => {
+  GA.set('srv-h', 'keep', { method: 'token', token: 'tok_A', host: 'github.com' });
+  GA.set('srv-h', 'keep', { method: 'token', token: '' });
+  assert.equal(GA.get('srv-h', 'keep').host, 'github.com');
+  GA.set('srv-h', 'keep', { method: 'token', token: 'tok_B', host: 'gitlab.com' });
+  assert.deepEqual([GA.get('srv-h', 'keep').token, GA.get('srv-h', 'keep').host], ['tok_B', 'gitlab.com']);
+});
+
+test('a token that can not be decrypted (the master key changed) is no token - never the ciphertext', () => {
+  const { db } = require('../../server/db');
+  db.prepare("INSERT OR REPLACE INTO git_access (server_id, project, key_id, token, updated_at) VALUES ('srv-h', 'badkey', NULL, 'enc:v1:00:00:00', 1)").run();
+  assert.equal(GA.get('srv-h', 'badkey').token, '');
+  assert.equal(GA.credFor('srv-h', 'badkey', 'https://github.com/a.git'), null);
 });

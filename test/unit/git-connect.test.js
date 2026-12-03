@@ -118,14 +118,32 @@ test('tokens are hidden in messages', () => {
 
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-test('Phase 4: Connect to Git never writes the access token into .git/config - fetch gets it, git-access keeps it', async () => {
+test('Phase 4: Connect to Git never puts the access token in a command - the fetch gets it from the helper, git-access keeps it', async () => {
   const cmds = [];
-  const t = { remote: false, serverId: 'local', dir: path.join(root, 'tokconn'), sh: async (cmd) => { cmds.push(cmd); return { code: 0, out: cmd.startsWith('git log -1') ? 'abc\tmsg' : '', err: '' }; } };
+  const t = { remote: false, serverId: 'local', dir: path.join(root, 'tokconn'), sh: async (cmd, o = {}) => { cmds.push({ cmd, cred: o.cred || null }); return { code: 0, out: cmd.startsWith('git log -1') ? 'abc\tmsg' : '', err: '' }; } };
   G._sessions.set('s-tok', { t, auth: { repoUrl: 'https://git.example.invalid/r.git', token: 'tok-CONNECT-42', keyId: '' }, branch: 'main', lists: { differs: [], onlyRepo: [] }, gdir: path.join(root, 'tokconn-g'), at: Date.now() });
   await G.connect('s-tok', { project: 'tokproj' });
-  const writes = cmds.filter(c => /git remote (add|set-url)|git config/.test(c));
-  assert.ok(writes.length, cmds.join('\n'));
-  for (const c of writes) assert.doesNotMatch(c, /tok-CONNECT-42/, `nothing written with the token: ${c}`);
-  assert.ok(cmds.some(c => / fetch /.test(c) && /tok-CONNECT-42/.test(c)), 'the fetch itself carries it');
-  assert.strictEqual(require('../../server/git-access').get('local', 'tokproj').token, 'tok-CONNECT-42');
+  for (const c of cmds) assert.doesNotMatch(c.cmd, /tok-CONNECT-42/, `no command carries the token: ${c.cmd}`);
+  const fetch = cmds.find(c => / fetch /.test(c.cmd));
+  assert.ok(fetch && fetch.cred && fetch.cred.token === 'tok-CONNECT-42' && fetch.cred.host === 'git.example.invalid', 'the fetch gets it through the credential helper');
+  const GA = require('../../server/git-access');
+  assert.strictEqual(GA.get('local', 'tokproj').token, 'tok-CONNECT-42');
+  assert.strictEqual(GA.get('local', 'tokproj').host, 'git.example.invalid', 'bound to the repository host');
+});
+
+test('C1: Connect to Git of a folder (Tasks, no project) keeps the token under the folder - a recipe there finds it', async () => {
+  const dir = path.join(root, 'tokdir');
+  const t = { remote: false, serverId: 'local', dir, sh: async (cmd) => ({ code: 0, out: cmd.startsWith('git log -1') ? 'abc\tmsg' : '', err: '' }) };
+  G._sessions.set('s-dir', { t, auth: { repoUrl: 'https://git.example.invalid/r.git', token: 'tok-DIR-77', keyId: '' }, branch: 'main', lists: { differs: [], onlyRepo: [] }, gdir: path.join(root, 'tokdir-g'), at: Date.now() });
+  await G.connect('s-dir', {});
+  assert.strictEqual(require('../../server/git-access').get('local', `dir:${dir}`).token, 'tok-DIR-77');
+});
+
+test('a local shell with credentials: every git in the line asks the helper, the token stays out of the command', async () => {
+  const dir = fs.mkdtempSync(path.join(root, 'shcred-'));
+  const t = await G.target('local', dir);
+  const GC = require('../../server/git-cred');
+  const r = await t.sh("printf 'protocol=https\\nhost=git.example.invalid\\n\\n' | git credential fill", { cred: GC.credFor('tok-SH-9', 'git.example.invalid') });
+  assert.strictEqual(r.code, 0, r.err);
+  assert.match(r.out, /password=tok-SH-9/);
 });

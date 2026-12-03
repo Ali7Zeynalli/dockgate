@@ -381,9 +381,10 @@ Router.register('compose', async (content, params = {}) => {
           : `<div class="ui-sub">One way to deploy this stack, by hand, on every push or on a schedule: ${isGit ? 'Git pull -> ' : ''}docker compose up --build${isGit ? ' -> if it fails, back to the commit before' : ''}. Add a URL check and more steps in Tasks.</div><div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${UI.btn(isGit ? 'Set up auto-deploy' : 'Set up a deploy recipe', 'data-cp-quick', 'btn-primary')} ${UI.btn('Open Tasks', 'data-cp-tasks')}</div>`)}
         ${card('Deploy on every push', hooked ? `<div class="ui-sub">The recipe <b>${escapeHtml(hooked.name)}</b> deploys on every push${hooked.hookBranch ? ` to <b>${escapeHtml(hooked.hookBranch)}</b>` : ''} - with its checks and going back on failure.</div><div style="margin-top:8px">${UI.btn('Webhook URL and secret...', `data-cp-hookinfo="${hooked.id}"`)}</div>${hook ? '<div class="ui-sub" style="margin-top:8px">The older stack webhook below still works; use one of them in the repository, not both.</div>' : ''}`
           : hook ? `<div class="ui-sub"><b>Simple webhook</b> of a stack cloned by DockGate: a push to <b>${escapeHtml(git.branch || 'the branch')}</b> pulls and redeploys, with no checks. For checks and going back on failure, set up a recipe (left) and use its webhook instead.</div>
-            <div class="ui-sub" style="margin-top:6px"><b>GitHub / Gitea:</b> content type <span class="td-mono">application/json</span>, the secret below, event <i>push</i>. <b>GitLab:</b> the secret as token. <b>Bitbucket:</b> the secret. <b>CI:</b> <span class="td-mono">Authorization: Bearer &lt;secret&gt;</span>. Only pushes to <b>${escapeHtml(git.branch || 'the branch')}</b> deploy.</div>
+            <div class="ui-sub" style="margin-top:6px"><b>GitHub / Gitea:</b> the secret below, event <i>push</i> (content type JSON or form). <b>GitLab:</b> the secret as token. <b>Bitbucket:</b> the secret. <b>CI:</b> <span class="td-mono">Authorization: Bearer &lt;secret&gt;</span>. Only pushes to <b>${escapeHtml(git.branch || 'the branch')}</b> deploy.</div>
             <label class="ui-field" style="margin-top:6px"><span class="ui-label">URL</span><input class="input td-mono" readonly data-cp-ro value="${escapeHtml(hook)}"></label>
             <label class="ui-field"><span class="ui-label">Secret</span><input class="input td-mono" readonly data-cp-ro value="${escapeHtml(git.webhookSecret)}"></label>
+            <div style="margin-top:4px">${UI.btn('New secret...', 'data-cp-newsecret', 'btn-xs')}</div>
             <div class="ui-sub">An older setup with <span class="td-mono">?key=</span> in the URL still works for now, but sends the secret in the URL (it lands in logs) - change it to the signed setup.</div>`
           : isGit ? `<div class="ui-sub">Set up a deploy recipe (left), then turn on its webhook - it works with GitHub, GitLab, Bitbucket and CI.</div>`
           : `<div class="ui-sub">Connect the stack to Git first.</div><div style="margin-top:8px">${UI.btn('Connect to Git...', `data-git-connect="${n}"`, 'btn-primary')}</div>`)}
@@ -423,6 +424,10 @@ Router.register('compose', async (content, params = {}) => {
         catch (er) { if (er.status === 409 || /runs already|running/i.test(er.message)) showToast('A deploy of this recipe runs already - see Tasks', 'warning', 8000); else showToast(er.message, 'error', 9000); }
       });
       body.querySelectorAll('[data-cp-ro]').forEach(i => i.addEventListener('click', () => { i.select(); navigator.clipboard?.writeText(i.value).then(() => showToast('Copied')); }));
+      body.querySelector('[data-cp-newsecret]')?.addEventListener('click', () => showConfirm('New webhook secret', 'The current secret stops working at once - also an old <span class="td-mono">?key=</span> URL. Put the new secret into the repository\'s webhook.', async () => {
+        try { await API.post(`/compose/${enc}/webhook-secret`); showToast('New secret made - update the repository\'s webhook', 'success'); await render(); }
+        catch (er) { showToast(er.message, 'error'); }
+      }, true));
       body.querySelector('[data-cp-tasks]')?.addEventListener('click', () => Router.navigate('deploy', { tab: 'tasks', dir: wd, view: 'recipes' }));
       body.querySelector('[data-cp-sched]')?.addEventListener('click', () => Router.navigate('srv-automation', { tab: 'schedules' }));
     } else if (tab === 'settings') {
