@@ -2,41 +2,97 @@
 // its containers): an access token (HTTPS) or an SSH key from Servers > SSH keys, per server and project. Without
 // one, git uses whatever the server's own user has set up (its SSH key, a credential helper). Tokens are stored
 // encrypted, never shown again, never written into the repository's .git/config.
-const { db } = require('./db');
+const { db, backupDatabase } = require('./db');
 const { encrypt, decrypt } = require('./auth/secrets');
+const GC = require('./git-cred');
 
 db.exec('CREATE TABLE IF NOT EXISTS git_access (server_id TEXT NOT NULL, project TEXT NOT NULL, key_id TEXT, token TEXT, updated_at INTEGER, PRIMARY KEY (server_id, project))');
+// Phase 4 review (I2): a token belongs to the host of its repository (github.com, git.example.com:8443) and is given
+// to that host only - a stack deleted and deployed again under its name from another host never sends it there.
+// Additive (a nullable column), after a copy of the database; without the copy the column is not added and tokens
+// are not bound (the error is logged).
+const hasHost = () => db.prepare('PRAGMA table_info(git_access)').all().some(c => c.name === 'host');
+if (!hasHost() && backupDatabase('docker-panel-before-git-access-host.db', 'before git_access gets the host of each token - the change only adds a column')) {
+  try { db.exec('ALTER TABLE git_access ADD COLUMN host TEXT'); } catch (e) { if (!/duplicate column/i.test(e.message)) console.error('[git-access]', `the host column was not added: ${e.message}`); }
+}
+const HOSTS = hasHost();
 const q = {
   get: db.prepare('SELECT * FROM git_access WHERE server_id = ? AND project = ?'),
-  put: db.prepare('INSERT INTO git_access (server_id, project, key_id, token, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(server_id, project) DO UPDATE SET key_id = excluded.key_id, token = excluded.token, updated_at = excluded.updated_at'),
+  put: HOSTS
+    ? db.prepare('INSERT INTO git_access (server_id, project, key_id, token, updated_at, host) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(server_id, project) DO UPDATE SET key_id = excluded.key_id, token = excluded.token, updated_at = excluded.updated_at, host = excluded.host')
+    : db.prepare('INSERT INTO git_access (server_id, project, key_id, token, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(server_id, project) DO UPDATE SET key_id = excluded.key_id, token = excluded.token, updated_at = excluded.updated_at'),
+  bind: HOSTS ? db.prepare('UPDATE git_access SET host = ? WHERE server_id = ? AND project = ? AND (host IS NULL OR host = \'\')') : null,
   del: db.prepare('DELETE FROM git_access WHERE server_id = ? AND project = ?'),
 };
+const put = (sid, project, keyId, token, host) => (HOSTS ? q.put.run(sid, project, keyId, token, Date.now(), host || null) : q.put.run(sid, project, keyId, token, Date.now()));
+const normHost = (h) => String(h || '').trim().toLowerCase();
 
-/** { keyId, token } stored for a project ('' when none). */
+const unreadable = new Set(); // projects whose token could not be decrypted - said once per start, not on every badge poll
+/** { keyId, token, host } stored for a project ('' when none). A token that can not be decrypted is no token. */
 function get(serverId, project) {
   const r = q.get.get(serverId || 'local', project);
-  if (!r) return { keyId: '', token: '' };
-  let token = ''; try { token = r.token ? decrypt(r.token) : ''; } catch (e) { /* key changed: as if none */ }
-  return { keyId: r.key_id || '', token };
+  if (!r) return { keyId: '', token: '', host: '' };
+  let token = '';
+  // strict: after a master key change the plain decrypt would hand back the ciphertext, sent as the credential
+  try { token = r.token ? decrypt(r.token, { strict: true }) : ''; }
+  catch (e) {
+    const k = `${serverId || 'local'}\n${project}`;
+    if (!unreadable.has(k)) { unreadable.add(k); console.warn('[git-access]', `the token of ${project} can not be read (the master key changed?) - save it again in Git > Access`); }
+  }
+  return { keyId: r.key_id || '', token, host: token ? normHost(r.host) : '' };
 }
-/** What the page may know: the method, never the token. */
+/** What the page may know: the method and the token's host, never the token. */
 function describe(serverId, project) {
   const a = get(serverId, project);
-  return { method: a.keyId ? 'key' : a.token ? 'token' : 'server', keyId: a.keyId || null, hasToken: !!a.token };
+  return { method: a.keyId ? 'key' : a.token ? 'token' : 'server', keyId: a.keyId || null, hasToken: !!a.token, host: a.host || null };
 }
-function set(serverId, project, { method, keyId, token }) {
+/**
+ * Save how DockGate reaches the repository. method 'token': token '' keeps the saved one (and its host); host is
+ * the repository's host (GC.hostOf of its URL) - without one the token is bound to the first host it is used for.
+ */
+function set(serverId, project, { method, keyId, token, host }) {
   if (method === 'server') { q.del.run(serverId || 'local', project); return describe(serverId, project); }
   if (method === 'key') {
     if (!keyId || !/^[\w.-]{1,128}$/.test(String(keyId))) throw Object.assign(new Error('Choose an SSH key'), { statusCode: 400 });
-    q.put.run(serverId || 'local', project, String(keyId), null, Date.now());
+    put(serverId || 'local', project, String(keyId), null, null);
   } else if (method === 'token') {
     const cur = get(serverId, project);
     const t = token == null || token === '' ? cur.token : String(token).trim();
     if (!t) throw Object.assign(new Error('Paste the access token'), { statusCode: 400 });
     if (/\s/.test(t) || t.length > 500) throw Object.assign(new Error('That does not look like an access token'), { statusCode: 400 });
-    q.put.run(serverId || 'local', project, null, encrypt(t), Date.now());
+    // the token already kept keeps its host - an origin changed meanwhile never moves it elsewhere; a new token takes
+    // the host given with it (second review)
+    put(serverId || 'local', project, null, encrypt(t), t === cur.token && cur.host ? cur.host : normHost(host));
   } else throw Object.assign(new Error('Choose how DockGate reaches the repository'), { statusCode: 400 });
   return describe(serverId, project);
+}
+/** A token saved before hosts were kept gets the host of its project's repository URL (once, at start). */
+function bindHost(serverId, project, url) {
+  const a = get(serverId, project), h = GC.hostOf(toHttps(url));
+  if (q.bind && a.token && !a.host && h) q.bind.run(h, serverId || 'local', project);
+}
+/**
+ * The credentials (git-cred) to fetch `url` with: the saved token, only for its own host and only over https (an SSH
+ * URL counts as its https form - a token is used over https). null when there is none or the host differs.
+ * A token saved before hosts were kept is bound to the first host it is used for, when bind (its project has a record).
+ */
+function credFor(serverId, project, url, { bind = false } = {}) {
+  const a = get(serverId, project);
+  const https = toHttpsKeepUser(url);
+  const want = GC.hostOf(https);
+  if (!a.token || !want) return null;
+  if (!a.host) {
+    // bound on first use only for a project DockGate has a record of: a row left by a project deleted earlier must
+    // not go to whatever host a new project of that name uses (second review)
+    if (!bind || !q.bind) return null;
+    q.bind.run(want, serverId || 'local', project);
+  } else if (a.host !== want) return null;
+  return GC.credForUrl(a.token, https);
+}
+/** toHttps, keeping a user name without a password (https://bob@host/...: the user for the token). */
+function toHttpsKeepUser(url) {
+  const s = String(url || '').trim();
+  return /^https:\/\/[^@/:]+@/i.test(s) ? s : toHttps(s);
 }
 function remove(serverId, project) { q.del.run(serverId || 'local', project); }
 
@@ -79,4 +135,4 @@ function explain(msg) {
   return s;
 }
 
-module.exports = { get, set, describe, remove, toHttps, toSsh, withToken, explain, hideUrlAuth };
+module.exports = { get, set, describe, credFor, bindHost, remove, toHttps, toSsh, withToken, explain, hideUrlAuth };

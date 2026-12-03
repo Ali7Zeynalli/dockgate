@@ -2,6 +2,37 @@
 
 ---
 
+## [2.93.121] - 2026-12-03
+
+### Fixed
+- **Every git of a Tasks run gets the access token** - a recipe's task or command step, a Makefile `deploy`, a `deploy.sh`, a plain Tasks run - not only a recipe's Git pull step; also a recipe in a subfolder of the checkout. The run reads it from a 0600 file of its own (`GIT_CONFIG_PARAMETERS` names the file), so it is not in the run's environment.
+- **A user name in the repository URL is kept** (`https://bob@bitbucket.org/...`): Update from Git and the update badge send the saved token with it, and a deploy keeps it in the URL. A token given with an SSH URL is ignored as before (only `http://` with a token is refused).
+- Adopted checkouts fetch through the https / SSH form DockGate chose for their access; with DockGate's token only origin is fetched, so other remotes keep the server's own access. Pull at a path likewise.
+
+### Security
+- **The origin DockGate wrote up to 2.93.116** (`https://<token>@host/...`, the token as the user name) **is now cleaned** at start and on the next update; 2.93.120 left it in `.git/config`.
+- **A kept token never moves to another host**: saving Git > Access again (the token field empty) keeps the host it was saved for; a token saved before hosts were kept is bound on first use only for a project DockGate has a record of. A token still in an older record is used for its record's host only.
+- **Once per database**, a history encrypted by 2.93.118 / 119 is compacted (the older plain `.env` text leaves the free pages) and older rows get the keyed files hash.
+- The webhook marks a delivery as taken when a deploy starts (a Redeliver after a held stack deploys), takes form posts up to 5 MB like JSON; credentials of an `http://` record are not shown on the page; an unreadable token is logged once, not on every check; the update badge reads its cache before anything else and writes nothing to the checkout.
+
+---
+
+## [2.93.120] - 2026-12-03
+
+### Fixed
+- **Private HTTPS repositories keep deploying after 2.93.118.** A recipe's **Git pull** (auto-deploy on a push, a Git sync schedule), **Pull at a path**, the update badge of a stack on an SSH server, the stacks of a plan and the older adopt pull fetched `origin` without the access token once it was taken out of `.git/config` - they get it again. A folder connected to Git from Tasks keeps its token under that folder, where its recipe finds it.
+- **Update from Git no longer saves a user name as a token** (`https://bob@bitbucket.org/...`), never throws away credentials in `origin` that differ from the saved token, leaves `origin` as it is when its credentials can not be read, and a preview changes nothing.
+- The stack webhook takes GitHub's form-encoded posts (`payload=`), deploys a delivery once (a redelivery is answered as a duplicate), and when the stack names no branch it follows the branch its checkout is on - a push to any other branch no longer redeploys.
+
+### Security
+- **The access token is in no command line any more.** git gets it from DockGate's credential helper, out of the environment of that one git run - on an SSH server it comes on the command's input. Before, it was part of the URL in the git command, which every user of the server sees in `ps`.
+- **A token is given to the host of its repository only** (a new `host` column in `git_access`, added after a copy of the database: `data/backups/docker-panel-before-git-access-host.db`). Deleting a project removes its token, so a project deployed again under the name from another Git host never gets it. A token saved before is bound to its project's repository host on the first start.
+- **Credentials typed into the repository URL** (`https://user:token@host/...`) are taken out: the URL is kept plain in the record, the page and the audit log, the token goes to the encrypted store. A token is sent over `https://` only.
+- **The deploy history leaves no plain text behind.** After the history is encrypted, the database is compacted once and deleted content is overwritten from now on (`secure_delete`); copies in `data/backups/` are readable by DockGate's user only. **Delete `data/backups/docker-panel-before-history-encryption.db`** (and `docker-panel-before-projects.db`) once this version runs well - they still hold the older `.env` files in plain text.
+- The files hash of a deploy is keyed (it can no longer be used to check a guessed `.env` value offline); saved files of another master key say so instead of failing; a token that can not be decrypted is no token (never the encrypted text); the old `?key=` URL is compared in constant time, and **New secret...** (Automation) replaces a webhook secret.
+
+---
+
 ## [2.93.119] - 2026-12-03
 
 ### Security

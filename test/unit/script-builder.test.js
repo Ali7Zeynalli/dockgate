@@ -135,3 +135,11 @@ test('checks: memory, CPU load and a port; Telegram message keeps text literal',
   assert.throws(() => B.build({ name: 'x', steps: [{ type: 'service', name: 'nginx;reboot', action: 'restart' }] }), /Service name/);
   assert.throws(() => B.build({ name: 'x', steps: [{ type: 'ssl_check', domain: 'not a domain', days: 7 }] }), /Domain/);
 });
+
+test('git pull: a private repository refused by git says why - a script on the server can not use the token DockGate keeps (Phase 4 review C1)', async () => {
+  const repo = fs.mkdtempSync(path.join(BASE, 'gp-'));
+  require('child_process').execSync(`git init -q ${repo} && git -C ${repo} remote add origin https://127.0.0.1:9/private.git`);
+  const r = await run({ name: 'pull', steps: [{ type: 'git_pull', dir: repo }] }, { GIT_TERMINAL_PROMPT: '0' });
+  assert.notEqual(r.code, 0);
+  assert.match(r.out, /git pull failed in .*If the repository is private: a script on the server uses the server's own access.*SSH deploy key/s);
+});

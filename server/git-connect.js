@@ -10,6 +10,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { DATA_DIR } = require('./paths');
+const GC = require('./git-cred');
 
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const err = (m, code = 400) => Object.assign(new Error(m), { statusCode: code });
@@ -36,8 +37,9 @@ async function target(serverId, dir) {
   const sid = serverId || 'local';
   if (sid === 'local') {
     if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) throw err(`The folder ${d} does not exist here`, 404);
-    const sh = (cmd, { cwd = d, timeout = 180000 } = {}) => new Promise((resolve) => {
-      execFile('sh', ['-c', cmd], { cwd, timeout, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' } },
+    // cred (git-cred): every git of the line asks DockGate's credential helper - the token is in its environment only
+    const sh = (cmd, { cwd = d, timeout = 180000, cred = null } = {}) => new Promise((resolve) => {
+      execFile('sh', ['-c', GC.shell(cmd, cred)], { cwd, timeout, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', ...GC.env(cred) } },
         (e, stdout, stderr) => resolve({ code: e ? (typeof e.code === 'number' ? e.code : 1) : 0, out: String(stdout || ''), err: String(stderr || (e && !stdout ? e.message : '') || '') }));
     });
     return { serverId: 'local', remote: false, server: null, dir: d, sh };
@@ -48,8 +50,10 @@ async function target(serverId, dir) {
   const RC = require('./remote-compose');
   let rd = d;
   if (d.startsWith('~')) rd = await RC.resolveRemotePath(server, d);
-  const sh = async (cmd, { cwd = rd } = {}) => {
-    const r = await RC.execRemote(server, `cd ${shq(cwd)} && LC_ALL=C GIT_TERMINAL_PROMPT=0 sh -c ${shq(cmd)}`);
+  // over SSH the token comes on the command's stdin (GC.READ exports it for the inner sh), never in the command line
+  const sh = async (cmd, { cwd = rd, cred = null } = {}) => {
+    const line = `cd ${shq(cwd)} && LC_ALL=C GIT_TERMINAL_PROMPT=0 sh -c ${shq(GC.shell(cmd, cred))}`;
+    const r = await RC.execRemote(server, cred ? `${GC.READ} ${line}` : line, null, { stdin: GC.stdin(cred) });
     return { code: r.code, out: String(r.stdout || ''), err: String(r.stderr || '') };
   };
   const probe = await sh('pwd');
@@ -70,7 +74,8 @@ function checkBranch(b) {
   return s;
 }
 const isSshUrl = (u) => /^(ssh:\/\/|[\w.-]+@[\w.-]+:)/.test(u);
-const urlWithToken = (url, token) => (token && /^https:\/\//i.test(url) ? url.replace(/^https:\/\//i, `https://${encodeURIComponent(token)}@`) : url);
+/** The credentials of an access (git-cred): a token, for the https repository's own host; null with a key or none. */
+const credOf = (auth) => (auth && !auth.keyId ? GC.credFor(auth.token, GC.hostOf(auth.repoUrl)) : null);
 /** Hide tokens in anything shown back. */
 function redact(s, auth) {
   let t = String(s || '').replace(/\/\/[^@/\s]+@/g, '//***@');
@@ -106,7 +111,7 @@ async function check(t, a) {
   if (!(await gitInstalled(t))) throw err(t.remote ? 'git is not installed on this server - install it (apt-get install -y git / dnf install -y git), then try again' : 'git is not installed here');
   const root = await gitRoot(t);
   const env = await gitEnv(t, auth);
-  const r = await t.sh(`${env} git ls-remote --symref ${shq(urlWithToken(auth.repoUrl, auth.token))}`);
+  const r = await t.sh(`${env} git ls-remote --symref ${shq(auth.repoUrl)}`, { cred: credOf(auth) });
   if (r.code !== 0) throw fail(r, 'Reading the repository', auth);
   const branches = []; let defaultBranch = '';
   for (const line of r.out.split('\n')) {
@@ -137,12 +142,12 @@ async function compare(t, a, branchIn, { composeRel = '' } = {}) {
   const ref = `refs/remotes/origin/${branch}`;
   const steps = [
     `${G} init -q`,
-    `${env} ${G} fetch -q --depth 1 ${shq(urlWithToken(auth.repoUrl, auth.token))} ${shq(`+refs/heads/${branch}:${ref}`)}`,
+    `${env} ${G} fetch -q --depth 1 ${shq(auth.repoUrl)} ${shq(`+refs/heads/${branch}:${ref}`)}`,
     `{ ${G} show ${shq(ref + ':.gitignore')} 2>/dev/null; printf '\\n${DG_EXCLUDE.join('\\n')}\\n'; } > ${shq(gdir + '/info/exclude')}`,
     `${W} read-tree ${shq(ref)}`,
   ];
   for (const s of steps) {
-    const r = await t.sh(s);
+    const r = await t.sh(s, { cred: credOf(auth) });
     if (r.code !== 0) { await t.sh(`rm -rf ${shq(gdir)}`); throw fail(r, /fetch/.test(s) ? `Fetching branch ${branch}` : 'Reading the repository', auth); }
   }
   const st = await t.sh(`${W} status --porcelain=v1 -z --untracked-files=normal --ignored=traditional`);
@@ -256,11 +261,11 @@ async function connect(id, { keep = [], project = '' } = {}) {
       // containers - the token is given to this fetch only and kept in DockGate's encrypted store (below)
       ['Adding the remote', `git remote add origin ${shq(auth.repoUrl)}`],
       ...(auth.keyId ? [['Saving the deploy key', `git config core.sshCommand ${shq(await sshCmd(t, auth))}`]] : []),
-      [`Fetching ${branch}`, `${env} git fetch -q --depth 1 ${shq(urlWithToken(auth.repoUrl, auth.token))} ${shq(`+refs/heads/${branch}:${ref}`)}`],
+      [`Fetching ${branch}`, `${env} git fetch -q --depth 1 ${shq(auth.repoUrl)} ${shq(`+refs/heads/${branch}:${ref}`)}`],
       ['Checking out the files', `git checkout -q -f -B ${shq(branch)} ${shq(ref)} && git branch -q --set-upstream-to=${shq('origin/' + branch)} ${shq(branch)}`],
     ];
     for (const [what, cmd] of steps) {
-      const r = await t.sh(cmd);
+      const r = await t.sh(cmd, { cred: credOf(auth) });
       if (r.code !== 0) { await rollbackConnect(t, entry); markUndone(entry.id); throw fail(r, what, auth); }
     }
     if (keepSet.size && entry.tar) {
@@ -289,11 +294,16 @@ function keptFiles(serverId, dirs) {
   return b && Array.isArray(b.kept) ? b.kept : [];
 }
 
-/** A connected project's access token goes to git-access (encrypted) - Update from Git gives it to each fetch. */
+/**
+ * A connected checkout's access token goes to git-access (encrypted), bound to the repository's host - Update from
+ * Git, the update badge and a recipe's git pull give it to each fetch. A folder connected from Tasks (no project)
+ * keeps it under "dir:<folder>", where a recipe or a pull of that folder finds it.
+ */
 function keepAccess(t, project, auth) {
-  if (!project || !auth || !auth.token || auth.keyId) return;
-  try { require('./git-access').set(t.serverId, project, { method: 'token', token: auth.token }); }
-  catch (e) { console.warn('[git-connect]', `could not keep the access token of ${project}: ${e.message}`); }
+  if (!auth || !auth.token || auth.keyId) return;
+  const key = project || `dir:${t.dir}`;
+  try { require('./git-access').set(t.serverId, key, { method: 'token', token: auth.token, host: GC.hostOf(auth.repoUrl) }); }
+  catch (e) { console.warn('[git-connect]', `could not keep the access token of ${key}: ${e.message}`); }
 }
 
 function markUndone(id) { const reg = readReg(); const b = reg.backups.find(x => x.id === id); if (b) { b.undone = true; writeReg(reg); } }
@@ -371,11 +381,11 @@ async function initPush(t, a, { branch: b, gitignore, name, email, message, allo
       ['Making the first commit', `git add -A && git -c user.name=${shq(n)} -c user.email=${shq(e)} commit -q -m ${shq(msg)}`],
       ['Adding the remote', `git remote add origin ${shq(auth.repoUrl)}`], // without the token (Phase 4)
       ...(auth.keyId ? [['Saving the deploy key', `git config core.sshCommand ${shq(await sshCmd(t, auth))}`]] : []),
-      // the push and the tracking branch with the token in the command only; upstream = origin/<branch>
-      ['The push', `${env} git push -q ${shq(urlWithToken(auth.repoUrl, auth.token))} ${shq(`${branch}:${branch}`)} && ${env} git fetch -q ${shq(urlWithToken(auth.repoUrl, auth.token))} ${shq(`+refs/heads/${branch}:refs/remotes/origin/${branch}`)} && git branch -q --set-upstream-to=${shq('origin/' + branch)} ${shq(branch)}`],
+      // the push and the tracking branch: the token comes from the credential helper (never a command); upstream = origin/<branch>
+      ['The push', `${env} git push -q ${shq(auth.repoUrl)} ${shq(`${branch}:${branch}`)} && ${env} git fetch -q ${shq(auth.repoUrl)} ${shq(`+refs/heads/${branch}:refs/remotes/origin/${branch}`)} && git branch -q --set-upstream-to=${shq('origin/' + branch)} ${shq(branch)}`],
     ];
     for (const [what, cmd] of steps) {
-      const r = await t.sh(cmd);
+      const r = await t.sh(cmd, { cred: credOf(auth) });
       if (r.code !== 0) { await t.sh('rm -rf .git'); if (!gi.exists) await t.sh('rm -f .gitignore'); markUndone(entry.id); throw fail(r, what, auth); }
     }
     keepAccess(t, project, auth); // the token for later updates: DockGate's encrypted store, not .git/config

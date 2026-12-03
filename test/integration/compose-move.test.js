@@ -298,3 +298,59 @@ test('Phase 4: older plain history rows are encrypted once, after a copy of the 
   assert.ok(fs.existsSync(path.join(process.env.DATA_DIR, 'backups', 'docker-panel-before-history-encryption.db')));
   assert.strictEqual(require('../../server/routes/compose').encryptDeployHistory(), 0, 'once');
 });
+
+// ---------------------------------------------------------------- Phase 4 review: history (I6, minors 4, 5, 8)
+test('review: the files hash is keyed - the same files give the same hash, but it is not a plain sha of them', async () => {
+  const { db } = require('../../server/db');
+  const crypto = require('node:crypto');
+  const dir = inDockGate('hist3', { git: false });
+  fs.writeFileSync(path.join(dir, '.env'), 'DB_PASSWORD=guess-ME-5\n');
+  const rec = () => require('../../server/routes/compose').composeHelpers.recordDeploy({ project: 'hist3', kind: 'deploy', status: 'done', startedAt: Date.now() });
+  await rec(); await rec();
+  const rows = db.prepare("SELECT files, files_hash FROM compose_deploys WHERE project = 'hist3' ORDER BY id DESC LIMIT 2").all();
+  assert.strictEqual(rows.length, 2);
+  assert.strictEqual(rows[0].files_hash, rows[1].files_hash, 'same files, same hash');
+  const plain = require('../../server/auth/secrets').decrypt(rows[0].files);
+  assert.notStrictEqual(rows[0].files_hash, crypto.createHash('sha256').update(plain).digest('hex').slice(0, 16), 'not checkable offline with a guess');
+});
+
+test('review: saved files that can not be decrypted (another master key) say so - no "Unexpected token"', async () => {
+  const { stmts } = require('../../server/db');
+  const id = stmts.insertComposeDeploy.run({ project: 'hist4', server_id: 'local', kind: 'deploy', source: 'folder', git_commit: null, status: 'done', error: null,
+    files: 'enc:v1:00:00:00', files_hash: 'x', source_ip: null, started_at: 1, finished_at: 1, details: null }).lastInsertRowid;
+  const r = await request(app).get(`/api/compose/hist4/deploys/${id}`);
+  assert.strictEqual(r.status, 409, JSON.stringify(r.body));
+  assert.match(r.body.error, /master key/);
+});
+
+test('review: after the history is encrypted, the old plain text is gone from the database file; backups are 0600', () => {
+  const { db, stmts } = require('../../server/db');
+  stmts.insertComposeDeploy.run({ project: 'hist5', server_id: 'local', kind: 'deploy', source: 'folder', git_commit: null, status: 'done', error: null,
+    files: JSON.stringify({ '.env': 'TOKEN=plain-LEFT-9\n' }), files_hash: 'x', source_ip: null, started_at: 1, finished_at: 1, details: null });
+  db.pragma('wal_checkpoint(TRUNCATE)'); // the plain row is in the database file now, as it was before Phase 4
+  assert.ok(require('../../server/routes/compose').encryptDeployHistory() >= 1);
+  const dbFile = path.join(process.env.DATA_DIR, 'docker-panel.db');
+  for (const f of [dbFile, `${dbFile}-wal`]) if (fs.existsSync(f)) assert.ok(!fs.readFileSync(f).includes('plain-LEFT-9'), `no plain text left in ${path.basename(f)}`);
+  const dir = path.join(process.env.DATA_DIR, 'backups');
+  for (const f of fs.readdirSync(dir)) assert.strictEqual(fs.statSync(path.join(dir, f)).mode & 0o777, 0o600, `${f} is readable by its owner only`);
+});
+
+test('second review I-d + minor 13: a history encrypted by 2.93.118 (not compacted) is compacted once; older rows get the keyed hash', () => {
+  const { db, stmts } = require('../../server/db');
+  const S = require('../../server/auth/secrets');
+  db.prepare("DELETE FROM settings WHERE key = 'deploy_history_cleanup_v1'").run();
+  const plain = JSON.stringify({ '.env': 'TOKEN=v118-LEFT-7\n' });
+  const id = stmts.insertComposeDeploy.run({ project: 'hist6', server_id: 'local', kind: 'deploy', source: 'folder', git_commit: null, status: 'done', error: null,
+    files: plain, files_hash: 'plainsha', source_ip: null, started_at: 1, finished_at: 1, details: null }).lastInsertRowid;
+  db.pragma('wal_checkpoint(TRUNCATE)');
+  db.pragma('secure_delete = OFF'); // what 2.93.118 did: encrypted in place, the old text left in free pages
+  db.prepare('UPDATE compose_deploys SET files = ? WHERE id = ?').run(S.encrypt(plain), id);
+  db.pragma('wal_checkpoint(TRUNCATE)');
+  db.pragma('secure_delete = ON');
+  const C = require('../../server/routes/compose');
+  assert.strictEqual(C.historyCleanupOnce(), true);
+  const dbFile = path.join(process.env.DATA_DIR, 'docker-panel.db');
+  for (const f of [dbFile, `${dbFile}-wal`]) if (fs.existsSync(f)) assert.ok(!fs.readFileSync(f).includes('v118-LEFT-7'), `no plain text left in ${path.basename(f)}`);
+  assert.strictEqual(db.prepare('SELECT files_hash FROM compose_deploys WHERE id = ?').get(id).files_hash, S.fingerprint(plain).slice(0, 16));
+  assert.strictEqual(C.historyCleanupOnce(), false, 'once');
+});

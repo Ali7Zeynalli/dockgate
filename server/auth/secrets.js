@@ -75,5 +75,14 @@ function decryptStrict(value) {
   return decrypt(value, { strict: true });
 }
 
-module.exports = { encrypt, decrypt, decryptStrict, isEncrypted };
+/**
+ * A keyed fingerprint of a value (HMAC-SHA256, hex, with a key derived from the master key): it tells "the same as"
+ * without letting someone who has only the database check guessed values (an .env password) offline.
+ */
+function fingerprint(value) {
+  const k = crypto.createHmac('sha256', getKey()).update('dockgate:fingerprint:v1').digest();
+  return crypto.createHmac('sha256', k).update(String(value)).digest('hex');
+}
+
+module.exports = { encrypt, decrypt, decryptStrict, isEncrypted, fingerprint };
 

@@ -10,6 +10,8 @@ const db = new Database(path.join(dataDir, 'docker-panel.db'));
 
 // Enable WAL mode for better performance
 db.pragma('journal_mode = WAL');
+// Deleted or replaced content is overwritten, not left in free pages (secrets: encrypted values replaced plain ones)
+db.pragma('secure_delete = ON');
 
 // Create tables
 db.exec(`
@@ -343,6 +345,7 @@ function backupDatabase(fileName, why) {
     check.close();
     if (!ok || ok.quick_check !== 'ok') throw new Error(`the copy did not pass its check (${ok ? ok.quick_check : 'no answer'})`);
     fs.renameSync(tmp, file);
+    fs.chmodSync(file, 0o600); // a copy of the database holds what it holds: DockGate's user only
     console.log('[db migration]', `backup ${why}: ${file} (${Math.round(fs.statSync(file).size / 1024)} KB, ${Date.now() - t0} ms)`);
     return true;
   } catch (e) {
@@ -351,6 +354,11 @@ function backupDatabase(fileName, why) {
     return false;
   }
 }
+// The copies made before (older versions made them readable to others): DockGate's user only
+try {
+  const dir = path.join(dataDir, 'backups');
+  if (fs.existsSync(dir)) for (const f of fs.readdirSync(dir)) { const fp = path.join(dir, f); if (fs.statSync(fp).isFile() && (fs.statSync(fp).mode & 0o077)) fs.chmodSync(fp, 0o600); }
+} catch (e) { console.warn('[db]', `the database copies in backups/ keep their permissions: ${e.message}`); }
 // Before the project records and the "who" of Git updates are added (additive only: the change goes on without it)
 if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'projects'").get()) {
   backupDatabase('docker-panel-before-projects.db', 'before the projects table - the change only adds a table and a column');

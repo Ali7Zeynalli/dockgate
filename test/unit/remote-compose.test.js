@@ -18,6 +18,7 @@ require.cache[require.resolve('../../server/db')] = {
 const { EventEmitter } = require('events');
 
 let lastExecutedCmd = null;
+let lastStdin = null;
 
 // Mock ssh2 Client
 class MockClient extends EventEmitter {
@@ -26,9 +27,10 @@ class MockClient extends EventEmitter {
     return this;
   }
   exec(cmd, cb) {
-    lastExecutedCmd = cmd;
+    lastExecutedCmd = cmd; lastStdin = null;
     const stream = new EventEmitter();
     stream.stderr = new EventEmitter();
+    stream.end = (d) => { if (d != null) lastStdin = (lastStdin || '') + d; };
     process.nextTick(() => {
       if (cmd.includes('command -v git')) {
         stream.emit('data', '/usr/bin/git\n');
@@ -122,3 +124,15 @@ test('remote-compose: removeRemoteKey executes rm -f on remote server', async ()
   assert.ok(lastExecutedCmd.includes('rm -f "$HOME/.dockgate/keys/dg_key_k123"'));
 });
 
+
+test('remote-compose: runGitOnRemote with an access token - it comes on stdin, never in the command line (Phase 4 review I3)', async () => {
+  const GC = require('../../server/git-cred');
+  const mockServer = { host: '1.2.3.4', username: 'root', port: 22, password: 'pw' };
+  await remoteCompose.runGitOnRemote(mockServer, null, '/root/app', ['fetch', 'origin'], null, GC.credFor('ghp_REMOTE_1', 'github.com'));
+  assert.ok(!lastExecutedCmd.includes('ghp_REMOTE_1'), lastExecutedCmd);
+  assert.ok(lastExecutedCmd.startsWith(GC.READ), 'the line reads the token first');
+  assert.ok(lastExecutedCmd.includes('credential.helper'), 'and git asks the helper');
+  assert.strictEqual(lastStdin, 'github.com\nx-access-token\nghp_REMOTE_1\n');
+  await remoteCompose.runGitOnRemote(mockServer, null, '/root/app', ['status']);
+  assert.strictEqual(lastStdin, null, 'nothing on stdin without credentials');
+});
