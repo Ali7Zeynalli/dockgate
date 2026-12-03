@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.122] - 2026-12-03
+
+### Removed
+- **Older Git and Compose API routes nothing in DockGate calls any more** (Deploy Phase 5): `POST /api/compose/deploy-git` and `/deploy-git-scan` (replaced by `/deploy-git-prepare`), `/:project/redeploy-prepare`, `/:project/adopt-pull` and `/:project/adopt-redeploy` (replaced by Update from Git), `GET /:project/git-detect`, `POST /git-pull-all` and `/git-sync-all` (replaced by **Update all from Git...**), and `POST /:project/update-service` (replaced by the image **Update** with its rollback). A script that called one of them gets 404. The code only they used goes too.
+
+---
+
 ## [2.93.121] - 2026-12-03
 
 ### Fixed

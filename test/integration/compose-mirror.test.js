@@ -422,20 +422,6 @@ test('Git status: after a files-only update the project is "pulled, not started"
 });
 
 // ---------------------------------------------------------------- minors: projects kept in DockGate
-test('Sync all: a project kept in DockGate with a change by hand on the server is skipped before its checkout moves', async () => {
-  dockerService.setActiveServer('srvm');
-  const p = await deployMirroredGit('msyncall');
-  const c1 = p.head();
-  fs.writeFileSync(path.join(serverDir(p.remote), 'docker-compose.yml'), 'services: {} # by hand\n');
-  p.repo.push('app.txt', 'new\n');
-  const r = await request(app).post('/api/compose/git-sync-all').send({});
-  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
-  let job = { status: 'running' }; // every Git project of this file is synced: more time than one job
-  for (let i = 0; i < 1200 && job.status === 'running'; i++) { await new Promise(res => setTimeout(res, 50)); job = (await request(app).get('/api/compose/deploy-job/' + r.body.jobId)).body; }
-  assert.strictEqual(p.head(), c1, 'DockGate\'s checkout did not move');
-  assert.strictEqual(job.steps.find(s => s.id === 'proj:msyncall').status, 'skipped', job.log);
-});
-
 test('kept in DockGate: Redeploy from the history leaves the server\'s .env where it is (not made DockGate\'s file)', async () => {
   dockerService.setActiveServer('srvm');
   const p = mirrored('menv');

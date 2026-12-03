@@ -190,20 +190,6 @@ test('engine everywhere: Sync with force keeps a backup branch; Pull (files only
   assert.strictEqual((await history('gw9'))[0].mode, 'pull');
 });
 
-test('engine everywhere: Sync all and Pull all write a history row per project they touch', async () => {
-  const a = managed('gw10'); a.push('v2\n');
-  const b = managed('gw11'); b.push('v2\n'); diverge(b);
-  const r = await request(app).post(api('git-sync-all')).send({});
-  await waitJob(r.body.jobId);
-  assert.strictEqual((await history('gw10'))[0].source, 'sync-all');
-  const hb = (await history('gw11'))[0];
-  assert.strictEqual(hb.source, 'sync-all'); assert.strictEqual(hb.result, 'skipped');
-  a.push('v3\n');
-  await request(app).post(api('git-pull-all')).send({ force: true });
-  const ha = (await history('gw10'))[0];
-  assert.strictEqual(ha.source, 'pull-all'); assert.strictEqual(ha.mode, 'pull', 'Pull all never forces');
-});
-
 test('engine everywhere: a Git sync schedule names the skipped project in its result and asks for attention', async () => {
   const p = managed('gw12');
   p.push('v2\n'); diverge(p);
