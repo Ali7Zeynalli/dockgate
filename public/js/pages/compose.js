@@ -14,7 +14,7 @@ Router.register('compose', async (content, params = {}) => {
     const opts = [
       ['git', 'From a Git repository', 'The code is on GitHub, GitLab, Bitbucket or your own Git server. DockGate clones it; later a push can deploy it.', true],
       ['folder', 'Upload a folder', 'The project is on your computer: a folder with a compose file (and its Dockerfile). You can connect it to Git later.', true],
-      ['adopt', 'Already on the server', remote ? 'The compose folder is on this server already (copied with scp, cloned by hand, running). DockGate takes it over where it is - nothing is copied.' : 'On the local server, stacks started with docker compose show in the list by themselves; open one to manage it.', remote],
+      ['adopt', 'Already on the server', remote ? 'The compose folder is on this server already (copied with scp, cloned by hand, running). DockGate takes it over where it is - nothing is copied.' : 'The compose folder is in /opt/stacks on this host already. DockGate takes it over where it is - nothing is copied. (Stacks started elsewhere with docker compose show in the list by themselves.)', true],
       ['editor', 'Write a compose file', 'A small stack you write or paste here: an image or two, ports, volumes.', true],
       ['template', 'App template', '500+ ready-made apps - databases, CMS, monitoring, tools - with their settings filled in.', true],
       ['connect', 'Connect a stack to Git', 'A stack you uploaded as files should now come from a repository. Its folder becomes a Git checkout in place.', true],
@@ -44,7 +44,8 @@ Router.register('compose', async (content, params = {}) => {
   // "Connect a stack to Git": pick one of the stacks that are not a Git checkout, then Connect to Git.
   async function pickStackToConnect() {
     let list = [];
-    try { list = (await API.get('/compose')).filter(p => !(p.isGit || p.deploySource === 'git') && !p.onSwarm && (p.workingDir || p.deploySource === 'folder')); } catch (e) { showToast(e.message, 'error'); return; }
+    // kept in DockGate for an SSH server: Connect to Git is refused there (move the files to the server first)
+    try { list = (await API.get('/compose')).filter(p => !(p.isGit || p.deploySource === 'git') && !p.onSwarm && (p.workingDir || p.deploySource === 'folder') && !(p.filesLive && p.filesLive.place === 'dockgate' && p.filesLive.remote)); } catch (e) { showToast(e.message, 'error'); return; }
     if (!list.length) { showModal('Connect a stack to Git', '<p class="text-sm">Every stack on this server is a Git checkout already, or there is none yet. Deploy one first (Upload a folder, Write a compose file...).</p>', [{ label: 'Close' }]); return; }
     const m = showModal('Connect a stack to Git', `<p class="text-sm text-muted" style="margin:0 0 8px">Which stack?</p>${list.map(p => `<button type="button" class="ui-choice-opt" data-pick="${escapeHtml(p.name)}" style="width:100%;margin-bottom:6px;text-align:left"><b>${escapeHtml(p.name)}</b><span class="td-mono">${escapeHtml(p.workingDir || '')}</span></button>`).join('')}`, [{ label: 'Cancel' }]);
     m.overlay.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => { m.close(); window.GitConnect.open({ project: b.dataset.pick }, { onDone: () => Router.navigate('deploy', { tab: 'compose', project: b.dataset.pick }) }); });
@@ -169,15 +170,22 @@ Router.register('compose', async (content, params = {}) => {
         const proj = tr.dataset.gitproj;
         try {
           const st = await API.get(`/compose/${proj}/git-status`);
-          if (!st || !st.behind) return;
+          if (!st || !(st.behind || st.pulled)) return;
           const cell = tr.querySelector('.td-name');
           if (cell && !cell.querySelector('.upd-badge')) {
             const badge = document.createElement('span');
             badge.className = 'upd-badge';
             badge.style.cssText = 'background:var(--accent);color:#fff;font-size:9px;font-weight:700;padding:2px 7px;border-radius:9px;letter-spacing:.4px;vertical-align:middle;cursor:pointer;margin-left:5px;display:inline-flex;align-items:center;gap:3px;';
-            badge.title = 'New commits in Git - click to see them and update';
-            badge.innerHTML = 'UPDATE ↻';
-            badge.onclick = (e) => { e.stopPropagation(); window.GitWindow.open(proj, { openLog: openDeployLog, onDone: render }); };
+            if (st.pulled) {
+              // pulled without starting: the newest commit is in the folder, the stack still runs the deployed one
+              badge.title = 'The newest commit is pulled but not started - Up (or Rebuild) starts it';
+              badge.textContent = 'NOT STARTED';
+              badge.onclick = (e) => { e.stopPropagation(); Router.navigate('deploy', { tab: 'compose', project: proj }); };
+            } else {
+              badge.title = 'New commits in Git - click to see them and update';
+              badge.innerHTML = 'UPDATE ↻';
+              badge.onclick = (e) => { e.stopPropagation(); window.GitWindow.open(proj, { openLog: openDeployLog, onDone: render }); };
+            }
             cell.appendChild(badge);
           }
         } catch (e) { /* unreachable repo / not git - no badge */ }
@@ -416,7 +424,7 @@ Router.register('compose', async (content, params = {}) => {
         { label: 'Compose file', desc: 'Edit docker-compose.yml and redeploy.', action: UI.btn('Edit YAML', `data-edit="${n}"`) },
         ...(p.filesLive ? [{ label: 'Files live', desc: escapeHtml(window.FilesLive.describe(p.filesLive)),
           action: [p.filesLive.place === 'dockgate' && p.filesLive.remote ? UI.btn('Copy to the server now', 'data-mirror-copy') : '', p.filesLive.move ? UI.btn('Move files...', 'data-move-files') : ''].join(' ') }] : []),
-        ...(p.deploySource === 'folder' ? [{ label: 'New version from a folder', desc: 'Upload the folder again and rebuild.', action: UI.btn('Update from folder...', `data-update="${n}" data-rpath="${escapeHtml(wd)}" data-services="${escapeHtml((p.services || []).join(','))}"`) }] : []),
+        ...(window.FilesLive.canUpdateFromFolder(p) ? [{ label: 'New version from a folder', desc: 'Upload the folder again and rebuild.', action: UI.btn('Update from folder...', `data-update="${n}" data-rpath="${escapeHtml(wd)}" data-services="${escapeHtml((p.services || []).join(','))}"`) }] : []),
         { label: 'Git', desc: isGit ? `${escapeHtml(git.repoUrl || '')}, ${escapeHtml(git.branch || '')}` : 'Not connected.', action: isGit ? UI.btn('Update from Git...', `data-git-update="${n}"`) : UI.btn('Connect to Git...', `data-git-connect="${n}"`) },
         { label: 'Environment', desc: 'The env files of the folder (.env, .env.local, .env.production..., also in subfolders) and the values DockGate gives to its tasks and recipes.', action: wd ? UI.btn('Open...', `data-cp-env="${escapeHtml(wd)}"`) : '' },
         { label: 'Scaling & health', desc: 'Replicas, auto-heal, Auto Scaling, Roll out.', action: UI.btn('Open...', `data-scaling="${n}"`) },
@@ -615,7 +623,7 @@ Router.register('compose', async (content, params = {}) => {
     </div>`;
     const m = showModal('Deploy from Git', body, []);
     const root = m.overlay;
-    const readPlace = root.querySelector('[data-gd-place]') ? await window.PlaceChoice.mount(root.querySelector('[data-gd-place]'), 'gd', () => root.querySelector('#gd-name').value.trim()) : () => undefined;
+    const readPlace = root.querySelector('[data-gd-place]') ? await window.PlaceChoice.mount(root.querySelector('[data-gd-place]'), 'gd', () => root.querySelector('#gd-name').value.trim(), root.querySelector('#gd-name')) : () => undefined;
     root.querySelector('#gd-browse')?.addEventListener('click', () => {
       const project = root.querySelector('#gd-name').value.trim() || 'project';
       openRemoteFolderPicker((parentDir) => { root.querySelector('#gd-rpath').value = (parentDir === '/' ? '' : parentDir) + '/' + project; });
@@ -793,9 +801,14 @@ Router.register('compose', async (content, params = {}) => {
   // multi-select chooseDeployPlan picker > POST /adopt-finish -> live deploy log. Adopted projects are
   // delete-safe (the server-side guard never removes the user's folder).
   async function openAdoptFromServer() {
-    if (!isRemoteActive()) { showToast('Switch to a remote SSH server first - adopt reads compose files that live on the server.', 'warning', 6000); return; }
     let cwd = '/', host = 'the server';
-    try { const ctx = await API.get('/files/context'); cwd = ctx.home || '/'; host = ctx.host || ctx.serverId || 'the server'; } catch (e) {}
+    if (isRemoteActive()) {
+      try { const ctx = await API.get('/files/context'); cwd = ctx.home || '/'; host = ctx.host || ctx.serverId || 'the server'; } catch (e) { /* start at / */ }
+    } else {
+      // this host: only inside its stacks folder (the host folder DockGate's container sees - Deploy Phase 3)
+      host = 'this host';
+      try { const pl = await API.get('/compose/places'); if (!pl.server.available) { showToast(pl.server.reason, 'warning', 9000); return; } cwd = pl.server.folder; } catch (e) { showToast(e.message, 'error'); return; }
+    }
     const m = showModal('Adopt from server - pick a folder to scan', `
       <div class="text-xs text-muted mb-2">Browse to a folder on <strong>${escapeHtml(host)}</strong>, then <strong>Scan</strong> it - DockGate finds every existing <code>docker-compose</code> file under it (subfolders included) so you can adopt several at once. The files stay exactly where they are.</div>
       <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px">
@@ -1333,7 +1346,7 @@ Router.register('compose', async (content, params = {}) => {
     const m = showModal(isUpdate ? `Update “${opts.update}” from folder` : 'Deploy from folder', body, []);
     const root = m.overlay;
     let readPlace = () => undefined; // this host: "Files live" (On the server / In DockGate)
-    if (root.querySelector('[data-fd-place]')) window.PlaceChoice.mount(root.querySelector('[data-fd-place]'), 'fd', () => root.querySelector('#fd-name').value.trim()).then(f => { readPlace = f; });
+    if (root.querySelector('[data-fd-place]')) window.PlaceChoice.mount(root.querySelector('[data-fd-place]'), 'fd', () => root.querySelector('#fd-name').value.trim(), root.querySelector('#fd-name')).then(f => { readPlace = f; });
     root.querySelector('#fd-help')?.addEventListener('click', openDeployHelp);
     let picked = [];
     let uploadId = null; // active staging session - aborted if the modal closes mid-upload

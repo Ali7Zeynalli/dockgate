@@ -2,6 +2,70 @@
 
 ---
 
+## [2.93.110] - 2026-12-03
+
+### Fixed
+- **The clean-up of an abandoned Git deploy could remove a project's folder.** A folder adopted after the deploy window was closed, or one that was there (empty) before the clone, is now never removed - only a clone folder DockGate made and no project uses.
+- **Upgrading could take the executable bit off a script on the server.** A copy made by an older version treated a `chmod +x` done by hand on the server as DockGate's own; it is now a change to decide (overwrite / keep). The server side now reads the mode bits themselves, so a script on a `noexec` mount or owned by another user no longer asks the same question on every Up.
+- **Force branch change kept no backup of the target branch's own commits** although it said so; they now get a backup branch too. Going back marks a commit made by hand on the server (in no remote branch) as lost to the backup, not as "it stays in the repository".
+- "Changed outside DockGate" no longer appears after DockGate's own recipe, path pull or deploy, during a running update or move, or from the history of a deleted project of the same name.
+- Up / Rebuild of a Git project records the started commit, so the **NOT STARTED** badge goes away.
+- Adopt on this host refuses a folder inside another project's folder and the name of a project kept in DockGate; Delete of an adopted (or kept) local project now drops DockGate's record, so it leaves the list and the name is free.
+- Files kept at Connect to Git are found through a path with a link too; the files-in-the-way check is fast on large updates; a move that can not even start gives its lock back.
+
+---
+
+## [2.93.109] - 2026-12-03
+
+### Added
+- **Adopt on DockGate's own host.** *+ New project > Already on the server* now also works without an SSH server: it scans a folder inside `/opt/stacks`, and the picked compose files are taken over where they are (never moved, never deleted with the project) and can be started there. Folders outside `/opt/stacks` are refused - DockGate's container does not see them.
+
+---
+
+## [2.93.108] - 2026-12-03
+
+### Added
+- **Changes made outside DockGate show up in the Git history.** A `git pull` or commit made by hand over SSH in a project's checkout is noted once as "Changed outside DockGate" (from -> to), before the next update and when the Git tab is opened.
+- **Files kept from the server at Connect to Git are named in Update from Git.** A file you chose to keep (the server's version) when the folder was connected reads "kept from the server when it was connected", instead of looking like an accident.
+
+---
+
+## [2.93.107] - 2026-12-03
+
+### Fixed
+- Projects kept in DockGate for an SSH server:
+  - A `chmod +x` alone (same content) now reaches the server, and a file taken from the server keeps its mode. Copies made by an older version are not shown as changed after the upgrade.
+  - Symbolic links in DockGate's copy are named in the log as not copied, instead of being skipped silently.
+  - *Sync all* skips such a project with a file changed by hand on the server before its checkout moves.
+  - *Redeploy* of a version from the history leaves the server's own `.env` where it is.
+  - Of several stacks deployed together and kept in DockGate, the one holding the shared files is not deleted while the others use them.
+  - *Update from folder* is no longer offered for them, and *Connect a stack to Git* no longer lists them.
+- Move files moves a local project whose compose file is in a subfolder of DockGate's folder (the whole folder moves, the stack keeps its subfolder).
+- A Git update (Sync, webhook, schedule) waits while a project's files are being moved, instead of writing the old folder back.
+- New project forms: the *Files live* folder follows the project name as it is typed, and the choice made stays.
+
+---
+
+## [2.93.106] - 2026-12-03
+
+### Fixed
+- **A Git deploy to an SSH server left half-way stopped every later deploy.** After 30 minutes the clean-up of unfinished uploads failed on it (`rmSync(undefined)`), so every new deploy answered with an error. Such a clone is now removed from the server instead.
+- A name taken by an old record of an SSH-server project that does not name its server said "on this DockGate host"; it now says it is on an SSH server.
+- After *Update from Git* without starting, the projects list kept offering the update (the window then said "already at the newest commit"). It now shows **NOT STARTED**: the newest commit is in the folder, Up starts it. The Git badge is asked again after every update.
+- *Update all from Git*: a preview that got older than 10 minutes while the list was open failed the pull; it is now taken again and the pull goes on (or says why it is blocked by now).
+- A copy into `/opt/stacks` that stopped halfway (a file it could not read, a full disk) left a half folder there; it is removed.
+
+---
+
+## [2.93.105] - 2026-12-03
+
+### Fixed
+- **Changing branch (without Force) reset a local branch of that name.** Its own commits, not in the repository, were dropped without a backup. Such a change is now refused with those commits named; Force changes and keeps them in a backup.
+- **Files in the way of an update were checked only for the first 500 new files.** A file outside Git further down the list could be overwritten by Force pull. Every new file is checked now.
+- *Go back* listed the later commits as "only in this copy" and as lost. They are now shown as left out of this copy - they stay in the repository.
+
+---
+
 ## [2.93.104] - 2026-12-03
 
 ### Fixed

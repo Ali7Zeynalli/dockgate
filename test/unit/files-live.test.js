@@ -39,3 +39,10 @@ test('API.post: a 409 with mirrorDrift asks, then sends the request again with t
   assert.equal(r.ok, true);
   assert.deepEqual(sent, [{ a: 1 }, { a: 1, mirror: 'keep' }]);
 });
+
+test('canUpdateFromFolder: a folder project on the server yes; one kept in DockGate no (its files change in the Files tab)', () => {
+  const { FilesLive } = load();
+  assert.equal(FilesLive.canUpdateFromFolder({ deploySource: 'folder', filesLive: { place: 'server', remote: true } }), true);
+  assert.equal(FilesLive.canUpdateFromFolder({ deploySource: 'folder', filesLive: { place: 'dockgate', remote: true } }), false);
+  assert.equal(FilesLive.canUpdateFromFolder({ deploySource: 'git' }), false);
+});

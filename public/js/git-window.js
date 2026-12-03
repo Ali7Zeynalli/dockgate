@@ -6,7 +6,7 @@
   const short = (h) => String(h || '').slice(0, 7);
   const STATUS = { A: 'added', M: 'changed', D: 'deleted', T: 'type changed', R: 'renamed', C: 'copied' };
   const MAX_ITEMS = 60;
-  const MODE = { pull: 'Pull', force: 'Force pull', branch: 'Branch change', back: 'Go back', undo: 'Undo' };
+  const MODE = { pull: 'Pull', force: 'Force pull', branch: 'Branch change', back: 'Go back', undo: 'Undo', outside: 'Changed outside DockGate' };
   const SOURCE = { button: 'by hand', schedule: 'schedule', webhook: 'webhook', 'sync-all': 'Update all', 'pull-all': 'Pull all' };
 
   /**
@@ -15,10 +15,16 @@
    */
   function gitPreviewView(p) {
     const title = p.switching ? `Change branch ${p.currentBranch || '?'} -> ${p.branch}` : p.target ? `Go back to ${short(p.fetched)}` : `${p.branch}: ${short(p.head)} -> ${short(p.fetched)}`;
-    const forceLoses = [...(p.changedHere || []).map(f => `${f} (changed here)`), ...(p.ahead || []).map(c => `commit ${short(c.hash)} ${c.subject}`)];
+    // going back: the later commits are left out of this copy, not lost - they stay in the repository
+    // ...except a commit in no remote branch (made here by hand): that one is lost to the backup like any force
+    const forceLoses = [...(p.changedHere || []).map(f => `${f} (changed here)`), ...(p.ahead || []).filter(c => !p.target || c.local).map(c => `commit ${short(c.hash)} ${c.subject}`)];
     const here = [
-      ...(p.changedHere || []).map(f => ({ level: 'warn', text: `${f} - changed here, not committed` })),
-      ...(p.ahead || []).map(c => ({ level: 'warn', text: `commit ${short(c.hash)} ${c.subject} - only in this copy` })),
+      ...(p.changedHere || []).map(f => ((p.keptFromServer || []).includes(f)
+        ? { level: 'info', text: `${f} - kept from the server when it was connected (differs from the repository on purpose)` }
+        : { level: 'warn', text: `${f} - changed here, not committed` })),
+      ...(p.ahead || []).map(c => (p.target && !c.local
+        ? { level: 'info', text: `commit ${short(c.hash)} ${c.subject} - left out by going back (it stays in the repository)` }
+        : { level: 'warn', text: `commit ${short(c.hash)} ${c.subject} - only in this copy` })),
       ...(p.untrackedInTheWay || []).map(f => ({ level: 'bad', text: `${f} - exists here outside Git, the update would write over it` })),
       ...(p.untracked ? [{ level: 'info', text: `${p.untracked} file${p.untracked === 1 ? '' : 's'} outside Git - never touched` }] : []),
     ];
@@ -129,6 +135,23 @@
     return m;
   }
 
+  /**
+   * Pull one project of "Update all" with its preview; a preview that got too old while the list was open (410) is
+   * taken again and the pull goes on when it still can. Returns the update's answer ({ jobId }) or { upToDate: true };
+   * throws with the reason when the project is blocked by now.
+   */
+  async function updateOne(api, name, preview, redeploy) {
+    const url = `/compose/${encodeURIComponent(name)}/git`;
+    try { return await api.post(`${url}/update`, { previewId: preview.previewId, mode: 'pull', redeploy }); }
+    catch (e) {
+      if (e.status !== 410) throw e;
+      const fresh = await api.post(`${url}/preview`, {});
+      if (fresh.upToDate) return { upToDate: true };
+      if (!fresh.canPull) throw Object.assign(new Error(`blocked now: ${fresh.reason}`), { status: 409 });
+      return api.post(`${url}/update`, { previewId: fresh.previewId, mode: 'pull', redeploy });
+    }
+  }
+
   /** "Update all from Git": every given project previewed, the ones that can move forward pulled (never forced). */
   function openAll(projects, opts = {}) {
     const names = (projects || []).map(p => p.name || p);
@@ -173,7 +196,8 @@
         const n = cb.closest('tr').dataset.ua; cb.disabled = true;
         setState(n, 'pulling...');
         try {
-          const r = await API.post(`/compose/${encodeURIComponent(n)}/git/update`, { previewId: previews[n].previewId, mode: 'pull', redeploy });
+          const r = await updateOne(API, n, previews[n], redeploy);
+          if (r.upToDate) { setState(n, '<span class="text-muted">up to date</span>'); continue; }
           let job = { status: 'running' };
           for (let i = 0; i < 1800 && job.status === 'running'; i++) { await new Promise(x => setTimeout(x, 1000)); job = await API.get(`/compose/deploy-job/${r.jobId}`); }
           setState(n, job.status === 'done' ? '<span style="color:var(--success,#3fb950)">updated</span>' : `<span style="color:var(--danger,#f85149)">${escapeHtml(job.error || 'failed')}</span>`);
@@ -183,5 +207,5 @@
     return m;
   }
 
-  window.GitWindow = { open, openAll, gitPreviewView, historyRowText };
+  window.GitWindow = { open, openAll, gitPreviewView, historyRowText, updateOne };
 })();

@@ -60,3 +60,47 @@ test('history row: what happened, the result in words, and what can be done with
   const undo = historyRowText({ mode: 'undo', source: 'button', from_commit: F, to_commit: H, result: 'done' });
   assert.equal(undo.what, 'Undo bbbbbbb -> aaaaaaa'); assert.equal(undo.result, 'files restored'); assert.equal(undo.canGoBack, false);
 });
+
+test('preview view: going back - the later commits are left out (they stay in the repository), not "only in this copy" or lost', () => {
+  const { gitPreviewView } = load();
+  const v = gitPreviewView({ target: 'abc1234', fetched: 'abc1234aaaa', head: 'def5678bbbb', branch: 'main', canPull: false, reason: 'diverged',
+    ahead: [{ hash: 'def5678bbbb', subject: 'new feature' }], changedHere: ['conf.ini'], incoming: [], files: [] });
+  const here = Array.from(v.sections.find(s => s.key === 'here').items);
+  const c = here.find(i => /new feature/.test(i.text));
+  assert.equal(c.level, 'info');
+  assert.match(c.text, /left out by going back \(it stays in the repository\)/);
+  assert.deepEqual(Array.from(v.forceLoses), ['conf.ini (changed here)']);
+});
+
+test('Update all: a preview that got too old (410) is taken again and the pull goes on; blocked by then -> the reason', async () => {
+  const { updateOne } = load();
+  const calls = [];
+  const api = (answers) => ({ post: async (url, body) => { calls.push([url, body.previewId || '']); const a = answers.shift(); if (a instanceof Error) throw a; return a; } });
+  const old = Object.assign(new Error('The preview is too old'), { status: 410 });
+  const r = await updateOne(api([old, { previewId: 'p2', canPull: true }, { jobId: 'j1' }]), 'shop', { previewId: 'p1' }, true);
+  assert.equal(r.jobId, 'j1');
+  assert.deepEqual(calls.map(c => c[1]), ['p1', '', 'p2']);
+  await assert.rejects(updateOne(api([old, { previewId: 'p3', canPull: false, reason: 'diverged' }]), 'shop', { previewId: 'p1' }, true), /diverged/);
+  const up = await updateOne(api([old, { upToDate: true }]), 'shop', { previewId: 'p1' }, true);
+  assert.equal(up.upToDate, true);
+});
+
+test('Phase 3: a changed file kept from the server at Connect is named so; a change made outside DockGate reads so in the history', () => {
+  const { gitPreviewView, historyRowText } = load();
+  const v = gitPreviewView({ ...base, canPull: false, reason: 'changed', changedHere: ['app.txt', 'b.txt'], keptFromServer: ['app.txt'] });
+  const here = Array.from(v.sections.find(s => s.key === 'here').items);
+  assert.match(here.find(i => /app\.txt/.test(i.text)).text, /kept from the server when it was connected/);
+  assert.match(here.find(i => /b\.txt/.test(i.text)).text, /changed here, not committed/);
+  const t = historyRowText({ mode: 'outside', result: 'done', from_commit: H, to_commit: F, source: 'outside' });
+  assert.match(JSON.stringify(t), /Changed outside DockGate/);
+});
+
+test('review: going back - a local-only commit is lost by the force (kept in the backup), the pushed ones stay in the repository', () => {
+  const { gitPreviewView } = load();
+  const v = gitPreviewView({ ...base, target: 'x', canPull: false, ahead: [{ hash: 'a'.repeat(40), subject: 'pushed', local: false }, { hash: 'c'.repeat(40), subject: 'hotfix', local: true }] });
+  const here = Array.from(v.sections.find(s => s.key === 'here').items);
+  assert.equal(here.find(i => /pushed/.test(i.text)).level, 'info');
+  const hot = here.find(i => /hotfix/.test(i.text));
+  assert.equal(hot.level, 'warn'); assert.match(hot.text, /only in this copy/);
+  assert.deepEqual(Array.from(v.forceLoses), [`commit ${'c'.repeat(7)} hotfix`]);
+});

@@ -60,5 +60,10 @@
     ]);
   }
 
-  window.FilesLive = { driftText, describe, moveText, askDrift, openMove };
+  /** "Update from folder" uploads straight to the server folder: only for folder projects whose files live there. */
+  function canUpdateFromFolder(p) {
+    return !!p && p.deploySource === 'folder' && !(p.filesLive && p.filesLive.place === 'dockgate' && p.filesLive.remote);
+  }
+
+  window.FilesLive = { driftText, describe, moveText, askDrift, openMove, canUpdateFromFolder };
 })();

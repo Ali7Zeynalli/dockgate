@@ -9,7 +9,7 @@ fs.mkdirSync(STACKS);
 process.env.STACKS_DIR = STACKS;
 const BIN = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-fakebin-'));
 const LOG = path.join(BIN, 'calls.log');
-fs.writeFileSync(path.join(BIN, 'docker'), `#!/bin/sh\necho "$PWD|$*" >> ${LOG}\nif [ -f ${BIN}/fail-on ] && echo "$*" | grep -q "$(cat ${BIN}/fail-on)"; then echo "boom: $(cat ${BIN}/fail-on)" >&2; exit 1; fi\nexit 0\n`, { mode: 0o755 });
+fs.writeFileSync(path.join(BIN, 'docker'), `#!/bin/sh\necho "$PWD|$*" >> ${LOG}\n[ -f ${BIN}/slow ] && sleep 1\nif [ -f ${BIN}/fail-on ] && echo "$*" | grep -q "$(cat ${BIN}/fail-on)"; then echo "boom: $(cat ${BIN}/fail-on)" >&2; exit 1; fi\nexit 0\n`, { mode: 0o755 });
 process.env.PATH = `${BIN}:${process.env.PATH}`;
 
 const { test } = require('node:test');
@@ -138,4 +138,137 @@ test('move to the server: a stopped project (containers there, none running) sta
     assert.strictEqual(job.status, 'done', job.log);
     assert.ok(!calls().some(l => /compose -p stopped1 .*up -d/.test(l)), calls().join('\n'));
   } finally { dockerService.getComposeProject = orig; }
+});
+
+test('a new project On the server: a copy into /opt/stacks that fails halfway leaves no half folder behind', async () => {
+  running = false; // a new name: no containers
+  const s = await request(app).post('/api/compose/deploy-folder-start').send({ project: 'half', target: { place: 'server' } });
+  assert.strictEqual(s.status, 200, JSON.stringify(s.body));
+  for (const [p, t] of [['docker-compose.yml', 'services:\n  web:\n    image: nginx\n'], ['zz-unreadable.txt', 'x']]) {
+    const f = await request(app).post('/api/compose/deploy-folder-file').send({ uploadId: s.body.uploadId, path: p, b64: Buffer.from(t).toString('base64') });
+    assert.strictEqual(f.status, 200, JSON.stringify(f.body));
+  }
+  // the staged copy of one file can not be read: the copy into /opt/stacks stops halfway
+  const find = (d) => { for (const n of fs.readdirSync(d, { withFileTypes: true })) { const a = path.join(d, n.name); if (n.isDirectory()) { const r = find(a); if (r) return r; } else if (n.name === 'zz-unreadable.txt') return a; } return null; };
+  fs.chmodSync(find(process.env.DATA_DIR), 0o000);
+  const fin = await request(app).post('/api/compose/deploy-folder-finish').send({ uploadId: s.body.uploadId, composeFile: 'docker-compose.yml', up: false });
+  assert.strictEqual(fin.status, 200, JSON.stringify(fin.body));
+  const job = await waitJob(fin.body.jobId);
+  assert.strictEqual(job.status, 'error', job.log);
+  assert.ok(!fs.existsSync(path.join(STACKS, 'half')), 'no half-copied folder in /opt/stacks');
+});
+
+test('move to the server: a project whose compose file is in a subfolder of DockGate\'s folder moves whole and runs from that subfolder', async () => {
+  running = false;
+  const dir = managedDir('subloc');
+  fs.mkdirSync(path.join(dir, 'deploy'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'deploy', 'docker-compose.yml'), 'services: {}\n'); fs.writeFileSync(path.join(dir, 'README.md'), 'x');
+  writeDeployMeta('subloc', { mode: 'local', serverId: 'local', workingDir: path.join(dir, 'deploy'), composeFile: 'docker-compose.yml', source: 'folder' });
+  const r = await request(app).get('/api/compose');
+  assert.strictEqual(r.body.find(p => p.name === 'subloc').filesLive.move, 'server');
+  const job = await waitJob((await request(app).post('/api/compose/subloc/move').send({ to: 'server' })).body.jobId);
+  assert.strictEqual(job.status, 'done', job.log);
+  assert.ok(fs.existsSync(path.join(STACKS, 'subloc', 'README.md')));
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, '.dockgate-deploy.json'), 'utf8')).workingDir, path.join(STACKS, 'subloc', 'deploy'));
+});
+
+test('move to the server: while a move runs, a Git update of that project (Sync, webhook) waits - 409', async () => {
+  running = true;
+  inDockGate('lockme');
+  fs.writeFileSync(path.join(BIN, 'slow'), '');
+  try {
+    const m = await request(app).post('/api/compose/lockme/move').send({ to: 'server' });
+    assert.strictEqual(m.status, 200, JSON.stringify(m.body));
+    const s = await request(app).post('/api/compose/lockme/git-sync').send({});
+    assert.strictEqual(s.status, 409, JSON.stringify(s.body));
+    await waitJob(m.body.jobId);
+  } finally { fs.rmSync(path.join(BIN, 'slow'), { force: true }); }
+});
+
+// ---------------------------------------------------------------- Deploy Phase 3: Adopt on this host
+test('Adopt on this host: a compose project already in /opt/stacks is found, adopted in place and started there; Delete keeps its folder', async () => {
+  running = false;
+  dockerService.listComposeProjects = async () => [];
+  const dir = path.join(STACKS, 'existing-app');
+  fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docker-compose.yml'), 'services:\n  web:\n    image: nginx\n'); fs.writeFileSync(path.join(dir, 'data', 'x'), 'mine');
+  const s = await request(app).post('/api/compose/adopt-scan').send({ root: STACKS });
+  assert.strictEqual(s.status, 200, JSON.stringify(s.body));
+  const f = s.body.files.find(x => x.dir === dir);
+  assert.ok(f, JSON.stringify(s.body.files));
+  assert.strictEqual(f.suggestedName, 'existing-app');
+  assert.strictEqual((await request(app).post('/api/compose/adopt-scan').send({ root: '/etc' })).status, 400, 'only inside the host folder DockGate sees');
+  clearCalls();
+  const fin = await request(app).post('/api/compose/adopt-finish').send({ up: true, stacks: [{ name: 'existing-app', composeFile: path.join(dir, 'docker-compose.yml') }] });
+  assert.strictEqual(fin.status, 200, JSON.stringify(fin.body));
+  const job = await waitJob(fin.body.jobId);
+  assert.strictEqual(job.status, 'done', job.log);
+  const meta = JSON.parse(fs.readFileSync(path.join(managedDir('existing-app'), '.dockgate-deploy.json'), 'utf8'));
+  assert.deepStrictEqual([meta.mode, meta.workingDir, meta.source], ['local', dir, 'adopt']);
+  assert.ok(calls().some(l => l.startsWith(dir + '|') && /compose -p existing-app -f docker-compose.yml up -d/.test(l)), calls().join('\n'));
+  const d = await request(app).delete('/api/compose/existing-app');
+  assert.strictEqual(d.status, 200, JSON.stringify(d.body));
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'data', 'x'), 'utf8'), 'mine', 'an adopted folder is never removed');
+});
+
+// ---------------------------------------------------------------- review of the minors pass
+test('review: Delete of a project adopted on this host drops DockGate\'s record (the folder stays)', async () => {
+  running = false;
+  const dir = path.join(STACKS, 'adopt-del');
+  fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'docker-compose.yml'), 'services: {}\n');
+  writeDeployMeta('adopt-del', { mode: 'local', serverId: 'local', workingDir: dir, composeFile: 'docker-compose.yml', source: 'adopt' });
+  const d = await request(app).delete('/api/compose/adopt-del');
+  assert.strictEqual(d.status, 200, JSON.stringify(d.body));
+  assert.ok(fs.existsSync(path.join(dir, 'docker-compose.yml')), 'the folder stays');
+  assert.ok(!fs.existsSync(managedDir('adopt-del')), 'the name is free again');
+});
+
+test('review: Adopt on this host refuses a folder inside another project\'s folder and the name of a project kept in DockGate', async () => {
+  running = false;
+  const owner = path.join(STACKS, 'owner');
+  fs.mkdirSync(path.join(owner, 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(owner, 'docker-compose.yml'), 'services: {}\n'); fs.writeFileSync(path.join(owner, 'sub', 'docker-compose.yml'), 'services: {}\n');
+  writeDeployMeta('owner', { mode: 'local', serverId: 'local', workingDir: owner, composeFile: 'docker-compose.yml', source: 'folder', createdFolder: true });
+  const a = await request(app).post('/api/compose/adopt-finish').send({ stacks: [{ name: 'ownersub', composeFile: path.join(owner, 'sub', 'docker-compose.yml') }] });
+  assert.strictEqual(a.status, 409, JSON.stringify(a.body)); assert.match(a.body.error, /owner/);
+  // an editor project kept in DockGate has no deploy record, only its folder
+  fs.mkdirSync(managedDir('edited'), { recursive: true }); fs.writeFileSync(path.join(managedDir('edited'), 'docker-compose.yml'), 'services: {}\n');
+  const other = path.join(STACKS, 'other-app'); fs.mkdirSync(other, { recursive: true }); fs.writeFileSync(path.join(other, 'docker-compose.yml'), 'services: {}\n');
+  const b = await request(app).post('/api/compose/adopt-finish').send({ stacks: [{ name: 'edited', composeFile: path.join(other, 'docker-compose.yml') }] });
+  assert.strictEqual(b.status, 409, JSON.stringify(b.body));
+});
+
+test('review: a move that can not even start gives its Git lock back', async () => {
+  running = false;
+  inDockGate('lockback');
+  const orig = dockerService.withServer;
+  dockerService.withServer = () => { throw new Error('no docker client'); };
+  try {
+    const r = await request(app).post('/api/compose/lockback/move').send({ to: 'server' });
+    assert.strictEqual(r.status, 500, JSON.stringify(r.body));
+  } finally { dockerService.withServer = orig; }
+  const again = await request(app).post('/api/compose/lockback/move').send({ to: 'server' });
+  assert.notStrictEqual(again.status, 409, JSON.stringify(again.body));
+  if (again.body.jobId) await waitJob(again.body.jobId);
+});
+
+test('review: while an update or move holds a project\'s Git lock, opening its history notes no "outside" change', async () => {
+  running = true;
+  const { execFileSync } = require('node:child_process');
+  const g = (...a) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: managedDir('lockgit'), encoding: 'utf8' }).trim();
+  const dir = managedDir('lockgit'); fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docker-compose.yml'), 'services: {}\n');
+  g('init', '-q'); g('add', 'docker-compose.yml'); g('commit', '-qm', 'one');
+  const c1 = g('rev-parse', 'HEAD');
+  writeDeployMeta('lockgit', { mode: 'local', serverId: 'local', workingDir: dir, composeFile: 'docker-compose.yml', source: 'git' });
+  fs.writeFileSync(path.join(dir, '.dockgate-git.json'), JSON.stringify({ repoUrl: 'https://example.invalid/r.git', serverId: 'local', deployMode: 'local', deployedCommit: c1, checkoutCommit: c1 }));
+  fs.writeFileSync(path.join(BIN, 'slow'), '');
+  try {
+    const m = await request(app).post('/api/compose/lockgit/move').send({ to: 'server' });
+    assert.strictEqual(m.status, 200, JSON.stringify(m.body));
+    fs.writeFileSync(path.join(dir, 'x.txt'), 'x'); g('add', 'x.txt'); g('commit', '-qm', 'in the middle');
+    const h = await request(app).get('/api/compose/lockgit/git/history');
+    assert.strictEqual((h.body.updates || []).filter(r => r.mode === 'outside').length, 0, JSON.stringify(h.body));
+    await waitJob(m.body.jobId);
+  } finally { fs.rmSync(path.join(BIN, 'slow'), { force: true }); }
 });

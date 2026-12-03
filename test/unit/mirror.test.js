@@ -117,3 +117,40 @@ test('lockMirror: one push per folder at a time', () => {
   release();
   M.lockMirror('srv:/x')();
 });
+
+test('applyMirror: a chmod +x alone (same content) reaches the server; an old manifest without modes is not a drift', async () => {
+  const here = tmp('mirror-here-'), there = tmp('mirror-there-');
+  write(here, 'run.sh', '#!/bin/sh\n', 0o644);
+  await M.applyMirror(M.fsAdapter(there), here, {});
+  fs.chmodSync(path.join(here, 'run.sh'), 0o755);
+  const r = await M.applyMirror(M.fsAdapter(there), here, {});
+  assert.equal(r.uploaded, 1);
+  assert.equal(fs.statSync(path.join(there, 'run.sh')).mode & 0o777, 0o755);
+  // a manifest written before modes were recorded (content hashes only)
+  const sha = require('crypto').createHash('sha256').update('#!/bin/sh\n').digest('hex');
+  fs.writeFileSync(path.join(here, M.MANIFEST), JSON.stringify({ files: { 'run.sh': sha } }));
+  const c = await M.checkMirror(M.fsAdapter(there), here);
+  assert.deepEqual([c.upload.length, c.drift.length], [0, 0]);
+});
+
+test('applyMirror: symbolic links in DockGate\'s copy are not copied - and the log says which', async () => {
+  const here = tmp('mirror-here-'), there = tmp('mirror-there-');
+  write(here, 'compose/prod.yml', 'services: {}\n');
+  fs.symlinkSync('compose/prod.yml', path.join(here, 'docker-compose.yml'));
+  const lines = [];
+  await M.applyMirror(M.fsAdapter(there), here, { log: (m) => lines.push(m) });
+  assert.ok(lines.some(l => /not copied.*symbolic link.*docker-compose\.yml/i.test(l)), lines.join(''));
+});
+
+test('review: an old manifest and a chmod +x made by hand on the server - a drift to decide, not a silent chmod 644', async () => {
+  const here = tmp('mirror-here-'), there = tmp('mirror-there-');
+  write(here, 'entrypoint.sh', '#!/bin/sh\n', 0o644);
+  await M.applyMirror(M.fsAdapter(there), here, {});
+  fs.chmodSync(path.join(there, 'entrypoint.sh'), 0o755); // by hand on the server
+  const sha = require('crypto').createHash('sha256').update('#!/bin/sh\n').digest('hex');
+  fs.writeFileSync(path.join(here, M.MANIFEST), JSON.stringify({ files: { 'entrypoint.sh': sha } })); // written by v2.93.93-104
+  const c = await M.checkMirror(M.fsAdapter(there), here);
+  assert.deepEqual([c.upload.length, c.drift.map(d => d.path)], [0, ['entrypoint.sh']]);
+  await assert.rejects(M.applyMirror(M.fsAdapter(there), here, {}), e => e.statusCode === 409);
+  assert.equal(fs.statSync(path.join(there, 'entrypoint.sh')).mode & 0o777, 0o755, 'nothing changed by itself');
+});

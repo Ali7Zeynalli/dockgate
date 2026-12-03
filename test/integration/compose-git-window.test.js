@@ -293,3 +293,57 @@ test('one Git update at a time per stack: a webhook while an update runs is refu
   assert.strictEqual(w.status, 409, JSON.stringify(w.body));
   await waitJob(u.body.jobId);
 });
+
+// ---------------------------------------------------------------- Deploy Phase 3
+test('Phase 3: files kept from the server when the folder was connected are named in the preview', async () => {
+  const p = managed('kept1');
+  // Connect to Git kept the server's app.txt (its registry entry)
+  fs.writeFileSync(path.join(process.env.DATA_DIR, 'git-connect.json'), JSON.stringify({ backups: [{ id: 'b1', kind: 'connect', serverId: 'local', dir: p.dir, at: 1, kept: ['app.txt'], undone: false }] }));
+  fs.writeFileSync(path.join(p.dir, 'app.txt'), 'the server\'s own\n');
+  p.push('v2\n');
+  const pv = await request(app).post(api('kept1/git/preview')).send({});
+  assert.strictEqual(pv.status, 200, JSON.stringify(pv.body));
+  assert.deepStrictEqual(pv.body.keptFromServer, ['app.txt']);
+  assert.ok(pv.body.changedHere.includes('app.txt'));
+});
+
+test('Phase 3: a commit made in the checkout by hand shows once in the history as "changed outside DockGate"', async () => {
+  const p = managed('outside1');
+  fs.writeFileSync(path.join(p.dir, 'app.txt'), 'by hand\n');
+  sh(p.dir, `${G} commit -qam "hotfix on the server"`);
+  const h1 = await request(app).get(api('outside1/git/history'));
+  assert.strictEqual(h1.status, 200, JSON.stringify(h1.body));
+  const rows = h1.body.updates.filter(r => r.mode === 'outside');
+  assert.strictEqual(rows.length, 1, JSON.stringify(h1.body.updates));
+  assert.deepStrictEqual([rows[0].from_commit, rows[0].to_commit], [p.c1, p.head()]);
+  const h2 = await request(app).get(api('outside1/git/history'));
+  assert.strictEqual(h2.body.updates.filter(r => r.mode === 'outside').length, 1, 'noted once');
+});
+
+test('review: a commit DockGate deployed through a recipe (deployedCommit written) is not "changed outside DockGate"', async () => {
+  const p = managed('recipe1');
+  const gmPath = path.join(p.dir, '.dockgate-git.json');
+  fs.writeFileSync(gmPath, JSON.stringify({ ...p.meta(), checkoutCommit: p.c1 }));
+  const c2 = p.push('v2\n');
+  sh(p.dir, 'git pull -q --ff-only origin main');
+  fs.writeFileSync(gmPath, JSON.stringify({ ...p.meta(), deployedCommit: c2 })); // what _recipeDeployed writes
+  const h = await request(app).get(api('recipe1/git/history'));
+  assert.strictEqual(h.body.updates.filter(r => r.mode === 'outside').length, 0, JSON.stringify(h.body.updates));
+});
+
+test('review: history rows of a deleted project of the same name (another repository) are no "outside" change', async () => {
+  require('../../server/db').stmts.insertGitUpdate.run({ project: 'reuse1', server_id: 'local', mode: 'pull', source: 'button', branch: 'main', from_commit: 'e'.repeat(40), to_commit: 'f'.repeat(40), files: null, result: 'done', message: null, backup_branch: null, backup_patch: null, deploy: null, source_ip: null, created_at: 1 });
+  const p = managed('reuse1');
+  fs.writeFileSync(path.join(p.dir, '.dockgate-git.json'), JSON.stringify({ ...p.meta(), deployedCommit: '' }));
+  const h = await request(app).get(api('reuse1/git/history'));
+  assert.strictEqual(h.body.updates.filter(r => r.mode === 'outside').length, 0, JSON.stringify(h.body.updates));
+});
+
+test('review: kept files are found by the checkout\'s real top folder too (connected through a path with a link)', async () => {
+  const p = managed('kept2');
+  fs.writeFileSync(path.join(process.env.DATA_DIR, 'git-connect.json'), JSON.stringify({ backups: [{ id: 'b2', kind: 'connect', serverId: 'local', dir: '/via/a/link/kept2', root: p.dir, at: 2, kept: ['app.txt'], undone: false }] }));
+  fs.writeFileSync(path.join(p.dir, 'app.txt'), 'the server\'s own\n');
+  p.push('v2\n');
+  const pv = await request(app).post(api('kept2/git/preview')).send({});
+  assert.deepStrictEqual(pv.body.keptFromServer, ['app.txt']);
+});

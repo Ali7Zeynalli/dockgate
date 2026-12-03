@@ -112,8 +112,8 @@ function filesLiveOf(project) {
   const mDir = managedDir(project);
   const wd = dm && dm.workingDir ? path.resolve(dm.workingDir) : '';
   if (wd && wd.startsWith(STACKS_DIR + path.sep)) return { place: 'server', remote: false, folder: wd, move: null };
-  if (wd && wd !== mDir) return { place: 'other', remote: false, folder: wd, move: null };
-  if (!findComposeFile(mDir)) return null;
+  if (wd && wd !== mDir && !wd.startsWith(mDir + path.sep)) return { place: 'other', remote: false, folder: wd, move: null };
+  if (!findComposeFile(wd || mDir)) return null; // a stack in a subfolder of DockGate's folder moves too
   return { place: 'dockgate', remote: false, folder: mDir, move: 'server' };
 }
 

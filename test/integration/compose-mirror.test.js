@@ -381,3 +381,113 @@ test('kept in DockGate: Delete with "keep the files" keeps DockGate\'s copy (it 
   assert.ok(fs.existsSync(path.join(r.body.keptCopy, '.git', 'HEAD')));
   assert.ok(!fs.existsSync(p.dir), 'the name is free again');
 });
+
+// ---------------------------------------------------------------- minors: deploy routes
+test('an abandoned remote Git clone: after the upload time-out the next deploy works and the clone folder DockGate made is removed', async () => {
+  dockerService.setActiveServer('srvm');
+  const removed = [];
+  const origGit = remoteCompose.runGitOnRemote, origRm = remoteCompose.removeRemoteDir, origNow = Date.now;
+  remoteCompose.runGitOnRemote = async () => '';
+  remoteCompose.removeRemoteDir = async (s, p) => { removed.push(p); return p; };
+  try {
+    const a = await request(app).post('/api/compose/deploy-git-prepare').send({ project: 'gcold', repoUrl: 'https://example.invalid/r.git', target: { mode: 'remote' } });
+    assert.strictEqual(a.status, 200, JSON.stringify(a.body));
+    Date.now = () => origNow() + 31 * 60 * 1000;
+    const b = await request(app).post('/api/compose/deploy-git-prepare').send({ project: 'gcnew', repoUrl: 'https://example.invalid/r.git', target: { mode: 'remote' } });
+    assert.strictEqual(b.status, 200, JSON.stringify(b.body));
+    assert.deepStrictEqual(removed, ['/home/deploy/.dockgate/projects/gcold']);
+  } finally { Date.now = origNow; remoteCompose.runGitOnRemote = origGit; remoteCompose.removeRemoteDir = origRm; }
+});
+
+test('a name taken by an old remote record without its server says so (not "this DockGate host")', async () => {
+  dockerService.setActiveServer('srvm');
+  writeDeployMeta('oldrec', { mode: 'remote', remotePath: '/srv/oldrec', composeFile: 'docker-compose.yml', source: 'folder' });
+  const r = await request(app).post('/api/compose/create').send({ project: 'oldrec', yaml: 'services: {}\n', target: { mode: 'remote' } });
+  assert.strictEqual(r.status, 409);
+  assert.doesNotMatch(r.body.error, /this DockGate host/);
+  assert.match(r.body.error, /SSH server/);
+});
+
+test('Git status: after a files-only update the project is "pulled, not started" - not offered as an update again', async () => {
+  dockerService.setActiveServer('srvm');
+  const p = await deployMirroredGit('mbadge');
+  p.repo.push('app.txt', 'v2\n');
+  const st0 = await request(app).get('/api/compose/mbadge/git-status?fresh=1');
+  assert.strictEqual(st0.body.behind, true, JSON.stringify(st0.body));
+  const pv = await request(app).post('/api/compose/mbadge/git/preview').send({});
+  const up = await request(app).post('/api/compose/mbadge/git/update').send({ previewId: pv.body.previewId, mode: 'pull', redeploy: false });
+  assert.strictEqual((await waitJob(up.body.jobId)).status, 'done');
+  const st = await request(app).get('/api/compose/mbadge/git-status');
+  assert.deepStrictEqual([st.body.behind, st.body.pulled], [false, true], 'not the cached "behind" either');
+});
+
+// ---------------------------------------------------------------- minors: projects kept in DockGate
+test('Sync all: a project kept in DockGate with a change by hand on the server is skipped before its checkout moves', async () => {
+  dockerService.setActiveServer('srvm');
+  const p = await deployMirroredGit('msyncall');
+  const c1 = p.head();
+  fs.writeFileSync(path.join(serverDir(p.remote), 'docker-compose.yml'), 'services: {} # by hand\n');
+  p.repo.push('app.txt', 'new\n');
+  const r = await request(app).post('/api/compose/git-sync-all').send({});
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  let job = { status: 'running' }; // every Git project of this file is synced: more time than one job
+  for (let i = 0; i < 1200 && job.status === 'running'; i++) { await new Promise(res => setTimeout(res, 50)); job = (await request(app).get('/api/compose/deploy-job/' + r.body.jobId)).body; }
+  assert.strictEqual(p.head(), c1, 'DockGate\'s checkout did not move');
+  assert.strictEqual(job.steps.find(s => s.id === 'proj:msyncall').status, 'skipped', job.log);
+});
+
+test('kept in DockGate: Redeploy from the history leaves the server\'s .env where it is (not made DockGate\'s file)', async () => {
+  dockerService.setActiveServer('srvm');
+  const p = mirrored('menv');
+  await waitJob((await request(app).post('/api/compose/menv/up').send({})).body.jobId);
+  const id = stmts.insertComposeDeploy.run({ project: 'menv', server_id: 'srvm', kind: 'editor', source: 'editor', git_commit: null, status: 'done', error: null,
+    files: JSON.stringify({ 'docker-compose.yml': 'services:\n  web:\n    image: httpd\n', '.env': 'SECRET=server\n' }), files_hash: 'x', source_ip: null, started_at: Date.now(), finished_at: Date.now(), details: null }).lastInsertRowid;
+  const job = await waitJob((await request(app).post(`/api/compose/menv/deploys/${id}/redeploy`).send({})).body.jobId);
+  assert.strictEqual(job.status, 'done', job.log);
+  assert.ok(!fs.existsSync(path.join(p.dir, '.env')), 'the .env stays the server\'s');
+  assert.match(fs.readFileSync(path.join(p.dir, 'docker-compose.yml'), 'utf8'), /httpd/);
+});
+
+test('kept in DockGate, several stacks share one copy: the main stack is not deleted while the others use it', async () => {
+  dockerService.setActiveServer('srvm');
+  const p = mirrored('mstk');
+  writeDeployMeta('mstk-api', { mode: 'remote', serverId: 'srvm', remotePath: `${p.remote}/api`, composeFile: 'docker-compose.yml', source: 'folder', primary: 'dockgate', localDir: p.dir, mirrorRoot: p.remote });
+  const r = await request(app).delete('/api/compose/mstk?files=0');
+  assert.strictEqual(r.status, 409, JSON.stringify(r.body));
+  assert.match(r.body.error, /mstk-api/);
+  assert.ok(fs.existsSync(path.join(p.dir, 'docker-compose.yml')));
+});
+
+// ---------------------------------------------------------------- review of the minors pass
+test('review: the clean-up of an abandoned clone never removes a folder a project now uses, or one that was there before', async () => {
+  dockerService.setActiveServer('srvm');
+  const removed = [];
+  const origGit = remoteCompose.runGitOnRemote, origRm = remoteCompose.removeRemoteDir, origNow = Date.now, origExec = remoteCompose.execRemote;
+  remoteCompose.runGitOnRemote = async () => '';
+  remoteCompose.removeRemoteDir = async (s, p) => { removed.push(p); return p; };
+  try {
+    await request(app).post('/api/compose/deploy-git-prepare').send({ project: 'gcown', repoUrl: 'https://example.invalid/r.git', target: { mode: 'remote' } });
+    writeDeployMeta('gcadopted', { mode: 'remote', serverId: 'srvm', remotePath: '/home/deploy/.dockgate/projects/gcown', composeFile: 'docker-compose.yml', source: 'adopt' });
+    // a folder that existed (empty) before its clone
+    remoteCompose.execRemote = async (s, cmd) => ({ code: 0, stdout: /echo yes/.test(cmd) ? 'yes\n' : '', stderr: '' });
+    await request(app).post('/api/compose/deploy-git-prepare').send({ project: 'gcthere', repoUrl: 'https://example.invalid/r.git', target: { mode: 'remote' } });
+    remoteCompose.execRemote = origExec;
+    Date.now = () => origNow() + 31 * 60 * 1000;
+    const b = await request(app).post('/api/compose/deploy-git-prepare').send({ project: 'gcnext2', repoUrl: 'https://example.invalid/r.git', target: { mode: 'remote' } });
+    assert.strictEqual(b.status, 200, JSON.stringify(b.body));
+    assert.deepStrictEqual(removed, [], 'neither the adopted folder nor the one that was there before');
+  } finally { Date.now = origNow; remoteCompose.runGitOnRemote = origGit; remoteCompose.removeRemoteDir = origRm; remoteCompose.execRemote = origExec; }
+});
+
+test('review: after a files-only update, Up starts the pulled commit - the NOT STARTED badge goes away', async () => {
+  dockerService.setActiveServer('srvm');
+  const p = await deployMirroredGit('mstart');
+  p.repo.push('app.txt', 'v2\n');
+  const pv = await request(app).post('/api/compose/mstart/git/preview').send({});
+  await waitJob((await request(app).post('/api/compose/mstart/git/update').send({ previewId: pv.body.previewId, mode: 'pull', redeploy: false })).body.jobId);
+  assert.strictEqual((await request(app).get('/api/compose/mstart/git-status?fresh=1')).body.pulled, true);
+  const up = await waitJob((await request(app).post('/api/compose/mstart/up').send({})).body.jobId);
+  assert.strictEqual(up.status, 'done', up.log);
+  const st = await request(app).get('/api/compose/mstart/git-status');
+  assert.deepStrictEqual([st.body.pulled, st.body.behind], [false, false], JSON.stringify(st.body));
+});
