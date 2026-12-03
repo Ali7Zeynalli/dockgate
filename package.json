@@ -1,6 +1,6 @@
 {
   "name": "dockgate",
-  "version": "2.93.114",
+  "version": "2.93.116",
   "description": "DockGate — A lightweight, browser-based Docker control panel",
   "main": "server/index.js",
   "author": "Ali Zeynalli",
@@ -35,7 +35,7 @@
     "better-sqlite3": "^11.10.0",
     "dockerode": "^5.0.1",
     "express": "^4.22.2",
-    "ipaddr.js": "^1.9.1",
+    "ipaddr.js": "^2.5.0",
     "nodemailer": "^10.6.1",
     "proxy-addr": "^2.0.8",
     "socket.io": "^4.8.4"

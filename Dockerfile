@@ -37,4 +37,9 @@ EXPOSE 7077
 ENV NODE_ENV=production
 ENV PORT=7077
 
+# Docker DockGate-in cavab verib-vermədiyini yoxlayır: asılı qalan proses "unhealthy" görünür.
+# /api/auth/status girişsiz açıqdır, yüngüldür (rate limit və log yoxdur).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD curl -fsS "http://${BIND_HOST:-127.0.0.1}:${PORT:-7077}/api/auth/status" >/dev/null || exit 1
+
 CMD ["npm", "start"]

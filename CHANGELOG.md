@@ -2,6 +2,20 @@
 
 ---
 
+## [2.93.116] - 2026-12-03
+
+### Added
+- **Docker health check.** The image asks DockGate's `/api/auth/status` every 30 s (after a 30 s start, 3 tries); a DockGate that stops answering shows as *unhealthy* in `docker ps`. Checked both ways: healthy while it answers, unhealthy when it does not.
+
+---
+
+## [2.93.115] - 2026-12-03
+
+### Changed
+- ipaddr.js 1.9.1 -> 2.5.0 (IP checks of the login and the security IP lists; the functions DockGate uses are the same in 2.x, covered by the iplists / auth / security-route tests). Express keeps its own ipaddr.js 1.9 inside proxy-addr.
+
+---
+
 ## [2.93.114] - 2026-12-03
 
 ### Security
