@@ -381,3 +381,42 @@ test('kept in DockGate: Delete with "keep the files" keeps DockGate\'s copy (it 
   assert.ok(fs.existsSync(path.join(r.body.keptCopy, '.git', 'HEAD')));
   assert.ok(!fs.existsSync(p.dir), 'the name is free again');
 });
+
+// ---------------------------------------------------------------- minors: deploy routes
+test('an abandoned remote Git clone: after the upload time-out the next deploy works and the clone folder DockGate made is removed', async () => {
+  dockerService.setActiveServer('srvm');
+  const removed = [];
+  const origGit = remoteCompose.runGitOnRemote, origRm = remoteCompose.removeRemoteDir, origNow = Date.now;
+  remoteCompose.runGitOnRemote = async () => '';
+  remoteCompose.removeRemoteDir = async (s, p) => { removed.push(p); return p; };
+  try {
+    const a = await request(app).post('/api/compose/deploy-git-prepare').send({ project: 'gcold', repoUrl: 'https://example.invalid/r.git', target: { mode: 'remote' } });
+    assert.strictEqual(a.status, 200, JSON.stringify(a.body));
+    Date.now = () => origNow() + 31 * 60 * 1000;
+    const b = await request(app).post('/api/compose/deploy-git-prepare').send({ project: 'gcnew', repoUrl: 'https://example.invalid/r.git', target: { mode: 'remote' } });
+    assert.strictEqual(b.status, 200, JSON.stringify(b.body));
+    assert.deepStrictEqual(removed, ['/home/deploy/.dockgate/projects/gcold']);
+  } finally { Date.now = origNow; remoteCompose.runGitOnRemote = origGit; remoteCompose.removeRemoteDir = origRm; }
+});
+
+test('a name taken by an old remote record without its server says so (not "this DockGate host")', async () => {
+  dockerService.setActiveServer('srvm');
+  writeDeployMeta('oldrec', { mode: 'remote', remotePath: '/srv/oldrec', composeFile: 'docker-compose.yml', source: 'folder' });
+  const r = await request(app).post('/api/compose/create').send({ project: 'oldrec', yaml: 'services: {}\n', target: { mode: 'remote' } });
+  assert.strictEqual(r.status, 409);
+  assert.doesNotMatch(r.body.error, /this DockGate host/);
+  assert.match(r.body.error, /SSH server/);
+});
+
+test('Git status: after a files-only update the project is "pulled, not started" - not offered as an update again', async () => {
+  dockerService.setActiveServer('srvm');
+  const p = await deployMirroredGit('mbadge');
+  p.repo.push('app.txt', 'v2\n');
+  const st0 = await request(app).get('/api/compose/mbadge/git-status?fresh=1');
+  assert.strictEqual(st0.body.behind, true, JSON.stringify(st0.body));
+  const pv = await request(app).post('/api/compose/mbadge/git/preview').send({});
+  const up = await request(app).post('/api/compose/mbadge/git/update').send({ previewId: pv.body.previewId, mode: 'pull', redeploy: false });
+  assert.strictEqual((await waitJob(up.body.jobId)).status, 'done');
+  const st = await request(app).get('/api/compose/mbadge/git-status');
+  assert.deepStrictEqual([st.body.behind, st.body.pulled], [false, true], 'not the cached "behind" either');
+});

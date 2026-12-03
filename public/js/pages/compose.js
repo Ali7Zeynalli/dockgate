@@ -169,15 +169,22 @@ Router.register('compose', async (content, params = {}) => {
         const proj = tr.dataset.gitproj;
         try {
           const st = await API.get(`/compose/${proj}/git-status`);
-          if (!st || !st.behind) return;
+          if (!st || !(st.behind || st.pulled)) return;
           const cell = tr.querySelector('.td-name');
           if (cell && !cell.querySelector('.upd-badge')) {
             const badge = document.createElement('span');
             badge.className = 'upd-badge';
             badge.style.cssText = 'background:var(--accent);color:#fff;font-size:9px;font-weight:700;padding:2px 7px;border-radius:9px;letter-spacing:.4px;vertical-align:middle;cursor:pointer;margin-left:5px;display:inline-flex;align-items:center;gap:3px;';
-            badge.title = 'New commits in Git - click to see them and update';
-            badge.innerHTML = 'UPDATE ↻';
-            badge.onclick = (e) => { e.stopPropagation(); window.GitWindow.open(proj, { openLog: openDeployLog, onDone: render }); };
+            if (st.pulled) {
+              // pulled without starting: the newest commit is in the folder, the stack still runs the deployed one
+              badge.title = 'The newest commit is pulled but not started - Up (or Rebuild) starts it';
+              badge.textContent = 'NOT STARTED';
+              badge.onclick = (e) => { e.stopPropagation(); Router.navigate('deploy', { tab: 'compose', project: proj }); };
+            } else {
+              badge.title = 'New commits in Git - click to see them and update';
+              badge.innerHTML = 'UPDATE ↻';
+              badge.onclick = (e) => { e.stopPropagation(); window.GitWindow.open(proj, { openLog: openDeployLog, onDone: render }); };
+            }
             cell.appendChild(badge);
           }
         } catch (e) { /* unreachable repo / not git - no badge */ }

@@ -2,6 +2,17 @@
 
 ---
 
+## [2.93.106] - 2026-12-03
+
+### Fixed
+- **A Git deploy to an SSH server left half-way stopped every later deploy.** After 30 minutes the clean-up of unfinished uploads failed on it (`rmSync(undefined)`), so every new deploy answered with an error. Such a clone is now removed from the server instead.
+- A name taken by an old record of an SSH-server project that does not name its server said "on this DockGate host"; it now says it is on an SSH server.
+- After *Update from Git* without starting, the projects list kept offering the update (the window then said "already at the newest commit"). It now shows **NOT STARTED**: the newest commit is in the folder, Up starts it. The Git badge is asked again after every update.
+- *Update all from Git*: a preview that got older than 10 minutes while the list was open failed the pull; it is now taken again and the pull goes on (or says why it is blocked by now).
+- A copy into `/opt/stacks` that stopped halfway (a file it could not read, a full disk) left a half folder there; it is removed.
+
+---
+
 ## [2.93.105] - 2026-12-03
 
 ### Fixed

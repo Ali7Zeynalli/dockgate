@@ -139,3 +139,21 @@ test('move to the server: a stopped project (containers there, none running) sta
     assert.ok(!calls().some(l => /compose -p stopped1 .*up -d/.test(l)), calls().join('\n'));
   } finally { dockerService.getComposeProject = orig; }
 });
+
+test('a new project On the server: a copy into /opt/stacks that fails halfway leaves no half folder behind', async () => {
+  running = false; // a new name: no containers
+  const s = await request(app).post('/api/compose/deploy-folder-start').send({ project: 'half', target: { place: 'server' } });
+  assert.strictEqual(s.status, 200, JSON.stringify(s.body));
+  for (const [p, t] of [['docker-compose.yml', 'services:\n  web:\n    image: nginx\n'], ['zz-unreadable.txt', 'x']]) {
+    const f = await request(app).post('/api/compose/deploy-folder-file').send({ uploadId: s.body.uploadId, path: p, b64: Buffer.from(t).toString('base64') });
+    assert.strictEqual(f.status, 200, JSON.stringify(f.body));
+  }
+  // the staged copy of one file can not be read: the copy into /opt/stacks stops halfway
+  const find = (d) => { for (const n of fs.readdirSync(d, { withFileTypes: true })) { const a = path.join(d, n.name); if (n.isDirectory()) { const r = find(a); if (r) return r; } else if (n.name === 'zz-unreadable.txt') return a; } return null; };
+  fs.chmodSync(find(process.env.DATA_DIR), 0o000);
+  const fin = await request(app).post('/api/compose/deploy-folder-finish').send({ uploadId: s.body.uploadId, composeFile: 'docker-compose.yml', up: false });
+  assert.strictEqual(fin.status, 200, JSON.stringify(fin.body));
+  const job = await waitJob(fin.body.jobId);
+  assert.strictEqual(job.status, 'error', job.log);
+  assert.ok(!fs.existsSync(path.join(STACKS, 'half')), 'no half-copied folder in /opt/stacks');
+});

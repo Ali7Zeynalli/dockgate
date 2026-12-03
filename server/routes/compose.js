@@ -43,7 +43,9 @@ function existingProject(name) {
   try { entries = fs.readdirSync(managedDir(name)); } catch (e) { return null; }
   if (!entries.length) return null;
   const dm = readDeployMeta(name), gm = readGitMeta(name);
-  const serverId = (dm && dm.serverId) || (gm && gm.serverId) || 'local';
+  const remoteRecord = (dm && dm.mode === 'remote') || (gm && gm.deployMode === 'remote');
+  const serverId = (dm && dm.serverId) || (gm && gm.serverId) || (remoteRecord ? '' : 'local');
+  if (!serverId) return { serverId: '', serverName: 'an SSH server (an old record that does not name it)' };
   let serverName = 'this DockGate host';
   if (serverId !== 'local') { try { const row = require('../db').stmts.getServer.get(serverId); serverName = (row && (row.name || row.host)) || serverId; } catch (e) { serverName = serverId; } }
   return { serverId, serverName };
@@ -1097,9 +1099,13 @@ const UPLOAD_MAX_BYTES = 1024 * 1024 * 1024; // 1GB total project size (uploaded
 function gcFolderUploads() {
   const now = Date.now();
   for (const [id, u] of folderUploads) {
-    if (now - u.created > UPLOAD_TTL_MS) {
-      fs.rmSync(u.dir, { recursive: true, force: true });
-      folderUploads.delete(id);
+    if (now - u.created <= UPLOAD_TTL_MS) continue;
+    folderUploads.delete(id);
+    // an abandoned upload: its staging folder (or its clone in STACKS_DIR), and a clone DockGate made on the server -
+    // a remote clone has no local folder (rmSync(undefined) used to throw here and fail every later deploy)
+    if (u.dir) { try { fs.rmSync(u.dir, { recursive: true, force: true }); } catch (e) { console.warn('[deploy-upload]', `could not remove ${u.dir}: ${e.message}`); } }
+    if (u.remoteReady && u.deploy && u.deploy.server && u.deploy.remotePath) {
+      remoteCompose.removeRemoteDir(u.deploy.server, u.deploy.remotePath).catch(e => console.warn('[deploy-upload]', `could not remove ${u.deploy.remotePath} on the server: ${e.message}`));
     }
   }
 }
@@ -1276,7 +1282,9 @@ async function runDeployJob(job, u, composeFile, up, reqIp) {
         // On the server (STACKS_DIR): another mount - copy, never rename across filesystems
         assertLocalFolderFree(u.deploy.localDir);
         fs.mkdirSync(u.deploy.localDir, { recursive: true });
-        fs.cpSync(u.dir, u.deploy.localDir, { recursive: true });
+        // a copy that stops halfway (disk full, a file it can not read) leaves no half folder: it was free before
+        try { fs.cpSync(u.dir, u.deploy.localDir, { recursive: true }); }
+        catch (e) { fs.rmSync(u.deploy.localDir, { recursive: true, force: true }); throw e; }
         fs.rmSync(u.dir, { recursive: true, force: true });
         baseDir = u.deploy.localDir;
       } else {
@@ -2097,7 +2105,11 @@ router.get('/:project/git-status', async (req, res) => {
         remoteSHA = ((out.split('\n').find(Boolean) || '').split(/\s+/)[0] || '').trim();
       }
     } catch (e) { /* unreachable / auth - report unknown, not behind */ }
-    const result = { gitManaged: true, deployedSHA, remoteSHA, hasBaseline: !!deployedSHA, behind: !!(deployedSHA && remoteSHA && deployedSHA !== remoteSHA) };
+    // a files-only update (Update from Git without starting) moved the checkout: the new commit is pulled but not
+    // started - that is not "an update to offer" (the window would say "already at the newest commit")
+    const checkoutSHA = ctx.type === 'managed' ? String((readGitMeta(project) || {}).checkoutCommit || '').trim() : '';
+    const pulled = !!(remoteSHA && checkoutSHA === remoteSHA && deployedSHA !== remoteSHA);
+    const result = { gitManaged: true, deployedSHA, remoteSHA, hasBaseline: !!deployedSHA, behind: !pulled && !!(deployedSHA && remoteSHA && deployedSHA !== remoteSHA), pulled };
     gitStatusCache.set(project, { at: Date.now(), result });
     res.json(result);
   } catch (err) { res.json({ gitManaged: false, error: (err.message || '').toString() }); }
@@ -2855,6 +2867,7 @@ async function gitSourceFor(ctx, git) {
 }
 
 function gitHistoryAdd(ctx, project, row) {
+  gitStatusCache.delete(project); // every update / refusal: the list's Git badge is asked again
   const { stmts } = require('../db');
   const r = stmts.insertGitUpdate.run({ project, server_id: ctx.serverId || 'local', mode: row.mode, source: row.source || 'button', branch: row.branch || null,
     from_commit: row.from || null, to_commit: row.to || null, files: row.files ? JSON.stringify(row.files.slice(0, 500)) : null, result: row.result,

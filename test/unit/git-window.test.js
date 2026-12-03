@@ -71,3 +71,16 @@ test('preview view: going back - the later commits are left out (they stay in th
   assert.match(c.text, /left out by going back \(it stays in the repository\)/);
   assert.deepEqual(Array.from(v.forceLoses), ['conf.ini (changed here)']);
 });
+
+test('Update all: a preview that got too old (410) is taken again and the pull goes on; blocked by then -> the reason', async () => {
+  const { updateOne } = load();
+  const calls = [];
+  const api = (answers) => ({ post: async (url, body) => { calls.push([url, body.previewId || '']); const a = answers.shift(); if (a instanceof Error) throw a; return a; } });
+  const old = Object.assign(new Error('The preview is too old'), { status: 410 });
+  const r = await updateOne(api([old, { previewId: 'p2', canPull: true }, { jobId: 'j1' }]), 'shop', { previewId: 'p1' }, true);
+  assert.equal(r.jobId, 'j1');
+  assert.deepEqual(calls.map(c => c[1]), ['p1', '', 'p2']);
+  await assert.rejects(updateOne(api([old, { previewId: 'p3', canPull: false, reason: 'diverged' }]), 'shop', { previewId: 'p1' }, true), /diverged/);
+  const up = await updateOne(api([old, { upToDate: true }]), 'shop', { previewId: 'p1' }, true);
+  assert.equal(up.upToDate, true);
+});

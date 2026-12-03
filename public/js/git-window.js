@@ -132,6 +132,23 @@
     return m;
   }
 
+  /**
+   * Pull one project of "Update all" with its preview; a preview that got too old while the list was open (410) is
+   * taken again and the pull goes on when it still can. Returns the update's answer ({ jobId }) or { upToDate: true };
+   * throws with the reason when the project is blocked by now.
+   */
+  async function updateOne(api, name, preview, redeploy) {
+    const url = `/compose/${encodeURIComponent(name)}/git`;
+    try { return await api.post(`${url}/update`, { previewId: preview.previewId, mode: 'pull', redeploy }); }
+    catch (e) {
+      if (e.status !== 410) throw e;
+      const fresh = await api.post(`${url}/preview`, {});
+      if (fresh.upToDate) return { upToDate: true };
+      if (!fresh.canPull) throw Object.assign(new Error(`blocked now: ${fresh.reason}`), { status: 409 });
+      return api.post(`${url}/update`, { previewId: fresh.previewId, mode: 'pull', redeploy });
+    }
+  }
+
   /** "Update all from Git": every given project previewed, the ones that can move forward pulled (never forced). */
   function openAll(projects, opts = {}) {
     const names = (projects || []).map(p => p.name || p);
@@ -176,7 +193,8 @@
         const n = cb.closest('tr').dataset.ua; cb.disabled = true;
         setState(n, 'pulling...');
         try {
-          const r = await API.post(`/compose/${encodeURIComponent(n)}/git/update`, { previewId: previews[n].previewId, mode: 'pull', redeploy });
+          const r = await updateOne(API, n, previews[n], redeploy);
+          if (r.upToDate) { setState(n, '<span class="text-muted">up to date</span>'); continue; }
           let job = { status: 'running' };
           for (let i = 0; i < 1800 && job.status === 'running'; i++) { await new Promise(x => setTimeout(x, 1000)); job = await API.get(`/compose/deploy-job/${r.jobId}`); }
           setState(n, job.status === 'done' ? '<span style="color:var(--success,#3fb950)">updated</span>' : `<span style="color:var(--danger,#f85149)">${escapeHtml(job.error || 'failed')}</span>`);
@@ -186,5 +204,5 @@
     return m;
   }
 
-  window.GitWindow = { open, openAll, gitPreviewView, historyRowText };
+  window.GitWindow = { open, openAll, gitPreviewView, historyRowText, updateOne };
 })();
