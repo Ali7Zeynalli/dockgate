@@ -266,7 +266,10 @@ async function connect(id, { keep = [], project = '' } = {}) {
       await writeList(t, list, [...keepSet]);
       await t.sh(`tar xzf ${shq(entry.tar)} --null -T ${shq(list)}; rm -f ${shq(list)}`);
       // recorded, so the Update window can say these files are the server's on purpose (Deploy Phase 3)
-      const reg = readReg(); const b = reg.backups.find(x => x.id === entry.id); if (b) { b.kept = [...keepSet].slice(0, 5000); writeReg(reg); }
+      // with the checkout's real top folder: the Update window finds it by `git rev-parse --show-toplevel`, which
+      // resolves links in the path the folder was connected by
+      const root = await gitRoot(t);
+      const reg = readReg(); const b = reg.backups.find(x => x.id === entry.id); if (b) { b.kept = [...keepSet].slice(0, 5000); if (root) b.root = root; writeReg(reg); }
     }
     const head = (await t.sh('git log -1 --format=%h%x09%s')).out.trim().split('\t');
     const dirty = (await t.sh('git status --porcelain --untracked-files=no')).out.trim().split('\n').filter(Boolean);
@@ -278,7 +281,8 @@ async function connect(id, { keep = [], project = '' } = {}) {
 /** The files kept from the server by the newest Connect to Git of a folder that was not undone (any of `dirs`). */
 function keptFiles(serverId, dirs) {
   const want = new Set((Array.isArray(dirs) ? dirs : [dirs]).filter(Boolean).map(d => String(d).replace(/\/+$/, '')));
-  const b = readReg().backups.filter(x => x.kind === 'connect' && !x.undone && x.serverId === serverId && want.has(String(x.dir).replace(/\/+$/, ''))).sort((a, c) => c.at - a.at)[0];
+  const norm = (d) => String(d || '').replace(/\/+$/, '');
+  const b = readReg().backups.filter(x => x.kind === 'connect' && !x.undone && x.serverId === serverId && (want.has(norm(x.dir)) || (x.root && want.has(norm(x.root))))).sort((a, c) => c.at - a.at)[0];
   return b && Array.isArray(b.kept) ? b.kept : [];
 }
 

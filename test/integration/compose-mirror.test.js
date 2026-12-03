@@ -457,3 +457,37 @@ test('kept in DockGate, several stacks share one copy: the main stack is not del
   assert.match(r.body.error, /mstk-api/);
   assert.ok(fs.existsSync(path.join(p.dir, 'docker-compose.yml')));
 });
+
+// ---------------------------------------------------------------- review of the minors pass
+test('review: the clean-up of an abandoned clone never removes a folder a project now uses, or one that was there before', async () => {
+  dockerService.setActiveServer('srvm');
+  const removed = [];
+  const origGit = remoteCompose.runGitOnRemote, origRm = remoteCompose.removeRemoteDir, origNow = Date.now, origExec = remoteCompose.execRemote;
+  remoteCompose.runGitOnRemote = async () => '';
+  remoteCompose.removeRemoteDir = async (s, p) => { removed.push(p); return p; };
+  try {
+    await request(app).post('/api/compose/deploy-git-prepare').send({ project: 'gcown', repoUrl: 'https://example.invalid/r.git', target: { mode: 'remote' } });
+    writeDeployMeta('gcadopted', { mode: 'remote', serverId: 'srvm', remotePath: '/home/deploy/.dockgate/projects/gcown', composeFile: 'docker-compose.yml', source: 'adopt' });
+    // a folder that existed (empty) before its clone
+    remoteCompose.execRemote = async (s, cmd) => ({ code: 0, stdout: /echo yes/.test(cmd) ? 'yes\n' : '', stderr: '' });
+    await request(app).post('/api/compose/deploy-git-prepare').send({ project: 'gcthere', repoUrl: 'https://example.invalid/r.git', target: { mode: 'remote' } });
+    remoteCompose.execRemote = origExec;
+    Date.now = () => origNow() + 31 * 60 * 1000;
+    const b = await request(app).post('/api/compose/deploy-git-prepare').send({ project: 'gcnext2', repoUrl: 'https://example.invalid/r.git', target: { mode: 'remote' } });
+    assert.strictEqual(b.status, 200, JSON.stringify(b.body));
+    assert.deepStrictEqual(removed, [], 'neither the adopted folder nor the one that was there before');
+  } finally { Date.now = origNow; remoteCompose.runGitOnRemote = origGit; remoteCompose.removeRemoteDir = origRm; remoteCompose.execRemote = origExec; }
+});
+
+test('review: after a files-only update, Up starts the pulled commit - the NOT STARTED badge goes away', async () => {
+  dockerService.setActiveServer('srvm');
+  const p = await deployMirroredGit('mstart');
+  p.repo.push('app.txt', 'v2\n');
+  const pv = await request(app).post('/api/compose/mstart/git/preview').send({});
+  await waitJob((await request(app).post('/api/compose/mstart/git/update').send({ previewId: pv.body.previewId, mode: 'pull', redeploy: false })).body.jobId);
+  assert.strictEqual((await request(app).get('/api/compose/mstart/git-status?fresh=1')).body.pulled, true);
+  const up = await waitJob((await request(app).post('/api/compose/mstart/up').send({})).body.jobId);
+  assert.strictEqual(up.status, 'done', up.log);
+  const st = await request(app).get('/api/compose/mstart/git-status');
+  assert.deepStrictEqual([st.body.pulled, st.body.behind], [false, false], JSON.stringify(st.body));
+});

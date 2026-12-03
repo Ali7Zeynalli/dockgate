@@ -209,3 +209,29 @@ test('files in the way: an update adding more than 500 files still finds an untr
   const p = await E.preview(r.git, { fetched: f.fetched });
   assert.deepEqual(p.untrackedInTheWay, ['f550.txt']);
 });
+
+test('review: Force branch change backs up the target branch\'s own commits too (not only the current branch)', async () => {
+  const r = setup();
+  run(r.src, 'checkout', '-q', '-b', 'dev'); r.commit('d.txt', 'remote dev\n', 'dev one'); run(r.src, 'push', '-q', r.bare, 'dev');
+  run(r.co, 'checkout', '-q', '-b', 'dev');
+  fs.writeFileSync(path.join(r.co, 'local.txt'), 'mine\n'); run(r.co, 'add', '-A'); run(r.co, 'commit', '-qm', 'local only');
+  const localOnly = run(r.co, 'rev-parse', 'HEAD');
+  run(r.co, 'checkout', '-q', 'main');
+  const f = await E.fetch(r.git, { src: 'origin', branch: 'dev' });
+  const s = await E.switchBranch(r.git, { branch: 'dev', fetched: f.fetched, force: true, now: NOW });
+  const kept = run(r.co, 'for-each-ref', '--format=%(objectname)', 'refs/heads/dockgate-backup-*').split('\n');
+  assert.ok(kept.includes(localOnly), `the dev commits are in a backup branch: ${kept}`);
+  assert.ok(s.branchBackup && s.branchBackup.startsWith('dockgate-backup-'), JSON.stringify(s));
+});
+
+test('review: going back - a later commit that is in no remote branch (made by hand here) is marked local', async () => {
+  const r = setup();
+  const c2 = r.commit('app.txt', 'v2\n', 'pushed');
+  await E.pull(r.git, { fetched: (await E.fetch(r.git, { src: 'origin', branch: '' })).fetched });
+  fs.writeFileSync(path.join(r.co, 'hot.txt'), 'x\n'); run(r.co, 'add', '-A'); run(r.co, 'commit', '-qm', 'hotfix here');
+  const first = run(r.co, 'rev-list', '--max-parents=0', 'HEAD');
+  const p = await E.preview(r.git, { fetched: first });
+  const byHash = Object.fromEntries(p.ahead.map(c => [c.subject, c.local]));
+  assert.deepEqual([byHash['pushed'], byHash['hotfix here']], [false, true]);
+  assert.ok(c2);
+});

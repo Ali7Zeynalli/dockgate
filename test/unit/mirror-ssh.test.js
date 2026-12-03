@@ -92,3 +92,11 @@ test('remove: rm -f in the server folder with quoted names', async () => {
 test('parseSums: "X " marks a file the server can execute - its hash carries :x', () => {
   assert.deepEqual(parseSums(`X ${SHA}  run.sh\n${SHB}  a\nEND\n`), { 'run.sh': `${SHA}:x`, a: SHB });
 });
+
+test('review: the server side marks executables by the mode bits (stat), not by the SSH user\'s access ([ -x ]), and never glues "X " to another line', async () => {
+  const f = fakes(() => 'END\n');
+  await sshAdapter({ id: 's' }, '/srv/app', { exec: f.exec, sftp: f.sftp }).hashes(['run.sh']);
+  assert.match(f.cmds[0], /stat -c %f/);
+  assert.doesNotMatch(f.cmds[0], /\[ -x /);
+  assert.doesNotMatch(f.cmds[0], /printf 'X '/);
+});

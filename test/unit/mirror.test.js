@@ -141,3 +141,16 @@ test('applyMirror: symbolic links in DockGate\'s copy are not copied - and the l
   await M.applyMirror(M.fsAdapter(there), here, { log: (m) => lines.push(m) });
   assert.ok(lines.some(l => /not copied.*symbolic link.*docker-compose\.yml/i.test(l)), lines.join(''));
 });
+
+test('review: an old manifest and a chmod +x made by hand on the server - a drift to decide, not a silent chmod 644', async () => {
+  const here = tmp('mirror-here-'), there = tmp('mirror-there-');
+  write(here, 'entrypoint.sh', '#!/bin/sh\n', 0o644);
+  await M.applyMirror(M.fsAdapter(there), here, {});
+  fs.chmodSync(path.join(there, 'entrypoint.sh'), 0o755); // by hand on the server
+  const sha = require('crypto').createHash('sha256').update('#!/bin/sh\n').digest('hex');
+  fs.writeFileSync(path.join(here, M.MANIFEST), JSON.stringify({ files: { 'entrypoint.sh': sha } })); // written by v2.93.93-104
+  const c = await M.checkMirror(M.fsAdapter(there), here);
+  assert.deepEqual([c.upload.length, c.drift.map(d => d.path)], [0, ['entrypoint.sh']]);
+  await assert.rejects(M.applyMirror(M.fsAdapter(there), here, {}), e => e.statusCode === 409);
+  assert.equal(fs.statSync(path.join(there, 'entrypoint.sh')).mode & 0o777, 0o755, 'nothing changed by itself');
+});

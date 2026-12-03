@@ -34,7 +34,12 @@ function hashScript(base, rels) {
   return `cd ${shq(base)} 2>/dev/null || { echo END; exit 0; }; B=$(pwd -P); for f in ${rels.map(shq).join(' ')}; do `
     + `p=$f; while [ ! -e "$p" ] && [ ! -L "$p" ] && [ "$p" != . ] && [ "$p" != / ]; do p=$(dirname -- "$p"); done; `
     + `r=$(readlink -f -- "$p" 2>/dev/null); case "$r" in "$B"|"$B"/*) ;; *) echo "L $f"; continue;; esac; `
-    + `if [ -L "$f" ]; then echo "L $f"; elif [ -f "$f" ]; then if [ -r "$f" ]; then if [ -x "$f" ]; then printf 'X '; fi; sha256sum -- "$f"; else echo "U $f"; fi; fi; `
+    // executable = any x bit of the mode (stat %f, hex), like DockGate's own side - not `[ -x ]`, which asks whether
+    // the SSH user may run it (a noexec mount, another owner); the hash is taken first, so "X " never stands alone
+    + `if [ -L "$f" ]; then echo "L $f"; elif [ -f "$f" ]; then if [ -r "$f" ]; then `
+    + `s=$(sha256sum -- "$f") || { echo "U $f"; continue; }; `
+    + `if [ $(( 0x$(stat -c %f -- "$f") & 73 )) -ne 0 ]; then echo "X $s"; else echo "$s"; fi; `
+    + `else echo "U $f"; fi; fi; `
     + `done; echo END`;
 }
 

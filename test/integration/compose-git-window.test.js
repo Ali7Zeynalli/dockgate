@@ -319,3 +319,31 @@ test('Phase 3: a commit made in the checkout by hand shows once in the history a
   const h2 = await request(app).get(api('outside1/git/history'));
   assert.strictEqual(h2.body.updates.filter(r => r.mode === 'outside').length, 1, 'noted once');
 });
+
+test('review: a commit DockGate deployed through a recipe (deployedCommit written) is not "changed outside DockGate"', async () => {
+  const p = managed('recipe1');
+  const gmPath = path.join(p.dir, '.dockgate-git.json');
+  fs.writeFileSync(gmPath, JSON.stringify({ ...p.meta(), checkoutCommit: p.c1 }));
+  const c2 = p.push('v2\n');
+  sh(p.dir, 'git pull -q --ff-only origin main');
+  fs.writeFileSync(gmPath, JSON.stringify({ ...p.meta(), deployedCommit: c2 })); // what _recipeDeployed writes
+  const h = await request(app).get(api('recipe1/git/history'));
+  assert.strictEqual(h.body.updates.filter(r => r.mode === 'outside').length, 0, JSON.stringify(h.body.updates));
+});
+
+test('review: history rows of a deleted project of the same name (another repository) are no "outside" change', async () => {
+  require('../../server/db').stmts.insertGitUpdate.run({ project: 'reuse1', server_id: 'local', mode: 'pull', source: 'button', branch: 'main', from_commit: 'e'.repeat(40), to_commit: 'f'.repeat(40), files: null, result: 'done', message: null, backup_branch: null, backup_patch: null, deploy: null, source_ip: null, created_at: 1 });
+  const p = managed('reuse1');
+  fs.writeFileSync(path.join(p.dir, '.dockgate-git.json'), JSON.stringify({ ...p.meta(), deployedCommit: '' }));
+  const h = await request(app).get(api('reuse1/git/history'));
+  assert.strictEqual(h.body.updates.filter(r => r.mode === 'outside').length, 0, JSON.stringify(h.body.updates));
+});
+
+test('review: kept files are found by the checkout\'s real top folder too (connected through a path with a link)', async () => {
+  const p = managed('kept2');
+  fs.writeFileSync(path.join(process.env.DATA_DIR, 'git-connect.json'), JSON.stringify({ backups: [{ id: 'b2', kind: 'connect', serverId: 'local', dir: '/via/a/link/kept2', root: p.dir, at: 2, kept: ['app.txt'], undone: false }] }));
+  fs.writeFileSync(path.join(p.dir, 'app.txt'), 'the server\'s own\n');
+  p.push('v2\n');
+  const pv = await request(app).post(api('kept2/git/preview')).send({});
+  assert.deepStrictEqual(pv.body.keptFromServer, ['app.txt']);
+});

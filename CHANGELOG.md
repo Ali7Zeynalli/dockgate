@@ -2,6 +2,19 @@
 
 ---
 
+## [2.93.110] - 2026-12-03
+
+### Fixed
+- **The clean-up of an abandoned Git deploy could remove a project's folder.** A folder adopted after the deploy window was closed, or one that was there (empty) before the clone, is now never removed - only a clone folder DockGate made and no project uses.
+- **Upgrading could take the executable bit off a script on the server.** A copy made by an older version treated a `chmod +x` done by hand on the server as DockGate's own; it is now a change to decide (overwrite / keep). The server side now reads the mode bits themselves, so a script on a `noexec` mount or owned by another user no longer asks the same question on every Up.
+- **Force branch change kept no backup of the target branch's own commits** although it said so; they now get a backup branch too. Going back marks a commit made by hand on the server (in no remote branch) as lost to the backup, not as "it stays in the repository".
+- "Changed outside DockGate" no longer appears after DockGate's own recipe, path pull or deploy, during a running update or move, or from the history of a deleted project of the same name.
+- Up / Rebuild of a Git project records the started commit, so the **NOT STARTED** badge goes away.
+- Adopt on this host refuses a folder inside another project's folder and the name of a project kept in DockGate; Delete of an adopted (or kept) local project now drops DockGate's record, so it leaves the list and the name is free.
+- Files kept at Connect to Git are found through a path with a link too; the files-in-the-way check is fast on large updates; a move that can not even start gives its lock back.
+
+---
+
 ## [2.93.109] - 2026-12-03
 
 ### Added

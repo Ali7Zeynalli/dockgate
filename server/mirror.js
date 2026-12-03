@@ -99,9 +99,17 @@ async function current(adapter, localDir) {
   const rels = [...new Set([...local.keys(), ...Object.keys(pushed)])];
   rels.forEach(assertSafeRel);
   const server = rels.length ? await adapter.hashes(rels) : {};
-  // a manifest from before modes were recorded holds content hashes only: where the server still has that content,
-  // take the server's form (with ":x") as what was pushed - an upgrade must not look like a change made by hand
-  if (!manifest.v) for (const rel of Object.keys(pushed)) { const s = server[rel]; if (s && s.split(':')[0] === pushed[rel]) pushed[rel] = s; }
+  // a manifest from before modes were recorded holds content hashes only. What DockGate sent was its own file: where
+  // DockGate's copy still has that content, its form (with or without ":x") is what was pushed - so a chmod made by
+  // hand on the server is a drift to decide, never undone silently; else the server's form (an unchanged server file)
+  if (!manifest.v) {
+    const mine = shas(local);
+    for (const rel of Object.keys(pushed)) {
+      const l = mine[rel], s = server[rel];
+      if (l && l.split(':')[0] === pushed[rel]) pushed[rel] = l;
+      else if (s && s.split(':')[0] === pushed[rel]) pushed[rel] = s;
+    }
+  }
   return { local, pushed, server, plan: planMirror({ local: shas(local), pushed, server }) };
 }
 

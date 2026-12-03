@@ -16,12 +16,13 @@
   function gitPreviewView(p) {
     const title = p.switching ? `Change branch ${p.currentBranch || '?'} -> ${p.branch}` : p.target ? `Go back to ${short(p.fetched)}` : `${p.branch}: ${short(p.head)} -> ${short(p.fetched)}`;
     // going back: the later commits are left out of this copy, not lost - they stay in the repository
-    const forceLoses = [...(p.changedHere || []).map(f => `${f} (changed here)`), ...(p.target ? [] : (p.ahead || []).map(c => `commit ${short(c.hash)} ${c.subject}`))];
+    // ...except a commit in no remote branch (made here by hand): that one is lost to the backup like any force
+    const forceLoses = [...(p.changedHere || []).map(f => `${f} (changed here)`), ...(p.ahead || []).filter(c => !p.target || c.local).map(c => `commit ${short(c.hash)} ${c.subject}`)];
     const here = [
       ...(p.changedHere || []).map(f => ((p.keptFromServer || []).includes(f)
         ? { level: 'info', text: `${f} - kept from the server when it was connected (differs from the repository on purpose)` }
         : { level: 'warn', text: `${f} - changed here, not committed` })),
-      ...(p.ahead || []).map(c => (p.target
+      ...(p.ahead || []).map(c => (p.target && !c.local
         ? { level: 'info', text: `commit ${short(c.hash)} ${c.subject} - left out by going back (it stays in the repository)` }
         : { level: 'warn', text: `commit ${short(c.hash)} ${c.subject} - only in this copy` })),
       ...(p.untrackedInTheWay || []).map(f => ({ level: 'bad', text: `${f} - exists here outside Git, the update would write over it` })),

@@ -94,3 +94,13 @@ test('Phase 3: a changed file kept from the server at Connect is named so; a cha
   const t = historyRowText({ mode: 'outside', result: 'done', from_commit: H, to_commit: F, source: 'outside' });
   assert.match(JSON.stringify(t), /Changed outside DockGate/);
 });
+
+test('review: going back - a local-only commit is lost by the force (kept in the backup), the pushed ones stay in the repository', () => {
+  const { gitPreviewView } = load();
+  const v = gitPreviewView({ ...base, target: 'x', canPull: false, ahead: [{ hash: 'a'.repeat(40), subject: 'pushed', local: false }, { hash: 'c'.repeat(40), subject: 'hotfix', local: true }] });
+  const here = Array.from(v.sections.find(s => s.key === 'here').items);
+  assert.equal(here.find(i => /pushed/.test(i.text)).level, 'info');
+  const hot = here.find(i => /hotfix/.test(i.text));
+  assert.equal(hot.level, 'warn'); assert.match(hot.text, /only in this copy/);
+  assert.deepEqual(Array.from(v.forceLoses), [`commit ${'c'.repeat(7)} hotfix`]);
+});
