@@ -2,6 +2,15 @@
 
 ---
 
+## [2.93.118] - 2026-12-03
+
+### Security
+- **Git access tokens are kept only in DockGate's encrypted store.** A new Git deploy no longer writes the token into the project's record (`.dockgate-git.json`) or into any checkout's `.git/config` (DockGate's copy, `/opt/stacks`, a clone on an SSH server); every fetch gets it from the store. Records of older deploys move their token there on the first start (local checkouts are cleaned at once, a checkout on an SSH server on its next update).
+- **Signed stack webhook.** `POST /api/compose/webhook/<project>` now takes the push signed with the stack's secret - GitHub / Gitea HMAC, GitLab token, Bitbucket signature, or `Authorization: Bearer` from CI - and deploys only a push to the stack's branch; pings, other events and branches are answered and ignored, a wrong signature gets 401. The page shows the URL and the secret separately. The old `?key=<secret>` URL still works for now and answers `deprecated: true` (the secret in a URL lands in logs).
+- **The deploy history is encrypted.** The saved files of each deploy (the `.env` included) are stored encrypted; older rows are encrypted once on the first start, after a copy of the database (`data/backups/docker-panel-before-history-encryption.db`).
+
+---
+
 ## [2.93.117] - 2026-12-03
 
 ### Security

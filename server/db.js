@@ -324,26 +324,36 @@ migrate('CREATE INDEX IF NOT EXISTS idx_git_updates_project ON git_updates (serv
 // Written to a .tmp name, checked (quick_check), then renamed: a start killed half-way leaves a .tmp (replaced next
 // time), never a truncated file under the final name. A failed backup is reported loudly; the migration still goes on
 // - it only adds a table and a column, nothing is changed or removed.
-if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'projects'").get()) {
+/**
+ * A copy of the database in data/backups/<fileName>, once (an existing copy is kept). Written to a .tmp name, checked
+ * (quick_check), then renamed: a start killed half-way leaves a .tmp, never a truncated copy under the final name.
+ * Returns true when the copy exists; false (reported loudly with `why`) when it could not be made.
+ */
+function backupDatabase(fileName, why) {
   const dir = path.join(dataDir, 'backups');
-  const file = path.join(dir, 'docker-panel-before-projects.db'), tmp = `${file}.tmp`;
+  const file = path.join(dir, fileName), tmp = `${file}.tmp`;
   try {
-    if (!fs.existsSync(file)) {
-      fs.mkdirSync(dir, { recursive: true });
-      fs.rmSync(tmp, { force: true });
-      const t0 = Date.now();
-      db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
-      const check = new Database(tmp, { readonly: true });
-      const ok = check.prepare('PRAGMA quick_check').get();
-      check.close();
-      if (!ok || ok.quick_check !== 'ok') throw new Error(`the copy did not pass its check (${ok ? ok.quick_check : 'no answer'})`);
-      fs.renameSync(tmp, file);
-      console.log('[db migration]', `backup before the projects table: ${file} (${Math.round(fs.statSync(file).size / 1024)} KB, ${Date.now() - t0} ms)`);
-    }
+    if (fs.existsSync(file)) return true;
+    fs.mkdirSync(dir, { recursive: true });
+    fs.rmSync(tmp, { force: true });
+    const t0 = Date.now();
+    db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
+    const check = new Database(tmp, { readonly: true });
+    const ok = check.prepare('PRAGMA quick_check').get();
+    check.close();
+    if (!ok || ok.quick_check !== 'ok') throw new Error(`the copy did not pass its check (${ok ? ok.quick_check : 'no answer'})`);
+    fs.renameSync(tmp, file);
+    console.log('[db migration]', `backup ${why}: ${file} (${Math.round(fs.statSync(file).size / 1024)} KB, ${Date.now() - t0} ms)`);
+    return true;
   } catch (e) {
     try { fs.rmSync(tmp, { force: true }); } catch (e2) { /* best-effort: cleanup, the failure is reported below */ }
-    console.error('[db migration]', `NO BACKUP was made before adding the projects table (${e.message}) - the change only adds a table and a column`);
+    console.error('[db migration]', `NO BACKUP was made ${why} (${e.message})`);
+    return false;
   }
+}
+// Before the project records and the "who" of Git updates are added (additive only: the change goes on without it)
+if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'projects'").get()) {
+  backupDatabase('docker-panel-before-projects.db', 'before the projects table - the change only adds a table and a column');
 }
 migrate('ALTER TABLE git_updates ADD COLUMN user TEXT'); // who ran a Git update (button); empty for webhook / schedule
 // One row per project DockGate keeps, per server - mirrors the .dockgate-deploy.json / .dockgate-git.json records (the
@@ -685,4 +695,4 @@ try {
   }
 } catch (e) { console.warn('[db] secret encryption migration failed:', e.message); }
 
-module.exports = { db, stmts };
+module.exports = { db, stmts, backupDatabase };
