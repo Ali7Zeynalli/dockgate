@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.116] - 2026-12-03
+
+### Added
+- **Docker health check.** The image asks DockGate's `/api/auth/status` every 30 s (after a 30 s start, 3 tries); a DockGate that stops answering shows as *unhealthy* in `docker ps`. Checked both ways: healthy while it answers, unhealthy when it does not.
+
+---
+
 ## [2.93.115] - 2026-12-03
 
 ### Changed
