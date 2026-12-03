@@ -528,3 +528,24 @@ test('old records on an SSH server: one call asks for every folder; a folder gon
     assert.ok(fs.existsSync(path.join(COMPOSE_DIR, 'strun')));
   } finally { RC.execRemote = orig; }
 });
+
+test('an SSH key already on another GitHub repository: DockGate says where (GitHub takes a deploy key into one repository)', async () => {
+  const GA = require('../../server/git-access');
+  const rec = (name, repoUrl, keyId) => {
+    fs.mkdirSync(path.join(COMPOSE_DIR, name), { recursive: true });
+    fs.writeFileSync(path.join(COMPOSE_DIR, name, '.dockgate-git.json'), JSON.stringify({ repoUrl, branch: 'main', keyId, serverId: 'srvk', deployMode: 'remote', remotePath: `/srv/${name}` }));
+  };
+  rec('kshop', 'git@github.com:acme/shop.git', '7');
+  rec('kshop2', 'https://github.com/acme/shop', '7');        // the same repository: fine
+  rec('kgl', 'git@gitlab.com:acme/other.git', '7');          // GitLab takes one key into many projects: fine
+  GA.set('srvk', 'kadopt', { method: 'key', keyId: '7' });   // a stack given the key in Git > Access (no record of its repository)
+  const used = (await request(app).get(api('key-usages?key=7&repo=' + encodeURIComponent('git@github.com:acme/blog.git')))).body;
+  assert.deepStrictEqual(used.others.map(o => o.project), ['kshop', 'kshop2'], JSON.stringify(used));
+  assert.match(used.message, /kshop/);
+  assert.match(used.message, /acme\/shop/);
+  assert.match(used.message, /one repository/);
+  const same = (await request(app).get(api('key-usages?key=7&repo=' + encodeURIComponent('git@github.com:acme/shop.git')))).body;
+  assert.deepStrictEqual(same.others, [], 'the same repository is no conflict');
+  const gl = (await request(app).get(api('key-usages?key=7&repo=' + encodeURIComponent('git@gitlab.com:acme/x.git')))).body;
+  assert.deepStrictEqual(gl.others, [], 'only GitHub has the one-repository rule');
+});

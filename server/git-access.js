@@ -95,6 +95,10 @@ function toHttpsKeepUser(url) {
   return /^https:\/\/[^@/:]+@/i.test(s) ? s : toHttps(s);
 }
 function remove(serverId, project) { q.del.run(serverId || 'local', project); }
+/** The projects git-access gives an SSH key of the store: [{ serverId, project }]. */
+function projectsWithKey(keyId) {
+  return db.prepare('SELECT server_id, project FROM git_access WHERE key_id = ?').all(String(keyId)).map(r => ({ serverId: r.server_id, project: r.project }));
+}
 
 // git@host:owner/repo(.git) ⇄ https://host/owner/repo(.git) - a token needs HTTPS, a key needs SSH
 function toHttps(url) {
@@ -135,4 +139,4 @@ function explain(msg) {
   return s;
 }
 
-module.exports = { get, set, describe, credFor, bindHost, remove, toHttps, toSsh, withToken, explain, hideUrlAuth };
+module.exports = { get, set, describe, credFor, bindHost, remove, projectsWithKey, toHttps, toSsh, withToken, explain, hideUrlAuth };

@@ -528,6 +528,50 @@ router.get('/deploy-jobs', (req, res) => {
   res.json(jobs);
 });
 
+// ---------------------------------------------------------------- an SSH key on another GitHub repository
+// GitHub takes one SSH key as a deploy key into ONE repository only ("Key already in use"); the store lets a key be
+// chosen for many projects, and every other repository then answers "Permission denied (publickey)". Where the key
+// is used already is said wherever it is chosen and when git is refused. (A key on a GitHub account works for all
+// of its repositories - DockGate can not tell, so it says it, it does not refuse.)
+/** github.com/owner/repo (lower case, no .git) of a repository URL, '' when it can not be read. */
+function repoIdOf(url) {
+  const h = require('../git-access').toHttps(url);
+  const m = /^https:\/\/(?:[^@/]*@)?([^/]+)\/(.+?)(?:\.git)?\/?$/i.exec(String(h || '').trim());
+  return m ? `${m[1].toLowerCase()}/${m[2].toLowerCase()}` : '';
+}
+/**
+ * The projects that use SSH key keyId for another GitHub repository than repoUrl: [{ project, serverId, repo }], and a
+ * message that says where - '' when none. Only GitHub (GitLab, Bitbucket and Gitea take one key into many repositories).
+ */
+function keyUsedElsewhere(keyId, repoUrl, { except = null } = {}) {
+  const want = repoIdOf(repoUrl);
+  if (!keyId || !want.startsWith('github.com/')) return { others: [], message: '' };
+  const found = new Map();
+  let names = [];
+  try { names = fs.readdirSync(COMPOSE_DIR); } catch (e) { names = []; } // no projects yet
+  for (const name of names) {
+    if (!validateProjectName(name) || name === except) continue;
+    const gm = readGitMeta(name);
+    if (gm && String(gm.keyId || '') === String(keyId) && gm.repoUrl) found.set(name, { project: name, serverId: gm.serverId || 'local', repo: repoIdOf(gm.repoUrl) });
+  }
+  for (const r of require('../git-access').projectsWithKey(keyId)) {
+    if (r.project === except || found.has(r.project) || r.project.startsWith('dir:')) continue;
+    const gm = readGitMeta(r.project);
+    if (gm && gm.repoUrl) found.set(r.project, { project: r.project, serverId: r.serverId, repo: repoIdOf(gm.repoUrl) }); // no record of its repository: not compared
+  }
+  const others = [...found.values()].filter(o => o.repo && o.repo.startsWith('github.com/') && o.repo !== want);
+  if (!others.length) return { others, message: '' };
+  const where = others.slice(0, 5).map(o => `${o.project} (${o.repo.replace(/^github\.com\//, '')})`).join(', ') + (others.length > 5 ? ` and ${others.length - 5} more` : '');
+  return { others, message: `This SSH key is already connected to ${where}. GitHub lets one deploy key into one repository only - choose or create another key for ${want.replace(/^github\.com\//, '')}, or use an access token. (A key on your GitHub account, not a deploy key, works for all your repositories.)` };
+}
+router._keyUsedElsewhere = keyUsedElsewhere;
+router.get('/key-usages', (req, res) => {
+  try {
+    const q = req.query || {};
+    res.json(keyUsedElsewhere(String(q.key || ''), String(q.repo || ''), { except: validateProjectName(String(q.project || '')) ? String(q.project) : null }));
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 // ---------------------------------------------------------------- old records (Deploy Phase 5)
 // DockGate's records of a server whose folder is gone (deleted or moved outside DockGate). The check asks the server once
 // (an SSH call with every folder, one docker ps); removing takes DockGate's record only - a copy is kept first.
@@ -3053,7 +3097,11 @@ router.post('/:project/git-access/test', async (req, res) => {
     try {
       const out = String(await gitInDir(ctx.server, ctx.repoRoot, ['ls-remote', '--heads', src], null, keyId || null, cred));
       res.json({ ok: true, via: method, branches: out.split('\n').filter(Boolean).length, url: redactRemoteUrl(token ? GA.toHttps(origin) : src === 'origin' ? origin : src) });
-    } catch (e) { res.json({ ok: false, via: method, error: GA.explain(redactToken(String(e.stderr || e.message || e), token)) }); }
+    } catch (e) {
+      let error = GA.explain(redactToken(String(e.stderr || e.message || e), token));
+      if (keyId && /publickey/i.test(error)) { const u = keyUsedElsewhere(keyId, origin, { except: project }); if (u.message) error += `\n > ${u.message}`; }
+      res.json({ ok: false, via: method, error });
+    }
   } catch (e) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
 
@@ -3256,7 +3304,12 @@ const heldMessage = (h) => `Held at ${String(h.commit_sha).slice(0, 7)} after ${
 /** GE.fetch with git-access's "what to do" added to access errors (a token refused, no key ...). */
 async function engineFetch(ctx, git, branch, { readOnly = false } = {}) {
   try { return await GE.fetch(git, { src: await gitSourceFor(ctx, git, { readOnly }), branch }); }
-  catch (e) { e.message = require('../git-access').explain(redactToken(String(e.message || e), ctx.token)); throw e; }
+  catch (e) {
+    e.message = require('../git-access').explain(redactToken(String(e.message || e), ctx.token));
+    // refused with a key that is on another GitHub repository: say where (one deploy key = one repository)
+    if (ctx.keyId && /publickey/i.test(e.message)) { const u = keyUsedElsewhere(ctx.keyId, ctx.repoUrl, { except: ctx.project }); if (u.message) e.message += `\n > ${u.message}`; }
+    throw e;
+  }
 }
 const setHistoryDeploy = (historyId, state) => { if (historyId) require('../db').stmts.setGitUpdateDeploy.run(state, historyId); };
 

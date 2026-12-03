@@ -141,3 +141,22 @@ test('gitReadProblem: a Git stack whose folder is gone says so, even though its 
   const { gitReadProblem } = load();
   assert.equal(gitReadProblem({ gitManaged: true, folderGone: true, gitError: 'The folder of this project, /srv/app, is not there any more' }), 'The folder of this project, /srv/app, is not there any more');
 });
+
+test('keyUsageNote: says where a key is used already; empty without a key or a repository; only the newest answer counts', async () => {
+  const ctx = { console, escapeHtml: (s) => String(s) }; ctx.window = ctx;
+  const calls = [];
+  ctx.API = { get: async (url) => { calls.push(url); return { message: url.includes('key=7') ? 'This SSH key is already connected to shop (acme/shop).' : '' }; } };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../public/js/git-window.js'), 'utf8'), ctx);
+  const el = { textContent: 'old' };
+  await ctx.GitWindow.keyUsageNote(el, '7', 'git@github.com:acme/blog.git', 'blog');
+  assert.match(el.textContent, /already connected to shop/);
+  assert.match(calls[0], /key=7&repo=git%40github\.com%3Aacme%2Fblog\.git&project=blog/);
+  await ctx.GitWindow.keyUsageNote(el, '', 'git@github.com:acme/blog.git');
+  assert.equal(el.textContent, '', 'no key chosen: no note');
+  assert.equal(calls.length, 1, 'and no request');
+  const p1 = ctx.GitWindow.keyUsageNote(el, '7', 'git@github.com:acme/blog.git');
+  const p2 = ctx.GitWindow.keyUsageNote(el, '8', 'git@github.com:acme/blog.git');
+  await Promise.all([p1, p2]);
+  assert.equal(el.textContent, '', 'the later choice (key 8, used nowhere) wins');
+});
