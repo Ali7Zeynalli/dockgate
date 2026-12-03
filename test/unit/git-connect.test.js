@@ -117,3 +117,15 @@ test('tokens are hidden in messages', () => {
 });
 
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+test('Phase 4: Connect to Git never writes the access token into .git/config - fetch gets it, git-access keeps it', async () => {
+  const cmds = [];
+  const t = { remote: false, serverId: 'local', dir: path.join(root, 'tokconn'), sh: async (cmd) => { cmds.push(cmd); return { code: 0, out: cmd.startsWith('git log -1') ? 'abc\tmsg' : '', err: '' }; } };
+  G._sessions.set('s-tok', { t, auth: { repoUrl: 'https://git.example.invalid/r.git', token: 'tok-CONNECT-42', keyId: '' }, branch: 'main', lists: { differs: [], onlyRepo: [] }, gdir: path.join(root, 'tokconn-g'), at: Date.now() });
+  await G.connect('s-tok', { project: 'tokproj' });
+  const writes = cmds.filter(c => /git remote (add|set-url)|git config/.test(c));
+  assert.ok(writes.length, cmds.join('\n'));
+  for (const c of writes) assert.doesNotMatch(c, /tok-CONNECT-42/, `nothing written with the token: ${c}`);
+  assert.ok(cmds.some(c => / fetch /.test(c) && /tok-CONNECT-42/.test(c)), 'the fetch itself carries it');
+  assert.strictEqual(require('../../server/git-access').get('local', 'tokproj').token, 'tok-CONNECT-42');
+});

@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.117] - 2026-12-03
+
+### Security
+- **Connect to Git no longer writes the access token into the folder's `.git/config`.** The remote is added without it; the token is used by the fetch (and the first push) itself and kept encrypted in DockGate for later updates (Git > Access). A login on the server or the project's containers can no longer read it there.
+
+---
+
 ## [2.93.116] - 2026-12-03
 
 ### Added

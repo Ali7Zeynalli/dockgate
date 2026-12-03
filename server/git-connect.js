@@ -252,9 +252,11 @@ async function connect(id, { keep = [], project = '' } = {}) {
     const ref = `refs/remotes/origin/${branch}`;
     const steps = [
       ['Setting up Git', `git init -q && printf '${DG_EXCLUDE.join('\\n')}\\n' >> .git/info/exclude`],
-      ['Adding the remote', `git remote add origin ${shq(urlWithToken(auth.repoUrl, auth.token))}`],
+      // origin without the token (Phase 4): .git/config is readable by a login on the server and by the project's
+      // containers - the token is given to this fetch only and kept in DockGate's encrypted store (below)
+      ['Adding the remote', `git remote add origin ${shq(auth.repoUrl)}`],
       ...(auth.keyId ? [['Saving the deploy key', `git config core.sshCommand ${shq(await sshCmd(t, auth))}`]] : []),
-      [`Fetching ${branch}`, `${env} git fetch -q --depth 1 origin ${shq(`+refs/heads/${branch}:${ref}`)}`],
+      [`Fetching ${branch}`, `${env} git fetch -q --depth 1 ${shq(urlWithToken(auth.repoUrl, auth.token))} ${shq(`+refs/heads/${branch}:${ref}`)}`],
       ['Checking out the files', `git checkout -q -f -B ${shq(branch)} ${shq(ref)} && git branch -q --set-upstream-to=${shq('origin/' + branch)} ${shq(branch)}`],
     ];
     for (const [what, cmd] of steps) {
@@ -273,6 +275,7 @@ async function connect(id, { keep = [], project = '' } = {}) {
     }
     const head = (await t.sh('git log -1 --format=%h%x09%s')).out.trim().split('\t');
     const dirty = (await t.sh('git status --porcelain --untracked-files=no')).out.trim().split('\n').filter(Boolean);
+    keepAccess(t, project, auth); // the token for later updates: DockGate's encrypted store, not .git/config
     sessions.delete(id); await t.sh(`rm -rf ${shq(s.gdir)}`);
     return { connected: true, dir: t.dir, server: t.serverId, branch, repoUrl: redact(auth.repoUrl), commit: { hash: head[0], subject: head[1] || '' }, backup: entry.id, replaced: s.lists.differs.length - keepSet.size, kept: [...keepSet], added: s.lists.onlyRepo.length, localChanges: dirty.length };
   });
@@ -284,6 +287,13 @@ function keptFiles(serverId, dirs) {
   const norm = (d) => String(d || '').replace(/\/+$/, '');
   const b = readReg().backups.filter(x => x.kind === 'connect' && !x.undone && x.serverId === serverId && (want.has(norm(x.dir)) || (x.root && want.has(norm(x.root))))).sort((a, c) => c.at - a.at)[0];
   return b && Array.isArray(b.kept) ? b.kept : [];
+}
+
+/** A connected project's access token goes to git-access (encrypted) - Update from Git gives it to each fetch. */
+function keepAccess(t, project, auth) {
+  if (!project || !auth || !auth.token || auth.keyId) return;
+  try { require('./git-access').set(t.serverId, project, { method: 'token', token: auth.token }); }
+  catch (e) { console.warn('[git-connect]', `could not keep the access token of ${project}: ${e.message}`); }
 }
 
 function markUndone(id) { const reg = readReg(); const b = reg.backups.find(x => x.id === id); if (b) { b.undone = true; writeReg(reg); } }
@@ -359,14 +369,16 @@ async function initPush(t, a, { branch: b, gitignore, name, email, message, allo
       ...(gi.exists ? [] : [['Writing .gitignore', `printf %s ${shq(Buffer.from(text).toString('base64'))} | base64 -d > .gitignore`]]),
       ['Setting up Git', `git init -q && printf '${DG_EXCLUDE.join('\\n')}\\n' >> .git/info/exclude && git checkout -q -b ${shq(branch)}`],
       ['Making the first commit', `git add -A && git -c user.name=${shq(n)} -c user.email=${shq(e)} commit -q -m ${shq(msg)}`],
-      ['Adding the remote', `git remote add origin ${shq(urlWithToken(auth.repoUrl, auth.token))}`],
+      ['Adding the remote', `git remote add origin ${shq(auth.repoUrl)}`], // without the token (Phase 4)
       ...(auth.keyId ? [['Saving the deploy key', `git config core.sshCommand ${shq(await sshCmd(t, auth))}`]] : []),
-      ['The push', `${env} git push -q -u origin ${shq(branch)}`],
+      // the push and the tracking branch with the token in the command only; upstream = origin/<branch>
+      ['The push', `${env} git push -q ${shq(urlWithToken(auth.repoUrl, auth.token))} ${shq(`${branch}:${branch}`)} && ${env} git fetch -q ${shq(urlWithToken(auth.repoUrl, auth.token))} ${shq(`+refs/heads/${branch}:refs/remotes/origin/${branch}`)} && git branch -q --set-upstream-to=${shq('origin/' + branch)} ${shq(branch)}`],
     ];
     for (const [what, cmd] of steps) {
       const r = await t.sh(cmd);
       if (r.code !== 0) { await t.sh('rm -rf .git'); if (!gi.exists) await t.sh('rm -f .gitignore'); markUndone(entry.id); throw fail(r, what, auth); }
     }
+    keepAccess(t, project, auth); // the token for later updates: DockGate's encrypted store, not .git/config
     const head = (await t.sh('git log -1 --format=%h')).out.trim();
     return { pushed: true, dir: t.dir, server: t.serverId, branch, repoUrl: redact(auth.repoUrl), commit: head, files: pv.count + (gi.exists ? 0 : 1), backup: entry.id, wroteGitignore: !gi.exists };
   });
