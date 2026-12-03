@@ -2,6 +2,23 @@
 
 ---
 
+## [2.93.114] - 2026-12-03
+
+### Security
+- **ws 8.21.3 -> 8.23.0 / 8.23.1** (through socket.io-adapter and engine.io): fixes memory exhaustion through unbounded automatic pong responses (GHSA-37g9-w4hg-h9qr, high). socket.io-adapter still asks for ws ~8.21, so the fixed version comes through an npm `overrides` entry (`ws: ^8.23.0`) - to be removed once socket.io-adapter asks for 8.23 itself. DockGate's own code does not use ws directly.
+
+---
+
+## [2.93.113] - 2026-12-03
+
+### Security
+- **engine.io 6.6.11 -> 6.6.13** (through socket.io): fixes a denial of service through an unhandled upgrade error (GHSA-v775-f652-7rv6, high).
+
+### Changed
+- Dependency updates without code changes (patch / minor, each checked for known vulnerabilities and malware before the update): socket.io 4.8.3 -> 4.8.4, dockerode 5.0.0 -> 5.0.1, nodemailer 10.3.1 -> 10.6.1, supertest 7.2.2 -> 7.3.2 (tests only).
+
+---
+
 ## [2.93.112] - 2026-12-03
 
 ### Security
