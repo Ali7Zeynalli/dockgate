@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.115] - 2026-12-03
+
+### Changed
+- ipaddr.js 1.9.1 -> 2.5.0 (IP checks of the login and the security IP lists; the functions DockGate uses are the same in 2.x, covered by the iplists / auth / security-route tests). Express keeps its own ipaddr.js 1.9 inside proxy-addr.
+
+---
+
 ## [2.93.114] - 2026-12-03
 
 ### Security
