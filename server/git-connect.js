@@ -265,12 +265,21 @@ async function connect(id, { keep = [], project = '' } = {}) {
       const list = `${await backupDir(t)}/${entry.id}.keep`;
       await writeList(t, list, [...keepSet]);
       await t.sh(`tar xzf ${shq(entry.tar)} --null -T ${shq(list)}; rm -f ${shq(list)}`);
+      // recorded, so the Update window can say these files are the server's on purpose (Deploy Phase 3)
+      const reg = readReg(); const b = reg.backups.find(x => x.id === entry.id); if (b) { b.kept = [...keepSet].slice(0, 5000); writeReg(reg); }
     }
     const head = (await t.sh('git log -1 --format=%h%x09%s')).out.trim().split('\t');
     const dirty = (await t.sh('git status --porcelain --untracked-files=no')).out.trim().split('\n').filter(Boolean);
     sessions.delete(id); await t.sh(`rm -rf ${shq(s.gdir)}`);
     return { connected: true, dir: t.dir, server: t.serverId, branch, repoUrl: redact(auth.repoUrl), commit: { hash: head[0], subject: head[1] || '' }, backup: entry.id, replaced: s.lists.differs.length - keepSet.size, kept: [...keepSet], added: s.lists.onlyRepo.length, localChanges: dirty.length };
   });
+}
+
+/** The files kept from the server by the newest Connect to Git of a folder that was not undone (any of `dirs`). */
+function keptFiles(serverId, dirs) {
+  const want = new Set((Array.isArray(dirs) ? dirs : [dirs]).filter(Boolean).map(d => String(d).replace(/\/+$/, '')));
+  const b = readReg().backups.filter(x => x.kind === 'connect' && !x.undone && x.serverId === serverId && want.has(String(x.dir).replace(/\/+$/, ''))).sort((a, c) => c.at - a.at)[0];
+  return b && Array.isArray(b.kept) ? b.kept : [];
 }
 
 function markUndone(id) { const reg = readReg(); const b = reg.backups.find(x => x.id === id); if (b) { b.undone = true; writeReg(reg); } }
@@ -359,4 +368,4 @@ async function initPush(t, a, { branch: b, gitignore, name, email, message, allo
   });
 }
 
-module.exports = { target, check, compare, diff, connect, undo, listBackups, suggestGitignore, initPreview, initPush, redact, _sessions: sessions, _safeDir: safeDir };
+module.exports = { target, check, compare, diff, connect, undo, listBackups, keptFiles, suggestGitignore, initPreview, initPush, redact, _sessions: sessions, _safeDir: safeDir };

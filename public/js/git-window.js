@@ -6,7 +6,7 @@
   const short = (h) => String(h || '').slice(0, 7);
   const STATUS = { A: 'added', M: 'changed', D: 'deleted', T: 'type changed', R: 'renamed', C: 'copied' };
   const MAX_ITEMS = 60;
-  const MODE = { pull: 'Pull', force: 'Force pull', branch: 'Branch change', back: 'Go back', undo: 'Undo' };
+  const MODE = { pull: 'Pull', force: 'Force pull', branch: 'Branch change', back: 'Go back', undo: 'Undo', outside: 'Changed outside DockGate' };
   const SOURCE = { button: 'by hand', schedule: 'schedule', webhook: 'webhook', 'sync-all': 'Update all', 'pull-all': 'Pull all' };
 
   /**
@@ -18,7 +18,9 @@
     // going back: the later commits are left out of this copy, not lost - they stay in the repository
     const forceLoses = [...(p.changedHere || []).map(f => `${f} (changed here)`), ...(p.target ? [] : (p.ahead || []).map(c => `commit ${short(c.hash)} ${c.subject}`))];
     const here = [
-      ...(p.changedHere || []).map(f => ({ level: 'warn', text: `${f} - changed here, not committed` })),
+      ...(p.changedHere || []).map(f => ((p.keptFromServer || []).includes(f)
+        ? { level: 'info', text: `${f} - kept from the server when it was connected (differs from the repository on purpose)` }
+        : { level: 'warn', text: `${f} - changed here, not committed` })),
       ...(p.ahead || []).map(c => (p.target
         ? { level: 'info', text: `commit ${short(c.hash)} ${c.subject} - left out by going back (it stays in the repository)` }
         : { level: 'warn', text: `commit ${short(c.hash)} ${c.subject} - only in this copy` })),

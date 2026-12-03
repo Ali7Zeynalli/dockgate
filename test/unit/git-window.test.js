@@ -84,3 +84,13 @@ test('Update all: a preview that got too old (410) is taken again and the pull g
   const up = await updateOne(api([old, { upToDate: true }]), 'shop', { previewId: 'p1' }, true);
   assert.equal(up.upToDate, true);
 });
+
+test('Phase 3: a changed file kept from the server at Connect is named so; a change made outside DockGate reads so in the history', () => {
+  const { gitPreviewView, historyRowText } = load();
+  const v = gitPreviewView({ ...base, canPull: false, reason: 'changed', changedHere: ['app.txt', 'b.txt'], keptFromServer: ['app.txt'] });
+  const here = Array.from(v.sections.find(s => s.key === 'here').items);
+  assert.match(here.find(i => /app\.txt/.test(i.text)).text, /kept from the server when it was connected/);
+  assert.match(here.find(i => /b\.txt/.test(i.text)).text, /changed here, not committed/);
+  const t = historyRowText({ mode: 'outside', result: 'done', from_commit: H, to_commit: F, source: 'outside' });
+  assert.match(JSON.stringify(t), /Changed outside DockGate/);
+});

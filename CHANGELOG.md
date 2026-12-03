@@ -2,6 +2,14 @@
 
 ---
 
+## [2.93.108] - 2026-12-03
+
+### Added
+- **Changes made outside DockGate show up in the Git history.** A `git pull` or commit made by hand over SSH in a project's checkout is noted once as "Changed outside DockGate" (from -> to), before the next update and when the Git tab is opened.
+- **Files kept from the server at Connect to Git are named in Update from Git.** A file you chose to keep (the server's version) when the folder was connected reads "kept from the server when it was connected", instead of looking like an accident.
+
+---
+
 ## [2.93.107] - 2026-12-03
 
 ### Fixed

@@ -2873,6 +2873,22 @@ async function gitSourceFor(ctx, git) {
   return src;
 }
 
+/**
+ * A change made outside DockGate (a `git pull` or commit by hand over SSH): the checkout's commit is not the one
+ * DockGate last left there (its record, else the newest update in the history) -> one history row "changed outside
+ * DockGate", and the record follows. Best-effort: a checkout that can not be read is left for the update to report.
+ */
+async function noteOutsideChange(project, ctx, git) {
+  let head = '';
+  try { head = (await git(['rev-parse', 'HEAD'])).trim(); } catch (e) { return; } // the update / preview reports it
+  const gm = ctx.type === 'managed' ? readGitMeta(project) : null;
+  let known = gm ? String(gm.checkoutCommit || gm.deployedCommit || '').trim() : '';
+  if (!known) { const last = require('../db').stmts.getGitUpdates.all(ctx.serverId || 'local', project, 1)[0]; known = last && last.result === 'done' ? String(last.to_commit || '') : ''; }
+  if (!known || !head || known === head) return;
+  gitHistoryAdd(ctx, project, { mode: 'outside', source: 'outside', from: known, to: head, result: 'done', message: 'changed outside DockGate' });
+  if (gm) writeManagedGitMeta(project, { checkoutCommit: head });
+}
+
 function gitHistoryAdd(ctx, project, row) {
   gitStatusCache.delete(project); // every update / refusal: the list's Git badge is asked again
   const { stmts } = require('../db');
@@ -2938,6 +2954,7 @@ async function engineUpdateLocked(project, ctx, { force, source, ip, log }) {
   }
   const git = engineGitFor(ctx);
   await GE.assertRoot(git);
+  await noteOutsideChange(project, ctx, git); // a change by hand comes before this update in the history
   const { fetched, branch } = await engineFetch(ctx, git, ctx.branch && ctx.branch !== 'HEAD' ? ctx.branch : '');
   const p = await GE.preview(git, { fetched });
   if (p.upToDate) { log(`✓ Already at the newest commit ${p.head.slice(0, 7)} of ${branch}\n`); return { before: p.head, after: p.head, changed: false, backup: null, historyId: null }; }
@@ -2976,6 +2993,7 @@ router.post('/:project/git/preview', async (req, res) => {
   try {
     const w = await gitWindowContext(req); ctx = w.ctx;
     const { git, project } = w;
+    await noteOutsideChange(project, ctx, git);
     const b = req.body || {};
     let currentBranch = '';
     try { currentBranch = (await git(['rev-parse', '--abbrev-ref', 'HEAD'])).trim(); } catch (e) { /* detached */ }
@@ -3003,7 +3021,9 @@ router.post('/:project/git/preview', async (req, res) => {
     const previewId = crypto.randomBytes(12).toString('hex');
     for (const [id, v] of gitPreviews) if (Date.now() - v.at > GIT_PREVIEW_TTL_MS) gitPreviews.delete(id);
     gitPreviews.set(previewId, { project, serverId: ctx.serverId, head: p.head, fetched, branch, switching, target, files: p.files, at: Date.now() });
-    res.json({ previewId, branch, currentBranch, switching, target, repoUrl: redactRemoteUrl(ctx.repoUrl || ''), managed: ctx.type === 'managed', ...p });
+    // files the user kept from the server when the folder was connected (Connect to Git) - still changed here on purpose
+    const keptFromServer = require('../git-connect').keptFiles(ctx.serverId || 'local', [ctx.repoRoot, ctx.workingDir]).filter(f => (p.changedHere || []).includes(f));
+    res.json({ previewId, branch, currentBranch, switching, target, repoUrl: redactRemoteUrl(ctx.repoUrl || ''), managed: ctx.type === 'managed', ...p, keptFromServer });
   } catch (err) { gitRouteError(res, err, ctx); }
 });
 
@@ -3121,6 +3141,7 @@ router.get('/:project/git/history', async (req, res) => {
     if (!validateProjectName(project)) return res.status(400).json({ error: 'Invalid project name' });
     const ctx = await resolveProjectGitContext(project);
     const serverId = (ctx && ctx.serverId) || 'local';
+    if (ctx && ctx.isGit) await noteOutsideChange(project, ctx, engineGitFor(ctx));
     const rows = require('../db').stmts.getGitUpdates.all(serverId, project, Math.min(parseInt(req.query.limit, 10) || 50, 200));
     const h = gitHoldOf(serverId, project);
     res.json({ updates: rows.map(r => ({ ...r, files: r.files ? JSON.parse(r.files) : [] })), hold: h ? { commit: h.commit_sha, reason: h.reason, at: h.created_at } : null });
