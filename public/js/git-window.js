@@ -72,7 +72,8 @@
   /** The window for one project. opts: { openLog(jobId, project), onDone(), branch, target, focusBranch } */
   function open(project, opts = {}) {
     const enc = encodeURIComponent(project);
-    const m = showModal(`Update from Git - ${escapeHtml(project)}`, '<div data-gw class="text-sm text-muted">Asking the repository what is new...</div>', [{ label: 'Close', className: 'btn btn-secondary' }]);
+    let busy = false; // the repository is being asked / an update is being started: closing tucks the window away
+    const m = showModal(`Update from Git - ${escapeHtml(project)}`, '<div data-gw class="text-sm text-muted">Asking the repository what is new...</div>', [{ label: 'Close', className: 'btn btn-secondary' }], { label: `Update from Git - ${project}`, keepAlive: () => busy });
     const ov = m.overlay;
     const modalEl = ov.querySelector('.modal'); if (modalEl) { modalEl.style.width = 'min(760px, 95vw)'; }
     const footer = ov.querySelector('.modal-footer');
@@ -85,12 +86,14 @@
     const run = async (mode) => {
       const redeploy = !!(ov.querySelector('#gw-redeploy') || {}).checked;
       pull.disabled = force.disabled = true;
+      busy = true;
       try {
         const r = await API.post(`/compose/${enc}/git/update`, { previewId: pv.previewId, mode, redeploy });
-        m.close();
+        busy = false; m.setStatus('done', 'the update started - its log is open'); m.close();
         if (opts.openLog) opts.openLog(r.jobId, project);
         if (opts.onDone) opts.onDone();
       } catch (e) {
+        busy = false; m.setStatus('failed', e.message);
         showToast(e.message, 'error', 9000);
         if (/preview again/.test(e.message)) load({});
         else pull.disabled = force.disabled = false;
@@ -107,8 +110,10 @@
     async function load(body) {
       out.innerHTML = '<div class="text-sm text-muted">Asking the repository what is new...</div>';
       pull.hidden = force.hidden = true;
-      try { pv = await API.post(`/compose/${enc}/git/preview`, body); }
+      busy = true;
+      try { pv = await API.post(`/compose/${enc}/git/preview`, body); busy = false; m.setStatus('done', 'what is new is shown'); }
       catch (e) {
+        busy = false; m.setStatus('failed', e.message);
         out.innerHTML = `<div class="insight-card danger">${escapeHtml(e.message)}</div><div data-gw-fix style="margin-top:8px"></div>${branchRow(body.branch || '')}`;
         // the repository refused or could not be read: choose a token or an SSH key here, then it is asked again
         const fix = needsAccess(e) && accessButton(project, () => load(body), false);
@@ -168,7 +173,9 @@
       ${names.map(n => `<tr data-ua="${escapeHtml(n)}"><td><input type="checkbox" disabled aria-label="Pull ${escapeHtml(n)}"></td><td><b>${escapeHtml(n)}</b></td><td class="text-sm" data-ua-state>checking...</td><td data-ua-open></td></tr>`).join('')}
       </tbody></table></div>
       <label class="text-sm" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="ua-redeploy" checked> Start each stack again after its update</label>`,
-      [{ label: 'Close', className: 'btn btn-secondary', onClick: () => opts.onDone && opts.onDone() }]);
+      [{ label: 'Close', className: 'btn btn-secondary', onClick: () => opts.onDone && opts.onDone() }],
+      { label: `Update all from Git - ${names.length} project${names.length === 1 ? '' : 's'}`, keepAlive: () => working > 0 });
+    let working = 0; // rows being previewed or pulled: closing tucks the window away meanwhile
     const ov = m.overlay;
     const go = document.createElement('button'); go.className = 'btn btn-primary'; go.textContent = 'Pull selected'; go.disabled = true;
     ov.querySelector('.modal-footer').appendChild(go);
@@ -177,7 +184,9 @@
     const setState = (n, html) => { const r = row(n); if (r) r.querySelector('[data-ua-state]').innerHTML = html; };
     const queue = [...names];
     const worker = async () => {
-      while (queue.length) { await previewRow(queue.shift()); }
+      working++;
+      try { while (queue.length) { await previewRow(queue.shift()); } }
+      finally { working--; if (!working) m.setStatus('done', 'every project was checked'); }
     };
     // one row: its preview; a repository that refused or could not be read gets Access... and is asked again after Save
     const previewRow = async (n) => {
@@ -207,6 +216,10 @@
     Promise.all([worker(), worker(), worker()]);
     go.onclick = async () => {
       go.disabled = true;
+      working++;
+      try { await pullSelected(); } finally { working--; m.setStatus('done', 'the selected projects were pulled'); }
+    };
+    const pullSelected = async () => {
       const redeploy = ov.querySelector('#ua-redeploy').checked;
       for (const cb of [...ov.querySelectorAll('tbody input:checked')]) {
         const n = cb.closest('tr').dataset.ua; cb.disabled = true;

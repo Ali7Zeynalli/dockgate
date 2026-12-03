@@ -171,7 +171,10 @@ function showToast(message, type = 'success', duration = 4000) {
 }
 
 // Modal helper
-function showModal(title, bodyHtml, actions = []) {
+// opts.keepAlive(): work is going on in this window - closing it then only tucks it away: a chip in the bottom right
+// corner (opts.label) brings it back exactly as it was, and the work goes on meanwhile. setStatus('done' | 'failed',
+// text) marks the chip when the work ends (and says so when the window is tucked away). Idle, × closes it as always.
+function showModal(title, bodyHtml, actions = [], opts = {}) {
   const root = document.getElementById('modal-root');
   const overlay = document.createElement('div');
   overlay.className = 'modal-overlay';
@@ -216,9 +219,42 @@ function showModal(title, bodyHtml, actions = []) {
     closeModal();
   };
 
-  function closeModal() { overlay.remove(); }
+  let chip = null, finished = null;
+  const label = opts.label || String(title).replace(/<[^>]*>/g, '');
+  function trayEl() {
+    let t = document.getElementById('dg-task-tray');
+    if (!t) { t = document.createElement('div'); t.id = 'dg-task-tray'; t.className = 'dg-task-tray'; t.setAttribute('aria-label', 'Windows working in the background'); document.body.appendChild(t); }
+    return t;
+  }
+  function drawChip() {
+    if (!chip) return;
+    const icon = finished === 'done' ? '\u2713' : finished === 'failed' ? '\u2717' : '\u27F3'; // check, cross, turning arrow
+    chip.className = `dg-task-chip${finished ? ` dg-task-${finished}` : ''}`;
+    chip.innerHTML = `<span class="dg-task-icon${finished ? '' : ' dg-task-spin'}" aria-hidden="true">${icon}</span> <span>${escapeHtml(label)}</span>`;
+    chip.title = finished ? `${label} - ${finished === 'done' ? 'finished' : 'failed'}: open it` : `${label} - still working: open it`;
+  }
+  function minimize() {
+    overlay.style.display = 'none';
+    chip = document.createElement('button'); chip.type = 'button'; chip.setAttribute('data-dg-task', '');
+    chip.onclick = restore;
+    drawChip(); trayEl().appendChild(chip);
+  }
+  function restore() {
+    overlay.style.display = '';
+    if (chip) { chip.remove(); chip = null; }
+  }
+  function closeModal() {
+    if (overlay.style.display !== 'none' && typeof opts.keepAlive === 'function' && opts.keepAlive()) return minimize();
+    overlay.remove();
+    if (chip) { chip.remove(); chip = null; }
+  }
+  function setStatus(state, text = '') {
+    finished = state === 'done' || state === 'failed' ? state : null;
+    drawChip();
+    if (finished && chip) showToast(`${label}: ${text || (finished === 'done' ? 'finished' : 'failed')}`, finished === 'done' ? 'success' : 'error', 8000);
+  }
   root.appendChild(overlay);
-  return { close: closeModal, overlay };
+  return { close: closeModal, overlay, setStatus, restore };
 }
 
 // Confirm dialog

@@ -9,7 +9,16 @@ window.GitConnect = (() => {
     let keys = [];
     try { keys = await API.get('/ssh-keys'); } catch (e) { /* token only */ }
     const st = { where, auth: null, check: null, cmp: null, rootUp: 0 };
-    const m = showModal(`Connect to Git${where.project ? ' - ' + esc(where.project) : ''}`, `${typeof serverContextBanner === 'function' ? serverContextBanner() : ''}<div data-gc style="display:flex;flex-direction:column;gap:12px;min-width:0"></div>`, []);
+    // a check / compare / connect / push going on: closing tucks the window into the corner, it goes on meanwhile
+    let working = 0;
+    const m = showModal(`Connect to Git${where.project ? ' - ' + esc(where.project) : ''}`, `${typeof serverContextBanner === 'function' ? serverContextBanner() : ''}<div data-gc style="display:flex;flex-direction:column;gap:12px;min-width:0"></div>`, [],
+      { label: `Connect to Git${where.project ? ` - ${where.project}` : ''}`, keepAlive: () => working > 0 });
+    /** await a request of this window as work: the corner chip says when it ends (done / failed). */
+    const work = async (promise, doneText) => {
+      working++;
+      try { const r = await promise; working--; m.setStatus('done', doneText); return r; }
+      catch (e) { working--; m.setStatus('failed', e.message); throw e; }
+    };
     m.overlay.querySelector('.modal')?.classList.add('ui-modal-wide');
     const box = m.overlay.querySelector('[data-gc]');
     const body = (p) => ({ ...where, rootUp: st.rootUp, ...st.auth, ...p });
@@ -40,7 +49,7 @@ window.GitConnect = (() => {
         st.auth = { repoUrl: box.querySelector('[data-url]').value.trim(), token: key ? '' : box.querySelector('[data-token]').value.trim(), keyId: key ? (box.querySelector('[data-key]') || {}).value || '' : '' };
         st.rootUp = parseInt((box.querySelector('[data-up]') || {}).value || '0', 10);
         busy(btn, true, 'Checking...');
-        try { st.check = await API.post('/git-connect/check', body()); showCheck(); }
+        try { st.check = await work(API.post('/git-connect/check', body()), 'access checked'); showCheck(); }
         catch (er) { box.querySelector('[data-res]').innerHTML = errBox(er); }
         finally { busy(btn, false, 'Check access'); }
       };
@@ -53,7 +62,7 @@ window.GitConnect = (() => {
     }
     function wireUndo(root) {
       root.querySelectorAll('[data-undo]').forEach(b => b.onclick = () => showConfirm('Undo connect', 'The folder\'s .git is removed, the files the connect replaced come back as they were, and the files it added are deleted. Containers keep running.', async () => {
-        try { const r = await API.post('/git-connect/undo', { backup: b.dataset.undo, project: where.project || '' }); showToast(`Undone - ${r.restored} file(s) restored, ${r.removed} removed`, 'success'); m.close(); onDone && onDone(); }
+        try { const r = await work(API.post('/git-connect/undo', { backup: b.dataset.undo, project: where.project || '' }), 'undone'); showToast(`Undone - ${r.restored} file(s) restored, ${r.removed} removed`, 'success'); m.close(); onDone && onDone(); }
         catch (e) { showToast(e.message, 'error', 9000); }
       }, true));
     }
@@ -72,7 +81,7 @@ window.GitConnect = (() => {
       wireUndo(res);
       res.querySelector('[data-cmp]').onclick = async (e) => { const btn = e.currentTarget;
         busy(btn, true, 'Comparing...');
-        try { st.cmp = await API.post('/git-connect/compare', body({ branch: res.querySelector('[data-branch]').value })); step2(); }
+        try { st.cmp = await work(API.post('/git-connect/compare', body({ branch: res.querySelector('[data-branch]').value })), 'the folder was compared'); step2(); }
         catch (er) { res.insertAdjacentHTML('beforeend', errBox(er)); busy(btn, false, 'Compare with the folder'); }
       };
     }
@@ -110,7 +119,7 @@ window.GitConnect = (() => {
       box.querySelector('[data-go]').onclick = async (e) => { const btn = e.currentTarget;
         const keep = [...box.querySelectorAll('[data-keep]:checked')].map(x => x.dataset.keep);
         busy(btn, true, 'Connecting...');
-        try { const r = await API.post('/git-connect/connect', { session: c.session, keep, project: where.project || '' }); done(r); }
+        try { const r = await work(API.post('/git-connect/connect', { session: c.session, keep, project: where.project || '' }), 'connected'); done(r); }
         catch (er) { box.querySelector('[data-res]').innerHTML = errBox(er); busy(btn, false, 'Connect'); }
       };
     }
@@ -163,7 +172,7 @@ window.GitConnect = (() => {
       box.querySelector('[data-push]').onclick = async (e) => { const btn = e.currentTarget;
         busy(btn, true, 'Pushing...');
         try {
-          const r = await API.post('/git-connect/init-push', body({ gitignore: box.querySelector('[data-gi]').value, branch: box.querySelector('[data-br]').value.trim(), name: box.querySelector('[data-nm]').value.trim(), email: box.querySelector('[data-em]').value.trim(), message: box.querySelector('[data-msg]').value, allowSensitive: !!(box.querySelector('[data-allow]') || {}).checked }));
+          const r = await work(API.post('/git-connect/init-push', body({ gitignore: box.querySelector('[data-gi]').value, branch: box.querySelector('[data-br]').value.trim(), name: box.querySelector('[data-nm]').value.trim(), email: box.querySelector('[data-em]').value.trim(), message: box.querySelector('[data-msg]').value, allowSensitive: !!(box.querySelector('[data-allow]') || {}).checked })), 'pushed');
           done(r, true);
         } catch (er) { box.querySelector('[data-res]').innerHTML = errBox(er); busy(btn, false, 'Commit and push'); }
       };

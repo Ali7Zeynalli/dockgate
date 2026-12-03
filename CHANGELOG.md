@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.136] - 2026-12-03
+
+### Added
+- **A window closed while it works is tucked away, not lost.** Closing Update from Git, Update all from Git, a deploy's log or Connect to Git while it asks the repository, pulls, deploys or connects puts it into a chip in the bottom right corner; the work goes on (also on another page). Click the chip to bring the window back exactly as it was. The chip turns ✓ / ✗ when the work ends, and a message says so. Idle, × closes a window as before.
+
+---
+
 ## [2.93.135] - 2026-12-03
 
 ### Changed

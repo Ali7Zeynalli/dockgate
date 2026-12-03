@@ -17,6 +17,19 @@
 /* display: inline-flex above wins over the browser's [hidden] rule - a hidden button must stay out of view */
 .btn[hidden] { display: none; }
 
+/* Windows tucked away while they work (showModal keepAlive): chips in the bottom right corner bring them back */
+.dg-task-tray { position: fixed; right: 16px; bottom: 16px; z-index: 1200; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; max-width: calc(100vw - 32px); }
+.dg-task-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 360px; padding: 8px 12px; border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--bg-secondary); color: var(--text-primary); font-size: 13px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3); cursor: pointer; }
+.dg-task-chip span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dg-task-chip:hover, .dg-task-chip:focus-visible { border-color: var(--accent); outline: none; }
+.dg-task-done { border-color: var(--success); }
+.dg-task-done .dg-task-icon { color: var(--success); }
+.dg-task-failed { border-color: var(--danger); }
+.dg-task-failed .dg-task-icon { color: var(--danger); }
+.dg-task-spin { display: inline-block; animation: dg-task-spin 1.2s linear infinite; }
+@keyframes dg-task-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .dg-task-spin { animation: none; } }
+
 .btn svg { width: 16px; height: 16px; }
 
 .btn-primary {
