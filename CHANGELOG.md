@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.114] - 2026-12-03
+
+### Security
+- **ws 8.21.3 -> 8.23.0 / 8.23.1** (through socket.io-adapter and engine.io): fixes memory exhaustion through unbounded automatic pong responses (GHSA-37g9-w4hg-h9qr, high). socket.io-adapter still asks for ws ~8.21, so the fixed version comes through an npm `overrides` entry (`ws: ^8.23.0`) - to be removed once socket.io-adapter asks for 8.23 itself. DockGate's own code does not use ws directly.
+
+---
+
 ## [2.93.113] - 2026-12-03
 
 ### Security
