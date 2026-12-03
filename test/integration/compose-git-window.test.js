@@ -379,3 +379,20 @@ test('Phase 4: the stack webhook takes a signed push (GitHub HMAC) for its branc
   if (legacy.body.jobId) await waitJob(legacy.body.jobId);
   assert.strictEqual((await request(app).post(api('webhook/hook4')).send({})).status, 401, 'no key and no signature');
 });
+
+test('Update all: a held stack is blocked with the reason and is not pulled; an Update all pull is written as Update all', async () => {
+  const { stmts } = require('../../server/db');
+  const held = managed('gw20'); held.push('v2\n');
+  stmts.setGitHold.run('local', 'gw20', held.c1, 'Go back', Date.now());
+  const pv = (await request(app).post(api('gw20/git/preview')).send({ bulk: true })).body;
+  assert.strictEqual(pv.canPull, false, JSON.stringify(pv));
+  assert.match(pv.reason, /Held at/);
+  const byHand = (await request(app).post(api('gw20/git/preview')).send({})).body;
+  assert.strictEqual(byHand.canPull, true, 'by hand in Update from Git it can still be moved on');
+  const free = managed('gw21'); const c2 = free.push('v2\n');
+  const p2 = (await request(app).post(api('gw21/git/preview')).send({ bulk: true })).body;
+  await update('gw21', { previewId: p2.previewId, mode: 'pull' });
+  assert.strictEqual(free.head(), c2);
+  assert.strictEqual((await history('gw21'))[0].source, 'update-all');
+  assert.strictEqual(held.head(), held.c1, 'the held one stayed');
+});

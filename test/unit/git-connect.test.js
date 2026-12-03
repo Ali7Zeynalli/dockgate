@@ -147,3 +147,19 @@ test('a local shell with credentials: every git in the line asks the helper, the
   assert.strictEqual(r.code, 0, r.err);
   assert.match(r.out, /password=tok-SH-9/);
 });
+
+test('Undo of a Connect to Git also removes the access token that connect kept', async () => {
+  const GA = require('../../server/git-access');
+  const { DATA_DIR } = require('../../server/paths');
+  const dir = fs.mkdtempSync(path.join(root, 'undotok-'));
+  require('child_process').execSync('git init -q', { cwd: dir });
+  for (const [id, project, key] of [['u-proj', 'undoproj', 'undoproj'], ['u-dir', '', `dir:${dir}`]]) {
+    GA.set('local', key, { method: 'token', token: 'tok-UNDO-1', host: 'git.example.invalid' });
+    const reg = (() => { try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'git-connect.json'), 'utf8')); } catch (e) { return { backups: [] }; } })();
+    reg.backups.push({ id, kind: 'connect', serverId: 'local', dir, project, repoUrl: 'https://git.example.invalid/r.git', branch: 'main', at: Date.now(), tar: '', overwritten: [], added: [], createdGitignore: false, undone: false });
+    fs.writeFileSync(path.join(DATA_DIR, 'git-connect.json'), JSON.stringify(reg));
+    if (!fs.existsSync(path.join(dir, '.git'))) require('child_process').execSync('git init -q', { cwd: dir });
+    await G.undo(id);
+    assert.strictEqual(GA.get('local', key).token, '', `${key}: the token went with the undo`);
+  }
+});

@@ -7,7 +7,7 @@
   const STATUS = { A: 'added', M: 'changed', D: 'deleted', T: 'type changed', R: 'renamed', C: 'copied' };
   const MAX_ITEMS = 60;
   const MODE = { pull: 'Pull', force: 'Force pull', branch: 'Branch change', back: 'Go back', undo: 'Undo', outside: 'Changed outside DockGate' };
-  const SOURCE = { button: 'by hand', schedule: 'schedule', webhook: 'webhook', 'sync-all': 'Update all', 'pull-all': 'Pull all' };
+  const SOURCE = { button: 'by hand', schedule: 'schedule', webhook: 'webhook', 'update-all': 'Update all', 'sync-all': 'Update all', 'pull-all': 'Pull all' };
 
   /**
    * What the window shows for a preview (POST .../git/preview): its title, whether Pull is possible (and why not),
@@ -146,7 +146,7 @@
     try { return await api.post(`${url}/update`, { previewId: preview.previewId, mode: 'pull', redeploy }); }
     catch (e) {
       if (e.status !== 410) throw e;
-      const fresh = await api.post(`${url}/preview`, {});
+      const fresh = await api.post(`${url}/preview`, { bulk: true });
       if (fresh.upToDate) return { upToDate: true };
       if (!fresh.canPull) throw Object.assign(new Error(`blocked now: ${fresh.reason}`), { status: 409 });
       return api.post(`${url}/update`, { previewId: fresh.previewId, mode: 'pull', redeploy });
@@ -174,7 +174,7 @@
       while (queue.length) {
         const n = queue.shift();
         try {
-          const p = await API.post(`/compose/${encodeURIComponent(n)}/git/preview`, {});
+          const p = await API.post(`/compose/${encodeURIComponent(n)}/git/preview`, { bulk: true }); // Update all: a held stack waits
           previews[n] = p;
           const cb = row(n).querySelector('input');
           if (p.upToDate) setState(n, '<span class="text-muted">up to date</span>');

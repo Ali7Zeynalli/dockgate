@@ -35,7 +35,7 @@ The top bar of the page: **Up**, **Restart**, **Rebuild...**, **Update from Git.
 | **Overview** | Where the stack comes from (Git cloned by DockGate, a Git checkout on the server, an uploaded folder, adopted, written in the editor, or started outside DockGate), its state, folder, compose files and server; the **Git** card (repository, branch, commit, **Update from Git...**, **History**, **Access...**) or **Connect to Git...**; the last deploy; the services |
 | **Services** | Each service: container, image, state, published ports, and **Logs**, **Terminal**, **Open** for its container |
 | **Files** | The project's files (Dockerfile, .env, configs) to open, edit, add and delete, plus **Edit YAML**, **Open folder in Files** and **Terminal in this folder** |
-| **Git** | Git stacks: repository, branch, the deployed commit, **Update from Git...**, **Change branch...**, **Access...**, and the **history** of every update - by hand, by a schedule, a webhook or Update all - with its result, **Undo...** for a Force pull and **Go back...** to the commit before an update. See [Update from Git](#update-from-git) |
+| **Git** | Git stacks: repository, branch, the deployed commit, **Update from Git...**, **Change branch...**, **Access...**, and the **history** of every update - by hand, by Update all, a schedule or a webhook - with its result, **Undo...** for a Force pull and **Go back...** to the commit before an update. See [Update from Git](#update-from-git) |
 | **Deploys** | The Compose deploy history (what changed, **Redeploy this...**) - a deploy recipe that ran `docker compose up` here is in it too, as *deploy recipe* with its name, how it started and its run - and, below it, the **recipe and task runs** of the stack's folder with their logs |
 | **Automation** | **Deploy recipe:** the recipe of the stack's folder, with **Deploy**; when there is none, **Set up auto-deploy** makes one in a click (Git pull -> `docker compose up --build` -> if it fails, back to the commit before) and turns on its webhook. **Deploy on every push:** the recipe's webhook URL and secret for GitHub / GitLab / Bitbucket / CI (or the older simple webhook of a stack cloned by DockGate). **On a schedule:** recipe schedules and Git sync schedules. **Scaling & health**. Works on the local server and on SSH servers |
 | **Settings** | Edit YAML, Files live (Copy to the server now, Move files...), Update from folder (uploaded stacks), Git (Connect to Git... or Update from Git...), Environment, Scaling & health, Move to Swarm, Terminal, Delete the stack |
@@ -144,13 +144,13 @@ Then you choose:
 | **Branch** + **Preview this branch** | Shows what changing to another branch would do; **Change branch** (or **Force change branch...**) then switches the copy and DockGate remembers the branch |
 | **Start the stack again after the update** | Runs `docker compose up -d --build --force-recreate` after the files changed. The commit counts as *deployed* only when that start worked; without it the files are updated and the containers keep running the old code |
 
-**Go back...** in the history previews going back to the commit before an update and does it as a force (with a backup). After a Go back or an **Undo...** the stack is **held** there: schedules, webhooks and Update all leave it (the Git tab says so) until you update it in **Update from Git**.
+**Go back...** in the history previews going back to the commit before an update and does it as a force (with a backup). After a Go back or an **Undo...** the stack is **held** there: schedules, webhooks, Update all and a deploy recipe run by its webhook, CI or schedule leave it (the Git tab says so) until you update it in **Update from Git**. A recipe you run by hand (**Deploy**) still runs.
 
 A `git pull` or commit made by hand over SSH shows in the history as **Changed outside DockGate** (from -> to), noted before the next update. A file you kept from the server when the folder was connected (*Connect to Git*) reads **kept from the server when it was connected** in the window, so a refused Pull is never a surprise.
 
 Files outside Git are never deleted or overwritten - not by Pull, not by Force pull. An update that would write over such a file is refused until you move it away.
 
-**Schedules, webhooks and Update all never force.** When a copy has its own changes they skip it, write it to the history as *skipped* with the reason, and a scheduled Git sync reports it as needing attention. Open the stack and decide in **Update from Git**.
+**Schedules, webhooks and Update all never force.** When a copy has its own changes a schedule or a webhook skips it, writes it to the history as *skipped* with the reason, and a scheduled Git sync reports it as needing attention; Update all shows it (and a held stack) as *blocked* with the reason. Open the stack and decide in **Update from Git**.
 
 ## Good to know
 

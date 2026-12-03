@@ -2588,6 +2588,17 @@ function credForDir(serverId, dir, url) {
   return null;
 }
 router._credForDir = credForDir;
+/**
+ * The hold of the stack whose folder `dir` is (Go back / Undo put it back by hand): { project, message }, or null. A
+ * recipe run by its webhook, CI or a schedule leaves a held stack where it is, like the stack's own webhook does.
+ */
+router._holdForDir = (serverId, dir) => {
+  for (const name of accessOwners(serverId || 'local', [String(dir || '').replace(/\/+$/, '')])) {
+    const h = gitHoldOf(serverId || 'local', name);
+    if (h) return { project: name, message: heldMessage(h) };
+  }
+  return null;
+};
 /** The credentials of a project context for fetching `url` (see resolveProjectGitContext); null with a key. */
 function ctxCred(ctx, url) {
   if (!ctx || ctx.keyId || !ctx.token) return null;
@@ -3104,9 +3115,12 @@ router.post('/:project/git/preview', async (req, res) => {
       p.reason = conflict.length ? `Changed here and on ${branch}: ${conflict.slice(0, 10).join(', ')}` : (p.untrackedInTheWay.length ? `${branch} has files that exist here outside Git: ${p.untrackedInTheWay.slice(0, 10).join(', ')}` : '');
       p.canPull = !p.reason; p.upToDate = false;
     }
+    // Update all (bulk): a stack put back by hand (Go back / Undo) is held - it waits for Update from Git of its own
+    const bulk = !!b.bulk;
+    if (bulk && !p.upToDate) { const h = gitHoldOf(ctx.serverId, project); if (h) Object.assign(p, { canPull: false, held: true, reason: heldMessage(h) }); }
     const previewId = crypto.randomBytes(12).toString('hex');
     for (const [id, v] of gitPreviews) if (Date.now() - v.at > GIT_PREVIEW_TTL_MS) gitPreviews.delete(id);
-    gitPreviews.set(previewId, { project, serverId: ctx.serverId, head: p.head, fetched, branch, switching, target, files: p.files, at: Date.now() });
+    gitPreviews.set(previewId, { project, serverId: ctx.serverId, head: p.head, fetched, branch, switching, target, files: p.files, bulk, at: Date.now() });
     // files the user kept from the server when the folder was connected (Connect to Git) - still changed here on purpose
     const keptFromServer = require('../git-connect').keptFiles(ctx.serverId || 'local', [ctx.repoRoot, ctx.workingDir]).filter(f => (p.changedHere || []).includes(f));
     res.json({ previewId, branch, currentBranch, switching, target, repoUrl: redactRemoteUrl(ctx.repoUrl || ''), managed: ctx.type === 'managed', ...p, keptFromServer });
@@ -3128,6 +3142,7 @@ router.post('/:project/git/update', async (req, res) => {
     const w = await gitWindowContext(req); ctx = w.ctx;
     const { git, project } = w;
     if (pv.serverId !== ctx.serverId) { release(); return res.status(400).json({ error: 'That preview is for another project' }); }
+    if (pv.bulk) { const h = gitHoldOf(ctx.serverId, project); if (h) { release(); return res.status(409).json({ error: heldMessage(h), held: true }); } }
     const mode = b.mode === 'force' ? 'force' : 'pull';
     if (projectBusy(project)) { release(); return res.status(409).json({ error: `A job for ${project} is running - wait for it to finish` }); }
     if ((await git(['rev-parse', 'HEAD'])).trim() !== pv.head) { release(); return res.status(409).json({ error: 'The checkout changed since the preview - preview again' }); }
@@ -3150,7 +3165,7 @@ router.post('/:project/git/update', async (req, res) => {
         if (ctx.type === 'managed') writeManagedGitMeta(project, { checkoutCommit: r.after, ...(pv.switching ? { branch: pv.branch } : {}) });
         if (kind === 'back') setGitHold(ctx, project, r.after, 'Go back'); else clearGitHold(ctx, project);
         setStep(job, 'update', 'done');
-        hid = gitHistoryAdd(ctx, project, { mode: kind, branch: pv.branch, from: r.before, to: r.after, files: pv.files, result: 'done', backup: r.backup, deploy: redeploy ? 'running' : null, ip: req.ip, user: req.userId });
+        hid = gitHistoryAdd(ctx, project, { mode: kind, source: pv.bulk ? 'update-all' : 'button', branch: pv.branch, from: r.before, to: r.after, files: pv.files, result: 'done', backup: r.backup, deploy: redeploy ? 'running' : null, ip: req.ip, user: req.userId });
         logAction({ req, resourceId: project, resourceType: 'compose', resourceName: project, action: `git-${kind}`, details: { from: r.before, to: r.after, backup: r.backup ? r.backup.branch : undefined } });
         if (redeploy) {
           setStep(job, 'up', 'running'); job.phase = 'up';
@@ -3360,8 +3375,13 @@ router.post('/git-pull-path', async (req, res) => {
           const targetRef = branch ? `origin/${branch}` : '@{u}';
           // with DockGate's token only origin is fetched: the helper replaces the server's own for that git run (minor 7)
           await gitInDir(server, root, cred ? ['fetch', '--quiet', 'origin'] : ['fetch', '--all', '--quiet'], stream, null, cred);
-          jobLog(job, `$ git -C ${root} reset --hard ${targetRef}\n`);
-          await gitInDir(server, root, ['reset', '--hard', targetRef], stream);
+          // like Force pull in Update from Git: a backup branch and the uncommitted changes first, then the reset; a file
+          // outside Git the reset would write over stops it (Deploy Phase 5)
+          const git = (args) => gitInDir(server, root, args, null, null, cred).then(String);
+          const targetSha = (await git(['rev-parse', `${targetRef}^{commit}`])).trim();
+          jobLog(job, `$ force reset ${root} to ${targetRef} (${targetSha.slice(0, 7)}) - backup first\n`);
+          const r = await GE.forcePull(git, { target: targetSha });
+          if (r.backup) jobLog(job, `Backup: branch ${r.backup.branch}${r.backup.patch ? `, uncommitted changes in ${r.backup.patch}` : ''}\n`);
         } else {
           jobLog(job, `$ git -C ${root} pull\n`);
           await gitInDir(server, root, ['pull'], stream, null, cred);

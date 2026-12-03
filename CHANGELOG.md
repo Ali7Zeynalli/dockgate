@@ -2,6 +2,16 @@
 
 ---
 
+## [2.93.124] - 2026-12-03
+
+### Fixed
+- **A held stack stays where it was put back.** After a Go back or an Undo, **Update all from Git** shows the stack as blocked (*Held at …*) instead of pulling it and ending the hold, and a deploy recipe run by its webhook, CI or a schedule leaves it too (the webhook answers `held`; a Redeliver after the hold ends deploys). A recipe run by hand still runs; **Update from Git** of the stack moves it on as before.
+- **Update all is written as Update all** in a stack's Git history (it read "by hand").
+- **Undo of a Connect to Git also removes the access token** the connect kept in DockGate.
+- **Pull and deploy a server path with Force reset keeps a backup first**, like Force pull: a `dockgate-backup-…` branch and the uncommitted changes as a patch; a file outside Git the reset would write over stops it.
+
+---
+
 ## [2.93.123] - 2026-12-03
 
 ### Fixed

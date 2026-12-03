@@ -156,6 +156,15 @@ async function run(id, opts = {}) {
       return out;
     }
   }
+  // a stack put back by hand (Go back / Undo in Update from Git) is held: a webhook, CI or schedule leaves it where it is
+  if (/^(webhook:|ci$|schedule)/.test(trigger)) {
+    let held = null;
+    try { held = require('./routes/compose')._holdForDir(r.serverId, r.dir); } catch (e) { console.warn('[recipes]', `the hold of ${r.dir} was not read: ${e.message}`); }
+    if (held) {
+      logAction({ server: r.serverId, resourceType: 'task', resourceName: r.dir, action: 'recipe_held', details: { recipe: r.name, trigger, project: held.project } });
+      return { held: true, message: held.message };
+    }
+  }
   const main = TK.server(r.serverId);
   for (const sid of r.settings.servers) { const k = `${sid}|${r.dir}`; const j = TK.locks.has(k) && TK.jobs.get(TK.locks.get(k)); if (j && j.status === 'running') { if (queueable) { if (status) status('pending', `DockGate: ${r.name} waits for a task in the folder`).catch(() => {}); pending.set(r.id, { trigger, by, git, status, queuedAt: Date.now() }); return { queued: true, id: j.id }; } throw err(`Something runs in ${r.dir} on ${sid} already`, 409, { code: 'BUSY', run: j.id }); } }
   const job = TK.openRun(main, r.dir, { kind: 'recipe', name: r.name, trigger, by, meta: { recipe: r.id, servers: r.settings.servers, git } });
