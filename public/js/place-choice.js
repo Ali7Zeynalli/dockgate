@@ -2,8 +2,14 @@
 // On the server (the default: an SSH server's folder, or /opt/stacks/<name> on DockGate's own host) or In DockGate.
 // GET /api/compose/places says what is possible on the server in use (server/routes/compose.js, Deploy Phase 2a).
 (function () {
-  /** What to show for a project name: a choice (this host) or a note (SSH server), and what is selected. */
-  function view(places, name) {
+  /** What to show for a project name: the choice and what is selected (`picked`: the user's choice so far, kept on a redraw). */
+  function view(places, name, picked) {
+    const v = viewFor(places, name);
+    const opt = picked && Array.from(v.options).find(o => o.value === picked && !o.disabled);
+    if (opt) v.selected = picked;
+    return v;
+  }
+  function viewFor(places, name) {
     const n = name || '<project>';
     const p = places || {};
     const srv = p.server || {}, dg = p.dockgate || {};
@@ -49,12 +55,22 @@
       <input class="input" id="${id}-folder" spellcheck="false" placeholder="leave empty for the folder above" style="width:100%;font-family:var(--font-mono)">`}</fieldset>`;
   }
 
-  /** Fill `el` from GET /compose/places; returns read(name) -> target for the request (undefined on an SSH server). */
-  async function mount(el, id, nameOf) {
+  /**
+   * Fill `el` from GET /compose/places; returns read() -> the target part for the request. nameInput (optional): the
+   * form's project-name field - the folder shown follows it as it is typed, the choice made stays.
+   */
+  async function mount(el, id, nameOf, nameInput) {
     let places = null;
     try { places = await API.get('/compose/places'); } catch (e) { el.innerHTML = ''; return () => undefined; }
-    const draw = () => { el.innerHTML = html(view(places, nameOf() || ''), id); };
+    const draw = () => {
+      const checked = el.querySelector(`input[name="${id}-place"]:checked`);
+      const folder = el.querySelector(`#${id}-folder`);
+      const typed = folder ? folder.value : '';
+      el.innerHTML = html(view(places, nameOf() || '', checked ? checked.value : undefined), id);
+      const again = el.querySelector(`#${id}-folder`); if (again) again.value = typed;
+    };
     draw();
+    if (nameInput) nameInput.addEventListener('input', draw);
     return () => {
       const checked = el.querySelector(`input[name="${id}-place"]:checked`);
       if (places.remote) return remoteTarget(checked ? checked.value : 'server'); // the form's remote fields give the folder

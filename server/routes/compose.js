@@ -862,6 +862,12 @@ router.delete('/:project', async (req, res) => {
   try {
     if (!validateProjectName(req.params.project)) return res.status(400).json({ error: 'Invalid project name' });
     const project = req.params.project;
+    // kept in DockGate, several stacks of one deploy share this project's folder: it goes only after the others
+    const mo = mirrorOf(project);
+    if (mo && mo.localDir === managedDir(project)) {
+      const others = fs.readdirSync(COMPOSE_DIR).filter(n => n !== project && validateProjectName(n) && (mirrorOf(n) || {}).localDir === mo.localDir);
+      if (others.length) return res.status(409).json({ error: `The stacks ${others.join(', ')} use this project's files in DockGate - delete them first` });
+    }
     await require('../compose-scale').pauseKeep(dockerService.getActiveServerId() || 'local', project).catch(() => {}); // nothing is made again while it goes
     // A deleted stack takes DockGate's replica choices and override file with it.
     const sidAtStart = dockerService.getActiveServerId() || 'local', remoteAtStart = !dockerService.isLocalActive() ? remoteCompose.getActiveRemoteServer() : null;
@@ -2371,7 +2377,9 @@ router.post('/:project/deploys/:id/redeploy', async (req, res) => {
       const stream = (c) => jobStream(job, c);
       const writeFile = async (base, content) => {
         if (r.mirror) {
-          // kept in DockGate: the version goes into DockGate's copy (same subfolder), the up below copies it to the server
+          // kept in DockGate: the version goes into DockGate's copy (same subfolder), the up below copies it to the server.
+          // Not an env file: the history holds the server's .env, which stays the server's own (never in the copy)
+          if (/^\.env/.test(base)) { jobLog(job, `${base}: the server's own file - left as it is there`); return false; }
           const dir = path.join(r.mirror.localDir, path.posix.relative(r.mirror.mirrorRoot, r.cwd));
           if (dir !== r.mirror.localDir && !dir.startsWith(r.mirror.localDir + path.sep)) throw new Error(`The compose folder ${r.cwd} is outside the project's folder`);
           fs.writeFileSync(path.join(dir, base), content);
@@ -2388,8 +2396,7 @@ router.post('/:project/deploys/:id/redeploy', async (req, res) => {
         for (const [name, content] of Object.entries(files)) {
           const base = path.posix.basename(name);
           if (base !== name || base.startsWith('..')) throw new Error(`Unsafe file name in history: ${name}`);
-          await writeFile(base, content);
-          jobLog(job, `restored ${base}`);
+          if (await writeFile(base, content) !== false) jobLog(job, `restored ${base}`);
         }
         setStep(job, 'files', 'done'); setStep(job, 'up', 'running'); job.phase = 'up';
         await execComposeAction(project, ['up', '-d', '--remove-orphans'], stream, { mirror: choice });
@@ -3321,9 +3328,13 @@ router.post('/git-sync-all', async (req, res) => {
         let upd = null;
         try {
           // The same update every Sync uses: fast-forward only - Sync all never resets a checkout (Deploy Phase 0).
-          try { upd = await engineUpdate(gp.name, ctx, { force: false, source: 'sync-all', ip: req.ip, log: (m) => jobLog(job, m) }); }
+          try {
+            // kept in DockGate: a change made by hand on the server is answered before DockGate's checkout moves
+            if (ctx.mirror) await mirrorPrecheck(gp.name);
+            upd = await engineUpdate(gp.name, ctx, { force: false, source: 'sync-all', ip: req.ip, log: (m) => jobLog(job, m) });
+          }
           catch (e) {
-            if (!e.diverged && !e.skipped) throw e;
+            if (!e.diverged && !e.skipped && !e.mirrorDrift) throw e;
             setStep(job, 'proj:' + gp.name, 'skipped');
             jobLog(job, `∅ [${gp.name}] skipped: ${e.message}\n`);
             continue;
@@ -3579,16 +3590,21 @@ router.post('/:project/move', async (req, res) => {
     if (to !== 'server') return res.status(400).json({ error: `A project on this host moves to ${STACKS_DIR}; its files are not moved back into DockGate's folder (relative bind mounts would point at a folder the host does not see)` });
     const oldDir = managedDir(project);
     if (dm && dm.workingDir && path.resolve(dm.workingDir).startsWith(STACKS_DIR + path.sep)) return res.status(400).json({ error: `${project} is already in ${dm.workingDir}` });
-    if (dm && dm.workingDir && path.resolve(dm.workingDir) !== oldDir) return res.status(400).json({ error: `Only a project whose files are in DockGate's folder moves (this one runs from ${dm.workingDir})` });
+    // the stack may run from a subfolder of DockGate's folder (a compose file in deploy/): the whole folder moves
+    const wd = dm && dm.workingDir ? path.resolve(dm.workingDir) : oldDir;
+    if (wd !== oldDir && !wd.startsWith(oldDir + path.sep)) return res.status(400).json({ error: `Only a project whose files are in DockGate's folder moves (this one runs from ${dm.workingDir})` });
+    const sub = path.relative(oldDir, wd);
     if (gm && gm.plan && Array.isArray(gm.plan.stacks) && gm.plan.stacks.length > 1) return res.status(400).json({ error: 'A project deployed as several stacks does not move as a whole yet - deploy it again "On the server"' });
-    const composeFile = (dm && dm.composeFile) || findComposeFile(oldDir);
-    if (!composeFile || !fs.existsSync(path.join(oldDir, composeFile))) return res.status(400).json({ error: `No compose file in ${oldDir}` });
+    const composeFile = (dm && dm.composeFile) || findComposeFile(wd);
+    if (!composeFile || !fs.existsSync(path.join(wd, composeFile))) return res.status(400).json({ error: `No compose file in ${wd}` });
     const pl = await placeFor({ place: 'server' }, null, project); // STACKS_DIR mounted, folder free, not inside another project
+    // a Git update (Sync, webhook, schedule) waits while the files move - it would write the old folder back
+    const release = takeGitLock('local', project);
     gcDeployJobs();
     const job = { id: crypto.randomBytes(8).toString('hex'), project, kind: 'move files', status: 'running', phase: 'starting', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null,
       steps: ['stop', 'copy', 'data', 'down', 'records', 'up'].map(id => ({ id, label: { stop: 'Stop the project', copy: `Copy the files to ${pl.folder}`, data: 'Copy the data of its bind mounts on the host', down: 'Remove the old containers', records: 'Point DockGate at the new folder', up: 'Start it in the new folder' }[id], status: 'pending' })) };
     deployJobs.set(job.id, job);
-    dockerService.withServer('local', () => runLocalMove(job, { project, dm, gm, oldDir, newDir: pl.folder, composeFile, reqIp: req.ip }));
+    Promise.resolve(dockerService.withServer('local', () => runLocalMove(job, { project, dm, gm, oldDir, newDir: pl.folder, sub, composeFile, reqIp: req.ip }))).finally(release);
     res.json({ jobId: job.id, project, folder: pl.folder });
   } catch (err) { res.status(err.statusCode || 500).json(errorBody(err)); }
 });
@@ -3598,7 +3614,7 @@ router.post('/:project/move', async (req, res) => {
  * folder -> old files set aside. A failure before the records change removes the new folder and starts the old
  * project again; after it, the project already runs from the new folder's records and the old files stay in place.
  */
-async function runLocalMove(job, { project, dm, gm, oldDir, newDir, composeFile, reqIp }) {
+async function runLocalMove(job, { project, dm, gm, oldDir, newDir, sub = '', composeFile, reqIp }) {
   const stream = (c) => jobStream(job, c);
   // was: it was running (stopped, started again after); hasContainers: old containers to remove (running or stopped)
   let current = null, madeHere = false, recordsMoved = false, was = false, hasContainers = false;
@@ -3623,7 +3639,10 @@ async function runLocalMove(job, { project, dm, gm, oldDir, newDir, composeFile,
     step('down');
     if (hasContainers) await execComposeAction(project, ['down'], stream);
     step('records');
-    writeDeployMeta(project, { ...(dm || {}), mode: 'local', serverId: 'local', workingDir: newDir, composeFile, source: (dm && dm.source) || 'folder', createdFolder: true });
+    // createdFolder (Delete with files removes it) only when the stack runs from the folder itself - for a subfolder,
+    // like a Phase 2a Git clone with its compose file in deploy/, the folder is kept on Delete
+    const { createdFolder: _c, ...dmRest } = dm || {}; // eslint-disable-line no-unused-vars
+    writeDeployMeta(project, { ...dmRest, mode: 'local', serverId: 'local', workingDir: sub ? path.join(newDir, sub) : newDir, composeFile, source: (dm && dm.source) || 'folder', ...(sub ? {} : { createdFolder: true }) });
     if (gm) writeManagedGitMeta(project, { localDir: newDir });
     recordsMoved = true;
     step('up');
@@ -3682,6 +3701,8 @@ async function startRemoteMove(req, res, { project, to, dm, gm }) {
     if (!mo) return res.status(400).json({ error: `The files of ${project} are on the server already` });
     try { await mirrorPrecheck(project, choice); } catch (err) { return res.status(err.statusCode || 500).json(errorBody(err)); }
   }
+  let release;
+  try { release = takeGitLock(dm.serverId, project); } catch (err) { return res.status(err.statusCode || 409).json({ error: err.message }); } // no Git update while the files move
   gcDeployJobs();
   const labels = to === 'dockgate'
     ? { list: 'List the server folder', config: 'Find the data folders of its bind mounts', download: 'Copy the files into DockGate', records: 'Keep it in DockGate' }
@@ -3689,7 +3710,7 @@ async function startRemoteMove(req, res, { project, to, dm, gm }) {
   const job = { id: crypto.randomBytes(8).toString('hex'), project, kind: 'move files', status: 'running', phase: 'starting', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null,
     steps: Object.entries(labels).map(([id, label]) => ({ id, label, status: 'pending' })) };
   deployJobs.set(job.id, job);
-  (to === 'dockgate' ? runServerToDockGate : runDockGateToServer)(job, { project, server, dm, gm, mo, choice, reqIp: req.ip });
+  (to === 'dockgate' ? runServerToDockGate : runDockGateToServer)(job, { project, server, dm, gm, mo, choice, reqIp: req.ip }).finally(release);
   res.json({ jobId: job.id, project });
 }
 

@@ -44,7 +44,8 @@ Router.register('compose', async (content, params = {}) => {
   // "Connect a stack to Git": pick one of the stacks that are not a Git checkout, then Connect to Git.
   async function pickStackToConnect() {
     let list = [];
-    try { list = (await API.get('/compose')).filter(p => !(p.isGit || p.deploySource === 'git') && !p.onSwarm && (p.workingDir || p.deploySource === 'folder')); } catch (e) { showToast(e.message, 'error'); return; }
+    // kept in DockGate for an SSH server: Connect to Git is refused there (move the files to the server first)
+    try { list = (await API.get('/compose')).filter(p => !(p.isGit || p.deploySource === 'git') && !p.onSwarm && (p.workingDir || p.deploySource === 'folder') && !(p.filesLive && p.filesLive.place === 'dockgate' && p.filesLive.remote)); } catch (e) { showToast(e.message, 'error'); return; }
     if (!list.length) { showModal('Connect a stack to Git', '<p class="text-sm">Every stack on this server is a Git checkout already, or there is none yet. Deploy one first (Upload a folder, Write a compose file...).</p>', [{ label: 'Close' }]); return; }
     const m = showModal('Connect a stack to Git', `<p class="text-sm text-muted" style="margin:0 0 8px">Which stack?</p>${list.map(p => `<button type="button" class="ui-choice-opt" data-pick="${escapeHtml(p.name)}" style="width:100%;margin-bottom:6px;text-align:left"><b>${escapeHtml(p.name)}</b><span class="td-mono">${escapeHtml(p.workingDir || '')}</span></button>`).join('')}`, [{ label: 'Cancel' }]);
     m.overlay.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => { m.close(); window.GitConnect.open({ project: b.dataset.pick }, { onDone: () => Router.navigate('deploy', { tab: 'compose', project: b.dataset.pick }) }); });
@@ -423,7 +424,7 @@ Router.register('compose', async (content, params = {}) => {
         { label: 'Compose file', desc: 'Edit docker-compose.yml and redeploy.', action: UI.btn('Edit YAML', `data-edit="${n}"`) },
         ...(p.filesLive ? [{ label: 'Files live', desc: escapeHtml(window.FilesLive.describe(p.filesLive)),
           action: [p.filesLive.place === 'dockgate' && p.filesLive.remote ? UI.btn('Copy to the server now', 'data-mirror-copy') : '', p.filesLive.move ? UI.btn('Move files...', 'data-move-files') : ''].join(' ') }] : []),
-        ...(p.deploySource === 'folder' ? [{ label: 'New version from a folder', desc: 'Upload the folder again and rebuild.', action: UI.btn('Update from folder...', `data-update="${n}" data-rpath="${escapeHtml(wd)}" data-services="${escapeHtml((p.services || []).join(','))}"`) }] : []),
+        ...(window.FilesLive.canUpdateFromFolder(p) ? [{ label: 'New version from a folder', desc: 'Upload the folder again and rebuild.', action: UI.btn('Update from folder...', `data-update="${n}" data-rpath="${escapeHtml(wd)}" data-services="${escapeHtml((p.services || []).join(','))}"`) }] : []),
         { label: 'Git', desc: isGit ? `${escapeHtml(git.repoUrl || '')}, ${escapeHtml(git.branch || '')}` : 'Not connected.', action: isGit ? UI.btn('Update from Git...', `data-git-update="${n}"`) : UI.btn('Connect to Git...', `data-git-connect="${n}"`) },
         { label: 'Environment', desc: 'The env files of the folder (.env, .env.local, .env.production..., also in subfolders) and the values DockGate gives to its tasks and recipes.', action: wd ? UI.btn('Open...', `data-cp-env="${escapeHtml(wd)}"`) : '' },
         { label: 'Scaling & health', desc: 'Replicas, auto-heal, Auto Scaling, Roll out.', action: UI.btn('Open...', `data-scaling="${n}"`) },
@@ -622,7 +623,7 @@ Router.register('compose', async (content, params = {}) => {
     </div>`;
     const m = showModal('Deploy from Git', body, []);
     const root = m.overlay;
-    const readPlace = root.querySelector('[data-gd-place]') ? await window.PlaceChoice.mount(root.querySelector('[data-gd-place]'), 'gd', () => root.querySelector('#gd-name').value.trim()) : () => undefined;
+    const readPlace = root.querySelector('[data-gd-place]') ? await window.PlaceChoice.mount(root.querySelector('[data-gd-place]'), 'gd', () => root.querySelector('#gd-name').value.trim(), root.querySelector('#gd-name')) : () => undefined;
     root.querySelector('#gd-browse')?.addEventListener('click', () => {
       const project = root.querySelector('#gd-name').value.trim() || 'project';
       openRemoteFolderPicker((parentDir) => { root.querySelector('#gd-rpath').value = (parentDir === '/' ? '' : parentDir) + '/' + project; });
@@ -1340,7 +1341,7 @@ Router.register('compose', async (content, params = {}) => {
     const m = showModal(isUpdate ? `Update “${opts.update}” from folder` : 'Deploy from folder', body, []);
     const root = m.overlay;
     let readPlace = () => undefined; // this host: "Files live" (On the server / In DockGate)
-    if (root.querySelector('[data-fd-place]')) window.PlaceChoice.mount(root.querySelector('[data-fd-place]'), 'fd', () => root.querySelector('#fd-name').value.trim()).then(f => { readPlace = f; });
+    if (root.querySelector('[data-fd-place]')) window.PlaceChoice.mount(root.querySelector('[data-fd-place]'), 'fd', () => root.querySelector('#fd-name').value.trim(), root.querySelector('#fd-name')).then(f => { readPlace = f; });
     root.querySelector('#fd-help')?.addEventListener('click', openDeployHelp);
     let picked = [];
     let uploadId = null; // active staging session - aborted if the modal closes mid-upload

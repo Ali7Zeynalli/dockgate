@@ -76,14 +76,19 @@ test('putAll: the parent folders made by one mkdir, the files written in one SFT
 test('getAll: many files come down in one SFTP session, into their folders', async () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'mssh-get-'));
   let sessions = 0;
-  const sftp = async (server, fn) => { sessions++; return fn({ createReadStream: (p) => require('stream').Readable.from([`content of ${p}`]) }); };
+  const sftp = async (server, fn) => { sessions++; return fn({ createReadStream: (p) => require('stream').Readable.from([`content of ${p}`]), stat: (p, cb) => cb(null, { mode: p.endsWith('/b') ? 0o100755 : 0o100644 }) }); };
   await sshAdapter({ id: 's' }, '/srv/app', { exec: async () => ({ code: 0 }), sftp }).getAll([{ rel: 'a.yml', abs: path.join(d, 'a.yml') }, { rel: 'x/b', abs: path.join(d, 'x', 'b') }]);
   assert.equal(sessions, 1);
   assert.equal(fs.readFileSync(path.join(d, 'x', 'b'), 'utf8'), 'content of /srv/app/x/b');
+  assert.equal(fs.statSync(path.join(d, 'x', 'b')).mode & 0o777, 0o755, 'the server file\'s mode came along');
 });
 
 test('remove: rm -f in the server folder with quoted names', async () => {
   const f = fakes();
   await sshAdapter({ id: 's' }, '/srv/app', { exec: f.exec, sftp: f.sftp }).remove(['old file.txt']);
   assert.equal(f.cmds[0], "cd '/srv/app' && rm -f -- 'old file.txt'");
+});
+
+test('parseSums: "X " marks a file the server can execute - its hash carries :x', () => {
+  assert.deepEqual(parseSums(`X ${SHA}  run.sh\n${SHB}  a\nEND\n`), { 'run.sh': `${SHA}:x`, a: SHB });
 });

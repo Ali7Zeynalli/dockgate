@@ -53,3 +53,12 @@ test('files live: the request part - the chosen place, a folder only when it dif
   assert.deepEqual({ ...target('server', '/opt/stacks/shop', '/opt/stacks', 'shop') }, { place: 'server' });
   assert.deepEqual({ ...target('dockgate', '/x', '/opt/stacks', 'shop') }, { place: 'dockgate' });
 });
+
+test('files live: drawn again for a new name, the choice already made stays selected', () => {
+  const { view } = load();
+  const v = view({ remote: false, default: 'server', server: { available: true, folder: '/opt/stacks' }, dockgate: { available: true } }, 'shop2', 'dockgate');
+  assert.equal(v.selected, 'dockgate');
+  assert.match(Array.from(v.options).find(o => o.value === 'server').label, /\/opt\/stacks\/shop2/);
+  const r = view({ remote: true, default: 'server', server: { available: true, folder: '~/.dockgate/projects' }, dockgate: { available: true } }, 'x', 'dockgate');
+  assert.equal(r.selected, 'dockgate');
+});

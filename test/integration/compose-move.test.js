@@ -9,7 +9,7 @@ fs.mkdirSync(STACKS);
 process.env.STACKS_DIR = STACKS;
 const BIN = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-fakebin-'));
 const LOG = path.join(BIN, 'calls.log');
-fs.writeFileSync(path.join(BIN, 'docker'), `#!/bin/sh\necho "$PWD|$*" >> ${LOG}\nif [ -f ${BIN}/fail-on ] && echo "$*" | grep -q "$(cat ${BIN}/fail-on)"; then echo "boom: $(cat ${BIN}/fail-on)" >&2; exit 1; fi\nexit 0\n`, { mode: 0o755 });
+fs.writeFileSync(path.join(BIN, 'docker'), `#!/bin/sh\necho "$PWD|$*" >> ${LOG}\n[ -f ${BIN}/slow ] && sleep 1\nif [ -f ${BIN}/fail-on ] && echo "$*" | grep -q "$(cat ${BIN}/fail-on)"; then echo "boom: $(cat ${BIN}/fail-on)" >&2; exit 1; fi\nexit 0\n`, { mode: 0o755 });
 process.env.PATH = `${BIN}:${process.env.PATH}`;
 
 const { test } = require('node:test');
@@ -156,4 +156,31 @@ test('a new project On the server: a copy into /opt/stacks that fails halfway le
   const job = await waitJob(fin.body.jobId);
   assert.strictEqual(job.status, 'error', job.log);
   assert.ok(!fs.existsSync(path.join(STACKS, 'half')), 'no half-copied folder in /opt/stacks');
+});
+
+test('move to the server: a project whose compose file is in a subfolder of DockGate\'s folder moves whole and runs from that subfolder', async () => {
+  running = false;
+  const dir = managedDir('subloc');
+  fs.mkdirSync(path.join(dir, 'deploy'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'deploy', 'docker-compose.yml'), 'services: {}\n'); fs.writeFileSync(path.join(dir, 'README.md'), 'x');
+  writeDeployMeta('subloc', { mode: 'local', serverId: 'local', workingDir: path.join(dir, 'deploy'), composeFile: 'docker-compose.yml', source: 'folder' });
+  const r = await request(app).get('/api/compose');
+  assert.strictEqual(r.body.find(p => p.name === 'subloc').filesLive.move, 'server');
+  const job = await waitJob((await request(app).post('/api/compose/subloc/move').send({ to: 'server' })).body.jobId);
+  assert.strictEqual(job.status, 'done', job.log);
+  assert.ok(fs.existsSync(path.join(STACKS, 'subloc', 'README.md')));
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, '.dockgate-deploy.json'), 'utf8')).workingDir, path.join(STACKS, 'subloc', 'deploy'));
+});
+
+test('move to the server: while a move runs, a Git update of that project (Sync, webhook) waits - 409', async () => {
+  running = true;
+  inDockGate('lockme');
+  fs.writeFileSync(path.join(BIN, 'slow'), '');
+  try {
+    const m = await request(app).post('/api/compose/lockme/move').send({ to: 'server' });
+    assert.strictEqual(m.status, 200, JSON.stringify(m.body));
+    const s = await request(app).post('/api/compose/lockme/git-sync').send({});
+    assert.strictEqual(s.status, 409, JSON.stringify(s.body));
+    await waitJob(m.body.jobId);
+  } finally { fs.rmSync(path.join(BIN, 'slow'), { force: true }); }
 });

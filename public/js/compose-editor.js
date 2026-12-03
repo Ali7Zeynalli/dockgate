@@ -85,7 +85,7 @@ async function openComposeEditor(existing, opts = {}) {
   const root = m.overlay;
   // a new project: where its files live (Deploy Phase 2a) - an SSH server's folder / this host's /opt/stacks, or DockGate
   let readPlace = () => undefined;
-  if (root.querySelector('[data-cmp-place]')) window.PlaceChoice.mount(root.querySelector('[data-cmp-place]'), 'cmp', () => root.querySelector('#cmp-name').value.trim()).then(f => { readPlace = f; });
+  if (root.querySelector('[data-cmp-place]')) window.PlaceChoice.mount(root.querySelector('[data-cmp-place]'), 'cmp', () => root.querySelector('#cmp-name').value.trim(), root.querySelector('#cmp-name')).then(f => { readPlace = f; });
   const ta = root.querySelector('#cmp-yaml');
 
   // Submit lives in the sticky modal footer so it's always visible.

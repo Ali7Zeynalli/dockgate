@@ -11,12 +11,15 @@ const remoteCompose = require('./remote-compose');
 const BATCH = 200;
 const shq = (s) => remoteCompose.shq(s);
 
-/** `sha256sum` output -> { rel: sha }; "./x" and "*x" (binary mode) both mean x; other lines are ignored. */
+/**
+ * `sha256sum` output -> { rel: sha }; "./x" and "*x" (binary mode) both mean x; a line marked "X " is a file the
+ * server can execute (its value gets ":x", like the engine's fileKey); other lines are ignored.
+ */
 function parseSums(stdout) {
   const out = {};
   for (const line of String(stdout || '').split('\n')) {
-    const m = /^([0-9a-f]{64}) [ *](.+)$/.exec(line);
-    if (m) out[m[2].replace(/^\.\//, '')] = m[1];
+    const m = /^(X )?([0-9a-f]{64}) [ *](.+)$/.exec(line);
+    if (m) out[m[3].replace(/^\.\//, '')] = m[2] + (m[1] ? ':x' : '');
   }
   return out;
 }
@@ -31,7 +34,7 @@ function hashScript(base, rels) {
   return `cd ${shq(base)} 2>/dev/null || { echo END; exit 0; }; B=$(pwd -P); for f in ${rels.map(shq).join(' ')}; do `
     + `p=$f; while [ ! -e "$p" ] && [ ! -L "$p" ] && [ "$p" != . ] && [ "$p" != / ]; do p=$(dirname -- "$p"); done; `
     + `r=$(readlink -f -- "$p" 2>/dev/null); case "$r" in "$B"|"$B"/*) ;; *) echo "L $f"; continue;; esac; `
-    + `if [ -L "$f" ]; then echo "L $f"; elif [ -f "$f" ]; then if [ -r "$f" ]; then sha256sum -- "$f"; else echo "U $f"; fi; fi; `
+    + `if [ -L "$f" ]; then echo "L $f"; elif [ -f "$f" ]; then if [ -r "$f" ]; then if [ -x "$f" ]; then printf 'X '; fi; sha256sum -- "$f"; else echo "U $f"; fi; fi; `
     + `done; echo END`;
 }
 
@@ -97,6 +100,9 @@ function sshAdapter(server, root, deps = {}) {
             ws.on('close', resolve); ws.on('error', reject);
             sftp.createReadStream(at(i.rel)).on('error', reject).pipe(ws);
           });
+          // the server file's mode comes along: a kept script stays executable on the next copy back
+          const st = await new Promise((resolve, reject) => sftp.stat(at(i.rel), (e, s) => (e ? reject(e) : resolve(s))));
+          fs.chmodSync(i.abs, st.mode & 0o777);
         }
       });
     },

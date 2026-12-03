@@ -2,6 +2,22 @@
 
 ---
 
+## [2.93.107] - 2026-12-03
+
+### Fixed
+- Projects kept in DockGate for an SSH server:
+  - A `chmod +x` alone (same content) now reaches the server, and a file taken from the server keeps its mode. Copies made by an older version are not shown as changed after the upgrade.
+  - Symbolic links in DockGate's copy are named in the log as not copied, instead of being skipped silently.
+  - *Sync all* skips such a project with a file changed by hand on the server before its checkout moves.
+  - *Redeploy* of a version from the history leaves the server's own `.env` where it is.
+  - Of several stacks deployed together and kept in DockGate, the one holding the shared files is not deleted while the others use them.
+  - *Update from folder* is no longer offered for them, and *Connect a stack to Git* no longer lists them.
+- Move files moves a local project whose compose file is in a subfolder of DockGate's folder (the whole folder moves, the stack keeps its subfolder).
+- A Git update (Sync, webhook, schedule) waits while a project's files are being moved, instead of writing the old folder back.
+- New project forms: the *Files live* folder follows the project name as it is typed, and the choice made stays.
+
+---
+
 ## [2.93.106] - 2026-12-03
 
 ### Fixed

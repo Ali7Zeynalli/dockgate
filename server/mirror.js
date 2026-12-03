@@ -17,6 +17,11 @@ const RECORD = /^\.dockgate-/; // DockGate's own top-level records (deploy / git
 
 const httpError = (message, statusCode, extra = {}) => Object.assign(new Error(message), { statusCode }, extra);
 const sha256 = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+/**
+ * What the mirror compares for a file: its content hash, plus ":x" when it is executable - a `chmod +x` alone is a
+ * change to copy (an entrypoint.sh without it fails with "permission denied"). The SSH side answers the same form.
+ */
+const fileKey = (file) => sha256(file) + ((fs.statSync(file).mode & 0o111) ? ':x' : '');
 
 /** A relative path the mirror may write: no absolute path, no "..", no newline / backslash (the SSH listing can not carry them). */
 function assertSafeRel(rel) {
@@ -33,6 +38,7 @@ function assertSafeRel(rel) {
  */
 function localFiles(dir) {
   const out = new Map();
+  out.links = []; // symbolic links left out, for the log
   const walk = (cur, rel) => {
     let entries;
     try { entries = fs.readdirSync(cur, { withFileTypes: true }); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
@@ -40,12 +46,12 @@ function localFiles(dir) {
       const r = rel ? `${rel}/${ent.name}` : ent.name;
       if (ent.name === '.git') continue;
       if (!rel && RECORD.test(ent.name)) continue;
-      if (ent.isSymbolicLink()) continue;
+      if (ent.isSymbolicLink()) { out.links.push(r); continue; }
       const abs = path.join(cur, ent.name);
       if (ent.isDirectory()) { walk(abs, r); continue; }
       if (!ent.isFile()) continue;
       assertSafeRel(r);
-      out.set(r, { sha: sha256(abs), abs, mode: fs.statSync(abs).mode & 0o777 });
+      out.set(r, { sha: fileKey(abs), abs, mode: fs.statSync(abs).mode & 0o777 });
     }
   };
   walk(dir, '');
@@ -81,17 +87,21 @@ function readManifest(localDir) {
   catch (e) { return { files: {} }; } // no push yet (or a damaged record): every server file counts as the server's own
 }
 function writeManifest(localDir, files) {
-  fs.writeFileSync(path.join(localDir, MANIFEST), JSON.stringify({ files, at: Date.now() }, null, 2));
+  fs.writeFileSync(path.join(localDir, MANIFEST), JSON.stringify({ v: 2, files, at: Date.now() }, null, 2));
 }
 
 const shas = (map) => Object.fromEntries([...map].map(([rel, f]) => [rel, f.sha]));
 
 async function current(adapter, localDir) {
   const local = localFiles(localDir);
-  const pushed = readManifest(localDir).files;
+  const manifest = readManifest(localDir);
+  const pushed = { ...manifest.files };
   const rels = [...new Set([...local.keys(), ...Object.keys(pushed)])];
   rels.forEach(assertSafeRel);
   const server = rels.length ? await adapter.hashes(rels) : {};
+  // a manifest from before modes were recorded holds content hashes only: where the server still has that content,
+  // take the server's form (with ":x") as what was pushed - an upgrade must not look like a change made by hand
+  if (!manifest.v) for (const rel of Object.keys(pushed)) { const s = server[rel]; if (s && s.split(':')[0] === pushed[rel]) pushed[rel] = s; }
   return { local, pushed, server, plan: planMirror({ local: shas(local), pushed, server }) };
 }
 
@@ -112,6 +122,7 @@ async function applyMirror(adapter, localDir, { choice, log = () => {}, commit =
   if (choice !== undefined && choice !== null && choice !== 'overwrite' && choice !== 'keep') throw httpError('mirror must be "overwrite" or "keep"', 400);
   const { local, plan } = await current(adapter, localDir);
   if (plan.drift.length && !choice) throw httpError(driftMessage(plan.drift), 409, { mirrorDrift: plan.drift });
+  if (local.links.length) log(`Not copied (symbolic links - DockGate copies files only): ${local.links.slice(0, 10).join(', ')}${local.links.length > 10 ? ` and ${local.links.length - 10} more` : ''}\n`);
   const upload = [...plan.upload], remove = [...plan.remove];
   // The manifest is what the server has after this push: the snapshot that went up (not DockGate's folder hashed again
   // afterwards - a file saved during the upload would look like a change made by hand on the server next time).
@@ -121,7 +132,7 @@ async function applyMirror(adapter, localDir, { choice, log = () => {}, commit =
     if (choice === 'overwrite') { if (local.has(d.path)) upload.push(d.path); else { remove.push(d.path); delete pushed[d.path]; } continue; }
     const abs = path.join(localDir, d.path);
     await adapter.get(d.path, abs); // keep: the server's version comes into DockGate (a drift is never a deletion)
-    pushed[d.path] = sha256(abs);
+    pushed[d.path] = fileKey(abs);
     kept++;
   }
   const items = upload.map(rel => ({ rel, abs: local.get(rel).abs, mode: local.get(rel).mode }));
@@ -141,11 +152,11 @@ function fsAdapter(root) {
   return {
     async hashes(rels) {
       const out = {};
-      for (const rel of rels) { try { if (fs.lstatSync(at(rel)).isFile()) out[rel] = sha256(at(rel)); } catch (e) { /* no such file on this side */ } }
+      for (const rel of rels) { try { if (fs.lstatSync(at(rel)).isFile()) out[rel] = fileKey(at(rel)); } catch (e) { /* no such file on this side */ } }
       return out;
     },
     async put(rel, abs, mode) { fs.mkdirSync(path.dirname(at(rel)), { recursive: true }); fs.copyFileSync(abs, at(rel)); if (mode) fs.chmodSync(at(rel), mode); },
-    async get(rel, abs) { fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.copyFileSync(at(rel), abs); },
+    async get(rel, abs) { fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.copyFileSync(at(rel), abs); fs.chmodSync(abs, fs.statSync(at(rel)).mode & 0o777); },
     async remove(rels) { for (const rel of rels) fs.rmSync(at(rel), { force: true }); },
     async writeText(rel, text) { fs.mkdirSync(root, { recursive: true }); fs.writeFileSync(at(rel), text); },
   };
