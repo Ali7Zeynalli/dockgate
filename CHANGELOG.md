@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.132] - 2026-12-03
+
+### Fixed
+- **Stacks of a plan deployed to an SSH server before 2.93.64 find their folder again.** Their record held the folder doubled (`/home/deploy/app/home/deploy/app/infra`), so Update from Git said *No such file or directory* and the stack's actions went to a folder that does not exist. The record is read repaired, and repaired once on disk at start - the old record is copied first to `data/backups/records-before-path-repair-<time>/`, and the log says which stacks changed.
+
+---
+
 ## [2.93.131] - 2026-12-03
 
 ### Security

@@ -3819,6 +3819,8 @@ function historyCleanupOnce() {
 router.historyCleanupOnce = historyCleanupOnce;
 try { encryptDeployHistory(); } catch (e) { console.warn('[deploy-history]', e.message); }
 try { historyCleanupOnce(); } catch (e) { console.warn('[deploy-history]', e.message); }
+// at start: folders recorded doubled by versions before 2.93.64 (remote stacks of a plan) are repaired, a copy first
+try { require('./compose-shared').repairDoubledRecordPaths(); } catch (e) { console.warn('[records]', e.message); }
 // at start: tokens still in older records move to git-access (Phase 4); a failure is logged, the app goes on
 try { migrateGitTokens(); } catch (e) { console.warn('[git-tokens]', e.message); }
 router.placeFor = placeFor;

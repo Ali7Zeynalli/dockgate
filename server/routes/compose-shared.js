@@ -69,7 +69,55 @@ function findComposeFiles(dir) {
 // Local pointer for a REMOTE-deployed project: the files live on the remote, but DockGate remembers
 // which server + folder so it can drive up/down/rebuild even when the project is fully down (no labels).
 function deployMetaPath(project) { return path.join(managedDir(project), '.dockgate-deploy.json'); }
-function readDeployMeta(project) { try { return JSON.parse(fs.readFileSync(deployMetaPath(project), 'utf8')); } catch (e) { return null; } }
+function readDeployMeta(project) {
+  let m;
+  try { m = JSON.parse(fs.readFileSync(deployMetaPath(project), 'utf8')); } catch (e) { return null; }
+  // a folder recorded doubled by versions before 2.93.64 is used repaired (repairDoubledRecordPaths fixes the file)
+  if (m && m.remotePath) m.remotePath = undoubledPath(m.remotePath);
+  if (m && m.workingDir) m.workingDir = undoubledPath(m.workingDir);
+  return m;
+}
+
+/**
+ * A path that holds its own beginning (2 folders or more) twice in a row is the inner one:
+ * /home/deploy/app/home/deploy/app/infra -> /home/deploy/app/infra. Versions before 2.93.64 recorded the folder of a
+ * remote plan stack like that (the clone folder + the absolute path of its compose folder). Other paths are returned
+ * as they are - one folder repeated (/opt/opt) is a real name.
+ */
+function undoubledPath(p) {
+  if (typeof p !== 'string' || !p.startsWith('/')) return p;
+  const parts = p.split('/').filter(Boolean);
+  for (let k = 2; k * 2 <= parts.length; k++) {
+    if (parts.slice(0, k).join('/') === parts.slice(k, 2 * k).join('/')) return '/' + parts.slice(k).join('/');
+  }
+  return p;
+}
+
+/**
+ * Once at start: records whose folder was written doubled are written again with the repaired one; the old record is
+ * copied first to data/backups/records-before-path-repair-<time>/<project>.json. Returns how many were repaired.
+ */
+function repairDoubledRecordPaths() {
+  let names = [], n = 0, copies = null;
+  try { names = fs.readdirSync(COMPOSE_DIR); } catch (e) { return 0; } // no projects yet
+  for (const name of names) {
+    if (!validateProjectName(name)) continue;
+    let raw;
+    try { raw = JSON.parse(fs.readFileSync(deployMetaPath(name), 'utf8')); } catch (e) { continue; } // no record
+    const fixed = { ...raw };
+    if (raw.remotePath) fixed.remotePath = undoubledPath(raw.remotePath);
+    if (raw.workingDir) fixed.workingDir = undoubledPath(raw.workingDir);
+    if (fixed.remotePath === raw.remotePath && fixed.workingDir === raw.workingDir) continue;
+    try {
+      if (!copies) { copies = path.join(path.dirname(COMPOSE_DIR), 'backups', `records-before-path-repair-${Date.now()}`); fs.mkdirSync(copies, { recursive: true, mode: 0o700 }); }
+      fs.writeFileSync(path.join(copies, `${name}.json`), JSON.stringify(raw, null, 2), { mode: 0o600 });
+      writeDeployMeta(name, fixed);
+      n++;
+      console.log('[records]', `${name}: folder ${raw.remotePath || raw.workingDir} -> ${fixed.remotePath || fixed.workingDir} (the old record is in ${copies})`);
+    } catch (e) { console.warn('[records]', `${name}: the doubled folder was not repaired (${e.message})`); }
+  }
+  return n;
+}
 
 // If the project lives on the active remote host (folder-deployed), return its SFTP context; else null.
 // Used to make the Files browser read/write the REMOTE folder instead of DockGate's local pointer dir.
@@ -175,6 +223,6 @@ function isBinaryFile(abs, size) {
 
 module.exports = {
   COMPOSE_DIR, COMPOSE_FILENAMES, validateProjectName, managedDir, safeRelPath, STACKS_DIR, stacksAvailable, localStacksFolder, projectFilesDir, findComposeFile, findComposeFiles,
-  deployMetaPath, readDeployMeta, writeDeployMeta, remoteProjectCtx, safeRemoteProjectPath, mirrorOf, filesLiveOf,
+  deployMetaPath, readDeployMeta, writeDeployMeta, undoubledPath, repairDoubledRecordPaths, remoteProjectCtx, safeRemoteProjectPath, mirrorOf, filesLiveOf,
   isProtectedProjectFile, safeProjectFile, isBinaryFile,
 };
