@@ -17,9 +17,11 @@ async function resolve(body = {}) {
   const up = Math.max(0, Math.min(2, parseInt(body.rootUp, 10) || 0));
   let serverId = docker.getActiveServerId() || 'local', dir = body.dir, composeRel = '', project = '';
   if (body.project) {
-    const { readDeployMeta, managedDir, validateProjectName } = require('./compose-shared');
+    const { readDeployMeta, managedDir, validateProjectName, mirrorOf } = require('./compose-shared');
     project = String(body.project);
     if (!validateProjectName(project)) throw Object.assign(new Error('Invalid project name'), { statusCode: 400 });
+    // kept in DockGate (Deploy Phase 2b): connecting the server copy would put Git where DockGate does not use it
+    if (mirrorOf(project)) throw Object.assign(new Error('This project is kept in DockGate - Move files to the server first (Settings > Files live), then Connect to Git'), { statusCode: 400 });
     const dm = readDeployMeta(project);
     let file = 'docker-compose.yml';
     if (dm && dm.mode === 'remote') { serverId = dm.serverId; dir = dm.remotePath; file = dm.composeFile || file; }

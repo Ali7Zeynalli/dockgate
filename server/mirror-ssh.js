@@ -21,6 +21,20 @@ function parseSums(stdout) {
   return out;
 }
 
+/**
+ * The shell that checks `rels` in `base`: a missing folder answers nothing (every file goes up again); per name
+ * "L <rel>" when it is a link or its nearest existing parent leads outside the folder (a container can swap a file for
+ * a link to /etc/passwd - DockGate must not write or read through it), "U <rel>" when it is not readable, else the
+ * sha256sum line; "END" last, so an answer cut short is never read as "these files are gone".
+ */
+function hashScript(base, rels) {
+  return `cd ${shq(base)} 2>/dev/null || { echo END; exit 0; }; B=$(pwd -P); for f in ${rels.map(shq).join(' ')}; do `
+    + `p=$f; while [ ! -e "$p" ] && [ ! -L "$p" ] && [ "$p" != . ] && [ "$p" != / ]; do p=$(dirname -- "$p"); done; `
+    + `r=$(readlink -f -- "$p" 2>/dev/null); case "$r" in "$B"|"$B"/*) ;; *) echo "L $f"; continue;; esac; `
+    + `if [ -L "$f" ]; then echo "L $f"; elif [ -f "$f" ]; then if [ -r "$f" ]; then sha256sum -- "$f"; else echo "U $f"; fi; fi; `
+    + `done; echo END`;
+}
+
 const chunks = (list, n) => { const out = []; for (let i = 0; i < list.length; i += n) out.push(list.slice(i, i + n)); return out; };
 
 /**
@@ -48,8 +62,14 @@ function sshAdapter(server, root, deps = {}) {
     async hashes(rels) {
       const out = {};
       for (const part of chunks(rels, BATCH)) {
-        const r = await exec(server, `cd ${shq(base)} 2>/dev/null && sha256sum -- ${part.map(shq).join(' ')} 2>/dev/null; true`);
-        Object.assign(out, parseSums(r.stdout));
+        const r = await exec(server, hashScript(base, part));
+        const text = String(r.stdout || '');
+        if (r.code !== 0 || !/(^|\n)END\n?$/.test(text)) throw Object.assign(new Error(`The server did not answer the file check completely${r.stderr ? `: ${String(r.stderr).trim()}` : ''}`), { statusCode: 502 });
+        for (const line of text.split('\n')) {
+          if (line.startsWith('L ')) throw Object.assign(new Error(`"${line.slice(2)}" on the server is a symbolic link or lies behind one - DockGate does not copy through links. Replace it with a regular file or folder on the server.`), { statusCode: 400 });
+          if (line.startsWith('U ')) throw Object.assign(new Error(`DockGate can not read "${line.slice(2)}" on the server (its owner or mode) - fix its permissions on the server, then try again.`), { statusCode: 502 });
+        }
+        Object.assign(out, parseSums(text));
       }
       return out;
     },

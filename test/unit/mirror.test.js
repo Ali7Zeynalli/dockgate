@@ -19,10 +19,10 @@ test('planMirror: new files go up, the same file stays, a server file never push
   assert.deepEqual(p.drift, [{ path: 'c', kind: 'server-only' }]);
 });
 
-test('planMirror: a pushed file - changed here goes up; deleted or changed on the server is a drift', () => {
+test('planMirror: a pushed file - changed here goes up; missing on the server goes up again (nothing lost); changed there is a drift', () => {
   const p = M.planMirror({ local: { a: '2', b: '1', c: '1' }, pushed: { a: '1', b: '1', c: '1' }, server: { a: '1', c: '7' } });
-  assert.deepEqual(p.upload, ['a']);
-  assert.deepEqual(p.drift, [{ path: 'b', kind: 'deleted' }, { path: 'c', kind: 'changed' }]);
+  assert.deepEqual(p.upload, ['a', 'b']);
+  assert.deepEqual(p.drift, [{ path: 'c', kind: 'changed' }]);
 });
 
 test('planMirror: a file deleted here is removed only when the server has the pushed version', () => {
@@ -88,15 +88,27 @@ test('applyMirror: a server edit is a drift (409) - overwrite sends DockGate\'s 
   assert.deepEqual([c.upload.length, c.remove.length, c.drift.length], [0, 0, 0]);
 });
 
-test('applyMirror: a server folder deleted by hand - every pushed file is a drift; overwrite pushes all again', async () => {
+test('applyMirror: a server folder deleted by hand - no question, everything goes up again; Keep never deletes DockGate\'s files', async () => {
   const here = tmp('mirror-here-'), there = tmp('mirror-there-');
   write(here, 'a', '1'); write(here, 'b', '2');
   await M.applyMirror(M.fsAdapter(there), here, {});
   fs.rmSync(there, { recursive: true, force: true });
   const c = await M.checkMirror(M.fsAdapter(there), here);
-  assert.deepEqual(c.drift.map(d => d.kind), ['deleted', 'deleted']);
-  const r = await M.applyMirror(M.fsAdapter(there), here, { choice: 'overwrite' });
+  assert.deepEqual([c.drift.length, c.upload.length], [0, 2]);
+  const r = await M.applyMirror(M.fsAdapter(there), here, { choice: 'keep' });
   assert.equal(r.uploaded, 2); assert.equal(read(there, 'b'), '2');
+  assert.equal(read(here, 'a'), '1'); assert.equal(read(here, 'b'), '2');
+});
+
+test('applyMirror: a file changed in DockGate while it is being copied - the manifest keeps what went up, so the next push sends the change (no false drift)', async () => {
+  const here = tmp('mirror-here-'), there = tmp('mirror-there-');
+  write(here, 'a', 'v1');
+  const fsa = M.fsAdapter(there);
+  const racing = { ...fsa, async put(rel, abs, mode) { await fsa.put(rel, abs, mode); write(here, 'a', 'v2'); } };
+  await M.applyMirror(racing, here, {});
+  assert.equal(read(there, 'a'), 'v1');
+  const c = await M.checkMirror(fsa, here);
+  assert.deepEqual([c.upload, c.drift.length], [['a'], 0]);
 });
 
 test('lockMirror: one push per folder at a time', () => {

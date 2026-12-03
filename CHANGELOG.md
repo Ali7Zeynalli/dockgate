@@ -2,6 +2,32 @@
 
 ---
 
+## [2.93.104] - 2026-12-03
+
+### Fixed
+- **Move files (server -> DockGate) took live data and left config behind.** A writable single-file mount (`acme.json`, `app.db`) was copied into DockGate and then offered for overwrite on every Up; a read-only config folder (`./conf.d:...:ro`) stayed on the server. Now every writable bind mount - folder or file - stays on the server, read-only mounts come into DockGate, and a project whose whole folder is mounted writable is not moved.
+- **Move files broke a Git project whose compose file is in a subfolder.** The whole repository (with `.git`) now moves, and the stack keeps running from its subfolder after a move either way.
+- A project kept in DockGate no longer uses Git on its server copy: *Connect to Git* asks to move the files to the server first, a folder connected with Connect to Git is not moved into DockGate, and a deploy recipe of the server folder is not run by its webhook or schedule.
+- **Delete with the files kept removed DockGate's copy of a project kept in DockGate** (its `.git` and edits not copied yet). It is now kept in `data/compose-kept/<name>-<time>`.
+- Move files started a project that was stopped before the move; it stays stopped now.
+
+---
+
+## [2.93.103] - 2026-12-03
+
+### Security
+- **Copying a project kept in DockGate to its server no longer goes through symbolic links on the server.** A container could replace a copied file (or its folder) with a link to, for example, `/etc/passwd`; "Overwrite" then wrote through the link and "Keep" read the linked file into DockGate. Such a file is now refused with its name, whatever the choice. A file DockGate can not read on the server is reported as an error instead of being treated as missing, and an answer from the server that was cut short is an error too.
+
+---
+
+## [2.93.102] - 2026-12-03
+
+### Fixed
+- **"Keep the server's version" could delete DockGate's copy of a project.** When the server folder of a project kept in DockGate had been deleted by hand, every file was offered as "deleted on the server", and Keep deleted those files in DockGate - for a project written in the editor or uploaded as a folder, its only copy. A file missing on the server is now simply copied there again (nothing is lost on either side), and Keep only ever brings the server's version of a file into DockGate.
+- A file saved in DockGate while a copy to the server was running showed up later as "changed by hand on the server". DockGate now records what it really copied.
+
+---
+
 ## [2.93.101] - 2026-12-03
 
 ### Added

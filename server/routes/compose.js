@@ -882,11 +882,18 @@ router.delete('/:project', async (req, res) => {
       const remoteDir = (meta && meta.mode === 'remote' && meta.serverId === dockerService.getActiveServerId() ? meta.remotePath : null) || proj.workingDir;
       if (!server || !remoteDir) return res.status(400).json({ error: 'Cannot resolve the remote project to delete.' });
       try { await remoteCompose.runComposeInRemoteDir(server, remoteDir, project, downArgs); } catch (e) { /* may already be down */ }
-      let removedPath = null;
+      let removedPath = null, keptCopy = null;
       if (removeFilesEff) removedPath = await remoteCompose.removeRemoteDir(server, remoteDir);
+      else if (mirrorOf(project)) {
+        // kept in DockGate: its folder is the primary copy (.git, edits not copied yet) - "keep the files" keeps it,
+        // outside the compose folder so the name is free again
+        keptCopy = path.join(path.dirname(COMPOSE_DIR), 'compose-kept', `${project}-${Date.now()}`);
+        fs.mkdirSync(keptCopy, { recursive: true });
+        for (const n of PM.movableEntries(mDir)) fs.renameSync(path.join(mDir, n), path.join(keptCopy, n));
+      }
       fs.rmSync(mDir, { recursive: true, force: true }); // drop the local pointer -> untrack
-      logAction({ req, server: dockerService.getActiveServerId(), resourceId: project, resourceType: 'compose', resourceName: project, action: 'delete', details: { removeVolumes, removeFiles: removeFilesEff, adopted: isAdopted, remoteDir: removedPath || remoteDir } });
-      return res.json({ success: true, removedPath });
+      logAction({ req, server: dockerService.getActiveServerId(), resourceId: project, resourceType: 'compose', resourceName: project, action: 'delete', details: { removeVolumes, removeFiles: removeFilesEff, adopted: isAdopted, remoteDir: removedPath || remoteDir, ...(keptCopy ? { keptCopy } : {}) } });
+      return res.json({ success: true, removedPath, ...(keptCopy ? { keptCopy } : {}) });
     }
 
     // Local daemon.
@@ -2413,6 +2420,7 @@ function projectFolder(project) {
 }
 /** The deploy recipe of a stack's folder (the first one), or null. */
 function folderRecipe(project) {
+  if (mirrorOf(project)) return null; // kept in DockGate: a recipe of the server copy's folder would pull and run it there
   const f = projectFolder(project);
   if (!f || !f.dir) return null;
   try { return require('../task-recipes').list(f.serverId, f.dir)[0] || null; } catch (e) { return null; }
@@ -2580,6 +2588,10 @@ async function resolveProjectGitContextRaw(project) {
       isRemote: wantRemote && !!server,
     };
   }
+
+  // Kept in DockGate without a Git record: a .git on the server copy is not this project's Git (it would be pulled and
+  // started there, past DockGate's copy) - no Git until the project's files move to the server
+  if (mirrorOf(project)) return { isGit: false, project };
 
   // 2) Deploy metadata (.dockgate-deploy.json) - e.g. Adopted from server or Folder deploy
   if (dm) {
@@ -3575,10 +3587,12 @@ router.post('/:project/move', async (req, res) => {
  */
 async function runLocalMove(job, { project, dm, gm, oldDir, newDir, composeFile, reqIp }) {
   const stream = (c) => jobStream(job, c);
-  let current = null, madeHere = false, recordsMoved = false, was = false;
+  // was: it was running (stopped, started again after); hasContainers: old containers to remove (running or stopped)
+  let current = null, madeHere = false, recordsMoved = false, was = false, hasContainers = false;
   const step = (id) => { if (current) setStep(job, current, 'done'); current = id; setStep(job, id, 'running'); job.phase = id; };
   try {
-    was = await dockerService.getComposeProject(project).then(p => (p.total || 0) > 0).catch(() => false);
+    const state = await dockerService.getComposeProject(project).catch(() => ({}));
+    was = (state.running || 0) > 0; hasContainers = (state.total || 0) > 0;
     step('stop');
     if (was) await execComposeAction(project, ['stop'], stream); else jobLog(job, 'Not running.');
     step('copy');
@@ -3594,7 +3608,7 @@ async function runLocalMove(job, { project, dm, gm, oldDir, newDir, composeFile,
       jobLog(job, 'No host data for its bind mounts (the folder is not on the host).');
     }
     step('down');
-    if (was) await execComposeAction(project, ['down'], stream);
+    if (hasContainers) await execComposeAction(project, ['down'], stream);
     step('records');
     writeDeployMeta(project, { ...(dm || {}), mode: 'local', serverId: 'local', workingDir: newDir, composeFile, source: (dm && dm.source) || 'folder', createdFolder: true });
     if (gm) writeManagedGitMeta(project, { localDir: newDir });
@@ -3682,16 +3696,26 @@ function moveSteps(job) {
  * the same. A failure before the records change removes what came down.
  */
 async function runServerToDockGate(job, { project, server, dm, gm, reqIp }) {
-  const s = moveSteps(job), root = String(dm.remotePath).replace(/\/+$/, ''), dir = managedDir(project);
+  // the folder that moves: the repository root of a Git deploy (its stack may run in a subfolder - dm.remotePath
+  // stays that stack's folder), else the stack's folder
+  const cwd = String(dm.remotePath).replace(/\/+$/, '');
+  const gitRoot = gm && gm.remotePath ? String(gm.remotePath).replace(/\/+$/, '') : '';
+  const root = gitRoot && (cwd === gitRoot || cwd.startsWith(gitRoot + '/')) ? gitRoot : cwd;
+  const s = moveSteps(job), dir = managedDir(project);
   let recorded = false;
   try {
     s.step('list');
     const files = await router.moveRemoteList(server, root);
+    // a checkout DockGate keeps no Git record of (Connect to Git) is used by Git on the server - it stays there
+    if (!gm && files.some(f => f.rel.startsWith('.git/'))) throw Object.assign(new Error('The server folder is a Git checkout DockGate does not keep in its records (connected with Connect to Git) - its Git runs on the server, so the files stay there'), { statusCode: 400 });
     s.step('config');
-    const out = await remoteCompose.runComposeInRemoteDir(server, root, project, ['-f', dm.composeFile || 'docker-compose.yml', 'config', '--format', 'json']);
-    const dataDirs = PM.bindSourcesUnder(out, root).filter(src => files.some(f => f.rel.startsWith(src + '/'))); // a file mount (nginx.conf) is config: it comes
-    if (dataDirs.length) jobLog(job, `Stays on the server (bind-mount data): ${dataDirs.join(', ')}`);
-    const take = files.filter(f => !dataDirs.some(d => f.rel.startsWith(d + '/')) && !/^\.dockgate-/.test(f.rel));
+    const out = await remoteCompose.runComposeInRemoteDir(server, cwd, project, ['-f', dm.composeFile || 'docker-compose.yml', 'config', '--format', 'json']);
+    const live = PM.bindSourcesUnder(out, root);
+    if (live.rootMounted) throw Object.assign(new Error('Its whole folder is mounted writable into a container - its files are live data there, so they stay on the server'), { statusCode: 400 });
+    // writable bind mounts (folders and single files) hold what the containers write: never copied, never in the manifest
+    const isData = (rel) => live.data.some(d => rel === d || rel.startsWith(d + '/'));
+    if (live.data.length) jobLog(job, `Stays on the server (written by its containers): ${live.data.join(', ')}`);
+    const take = files.filter(f => !isData(f.rel) && !/^\.dockgate-/.test(f.rel));
     const bytes = take.reduce((n, f) => n + f.size, 0);
     if (take.length > MOVE_MAX_FILES || bytes > MOVE_MAX_BYTES) {
       const byTop = {};
@@ -3742,7 +3766,8 @@ async function runDockGateToServer(job, { project, server, dm, gm, mo, choice, r
     } else jobLog(job, 'Not a Git checkout.');
     s.step('records');
     const { primary, localDir, mirrorRoot, ...rest } = dm; // eslint-disable-line no-unused-vars
-    writeDeployMeta(project, { ...rest, mode: 'remote', serverId: server.id, remotePath: root });
+    // remotePath stays the stack's folder (a subfolder of the repository for a compose file in deploy/); Git's record has the root
+    writeDeployMeta(project, { ...rest, mode: 'remote', serverId: server.id, remotePath: rest.remotePath || root });
     if (gm) { const { primary: p2, localDir: l2, ...g } = gm; fs.writeFileSync(gitMetaPath(project), JSON.stringify({ ...g, deployMode: 'remote', remotePath: root, serverId: server.id }, null, 2), { mode: 0o600 }); } // eslint-disable-line no-unused-vars
     fs.rmSync(path.join(dir, Mirror.MANIFEST), { force: true });
     s.step('aside');

@@ -62,8 +62,9 @@ function planMirror({ local, pushed, server }) {
     const l = local[rel], p = pushed[rel], s = server[rel];
     if (s === l) continue; // already there
     if (p === undefined) { if (s === undefined) upload.push(rel); else drift.push({ path: rel, kind: 'server-only' }); continue; }
-    if (s === undefined) drift.push({ path: rel, kind: 'deleted' });
-    else if (s === p) upload.push(rel);
+    // gone from the server (deleted by hand, or the whole folder): copied again - restoring loses nothing on either
+    // side, while a "keep the server's version" for it would delete DockGate's primary copy
+    if (s === undefined || s === p) upload.push(rel);
     else drift.push({ path: rel, kind: 'changed' });
   }
   for (const rel of Object.keys(pushed).sort()) {
@@ -112,12 +113,15 @@ async function applyMirror(adapter, localDir, { choice, log = () => {}, commit =
   const { local, plan } = await current(adapter, localDir);
   if (plan.drift.length && !choice) throw httpError(driftMessage(plan.drift), 409, { mirrorDrift: plan.drift });
   const upload = [...plan.upload], remove = [...plan.remove];
+  // The manifest is what the server has after this push: the snapshot that went up (not DockGate's folder hashed again
+  // afterwards - a file saved during the upload would look like a change made by hand on the server next time).
+  const pushed = shas(local);
   let kept = 0;
   for (const d of plan.drift) {
-    if (choice === 'overwrite') { if (local.has(d.path)) upload.push(d.path); else remove.push(d.path); continue; }
+    if (choice === 'overwrite') { if (local.has(d.path)) upload.push(d.path); else { remove.push(d.path); delete pushed[d.path]; } continue; }
     const abs = path.join(localDir, d.path);
-    if (d.kind === 'deleted') fs.rmSync(abs, { force: true });
-    else await adapter.get(d.path, abs);
+    await adapter.get(d.path, abs); // keep: the server's version comes into DockGate (a drift is never a deletion)
+    pushed[d.path] = sha256(abs);
     kept++;
   }
   const items = upload.map(rel => ({ rel, abs: local.get(rel).abs, mode: local.get(rel).mode }));
@@ -125,7 +129,8 @@ async function applyMirror(adapter, localDir, { choice, log = () => {}, commit =
   else for (const i of items) await adapter.put(i.rel, i.abs, i.mode);
   if (remove.length) await adapter.remove(remove);
   await adapter.writeText(COMMIT_FILE, commit ? `${commit}\n` : '');
-  writeManifest(localDir, shas(localFiles(localDir)));
+  for (const rel of plan.remove) delete pushed[rel];
+  writeManifest(localDir, pushed);
   if (upload.length || remove.length || kept) log(`Copied to the server: ${upload.length} file(s) up, ${remove.length} removed${kept ? `, ${kept} taken from the server` : ''}\n`);
   return { uploaded: upload.length, removed: remove.length, kept, drift: plan.drift };
 }

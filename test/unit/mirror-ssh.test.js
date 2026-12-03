@@ -29,16 +29,32 @@ test('parseSums: "<sha>  ./x" and "<sha> *y" give x and y; error lines are ignor
 });
 
 test('hashes: one exec in the server folder, every name quoted for the shell', async () => {
-  const f = fakes(() => `${SHA}  a b.txt\n${SHB}  it's.yml\n`);
+  const f = fakes(() => `${SHA}  a b.txt\n${SHB}  it's.yml\nEND\n`);
   const a = sshAdapter({ id: 's' }, '/srv/app', { exec: f.exec, sftp: f.sftp });
   const h = await a.hashes(['a b.txt', "it's.yml"]);
   assert.deepEqual(h, { 'a b.txt': SHA, "it's.yml": SHB });
   assert.equal(f.cmds.length, 1);
-  assert.match(f.cmds[0], /^cd '\/srv\/app' 2>\/dev\/null && sha256sum -- 'a b\.txt' 'it'\\''s\.yml'/);
+  assert.match(f.cmds[0], /^cd '\/srv\/app' 2>\/dev\/null \|\|/);
+  assert.match(f.cmds[0], /for f in 'a b\.txt' 'it'\\''s\.yml'; do/);
+});
+
+test('hashes: a link on the server (or a file behind one) is refused - DockGate never writes or reads through it', async () => {
+  const f = fakes(() => `${SHA}  a\nL config/app.yml\nEND\n`);
+  await assert.rejects(sshAdapter({ id: 's' }, '/srv/app', { exec: f.exec, sftp: f.sftp }).hashes(['a', 'config/app.yml']), e => e.statusCode === 400 && /config\/app\.yml/.test(e.message) && /link/.test(e.message));
+});
+
+test('hashes: a file DockGate can not read is an error, not "no file" (which would be copied over or lost)', async () => {
+  const f = fakes(() => `U secret.conf\nEND\n`);
+  await assert.rejects(sshAdapter({ id: 's' }, '/srv/app', { exec: f.exec, sftp: f.sftp }).hashes(['secret.conf']), e => e.statusCode === 502 && /secret\.conf/.test(e.message));
+});
+
+test('hashes: an answer cut short (no END line) is an error', async () => {
+  const f = fakes(() => `${SHA}  a\n`);
+  await assert.rejects(sshAdapter({ id: 's' }, '/srv/app', { exec: f.exec, sftp: f.sftp }).hashes(['a']), e => e.statusCode === 502);
 });
 
 test('hashes: many files go in batches of 200', async () => {
-  const f = fakes();
+  const f = fakes(() => 'END\n');
   const a = sshAdapter({ id: 's' }, '/srv/app', { exec: f.exec, sftp: f.sftp });
   await a.hashes(Array.from({ length: 450 }, (_, i) => `f${i}`));
   assert.equal(f.cmds.length, 3);
