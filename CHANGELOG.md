@@ -2,6 +2,34 @@
 
 ---
 
+## [2.93.132] - 2026-12-03
+
+### Fixed
+- **Stacks of a plan deployed to an SSH server before 2.93.64 find their folder again.** Their record held the folder doubled (`/home/deploy/app/home/deploy/app/infra`), so Update from Git said *No such file or directory* and the stack's actions went to a folder that does not exist. The record is read repaired, and repaired once on disk at start - the old record is copied first to `data/backups/records-before-path-repair-<time>/`, and the log says which stacks changed.
+
+---
+
+## [2.93.131] - 2026-12-03
+
+### Security
+- **Connect to Git never turns a home folder into a Git checkout.** A wrong "top of the repository" choice (*Two folders up* from a stack in `/home/deploy/<project>/infra`) pointed it at `/home/deploy` - the user's whole home with its dotfiles. The server user's home folder, and any folder with a `.ssh` folder, are refused with what to pick instead.
+
+---
+
+## [2.93.130] - 2026-12-03
+
+### Fixed
+- **A window no longer closes by a slip of the mouse.** A click on the dark background closed every window - also when a text selection inside it ended outside the box - and what was typed or chosen was gone. Now a background click closes only a window that just shows something, and only when the press started on the background; a window with fields to fill in (Connect to Git, Access, Update from Git ...) closes with × or Cancel only and gives a short nudge instead.
+
+---
+
+## [2.93.129] - 2026-12-03
+
+### Added
+- **Access... where the access fails.** When the repository refuses DockGate or can not be read, Update from Git shows **Access...** next to the reason, and so does each such row of **Update all from Git** - choose an access token or an SSH key there and DockGate asks the repository again after you save. Before, the window only said to go to the stack's page > Git > Access - handy for the many older stacks deployed without a saved token.
+
+---
+
 ## [2.93.128] - 2026-12-03
 
 ### Fixed

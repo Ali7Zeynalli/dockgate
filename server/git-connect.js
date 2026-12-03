@@ -102,12 +102,31 @@ function fail(r, what, auth) {
   return err(`${what} failed: ${msg || 'exit ' + r.code}${hint}`);
 }
 
+/**
+ * A home folder is never made a Git checkout: the user's own folder (dotfiles, .ssh, other projects) - a wrong
+ * "top of the repository" choice (two folders up from a stack) pointed Connect at /home/deploy. Nor a folder with .ssh.
+ */
+async function assertNotHome(t) {
+  let isHome = false, hasSsh = false;
+  if (!t.remote) {
+    const real = (p) => { try { return fs.realpathSync(p); } catch (e) { return path.resolve(p); } };
+    isHome = real(t.dir) === real(require('os').homedir());
+    hasSsh = fs.existsSync(path.join(t.dir, '.ssh'));
+  } else {
+    const r = await t.sh('h=$(cd "$HOME" 2>/dev/null && pwd -P); [ "$(pwd -P)" = "$h" ] && echo HOME; [ -d .ssh ] && echo SSH; true');
+    isHome = /HOME/.test(r.out); hasSsh = /SSH/.test(r.out);
+  }
+  if (isHome) throw err(`${t.dir} is the home folder of the server's user - DockGate does not turn it into a Git checkout. Pick the project's own folder (the top of the repository is usually the project folder or one folder up)`);
+  if (hasSsh) throw err(`${t.dir} has a .ssh folder (a home folder?) - DockGate does not turn it into a Git checkout. Pick the project's own folder`);
+}
+
 async function gitInstalled(t) { return (await t.sh('command -v git')).code === 0; }
 async function gitRoot(t) { const r = await t.sh('git rev-parse --show-toplevel 2>/dev/null'); return r.code === 0 ? r.out.trim() : ''; }
 
 /** Access check: the repository's branches, its default branch, empty or not; and the folder's state. */
 async function check(t, a) {
   const auth = normAuth(a);
+  await assertNotHome(t);
   if (!(await gitInstalled(t))) throw err(t.remote ? 'git is not installed on this server - install it (apt-get install -y git / dnf install -y git), then try again' : 'git is not installed here');
   const root = await gitRoot(t);
   const env = await gitEnv(t, auth);
@@ -133,6 +152,7 @@ function splitZ(out) { return out.split('\0').filter(Boolean); }
 async function compare(t, a, branchIn, { composeRel = '' } = {}) {
   await sweep();
   const auth = normAuth(a); const branch = checkBranch(branchIn);
+  await assertNotHome(t);
   if (await gitRoot(t)) throw err('This folder is a Git checkout already - use Update from Git on it');
   if (!(await gitInstalled(t))) throw err('git is not installed on this server');
   const mk = await t.sh('mktemp -d /tmp/dg-gitconnect-XXXXXX');
@@ -250,6 +270,7 @@ async function rollbackConnect(t, entry) {
 async function connect(id, { keep = [], project = '' } = {}) {
   const s = session(id); const t = s.t; const auth = s.auth; const branch = s.branch;
   return withLock(t, async () => {
+    await assertNotHome(t);
     if (await gitRoot(t)) throw err('This folder became a Git checkout meanwhile - nothing was changed');
     const keepSet = new Set((Array.isArray(keep) ? keep : []).filter(f => s.lists.differs.includes(f)));
     const entry = await makeBackup(t, 'connect', { overwritten: s.lists.differs, added: s.lists.onlyRepo, repoUrl: auth.repoUrl, branch, project });

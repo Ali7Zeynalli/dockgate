@@ -52,7 +52,8 @@ Router.register('compose', async (content, params = {}) => {
   }
 
   // Git > Access...: how DockGate reaches the repository of this stack (server/git-access.js).
-  async function openGitAccess(project) {
+  // onSaved: called after Save (the Update from Git window asks the repository again)
+  async function openGitAccess(project, { onSaved } = {}) {
     let cur, keys = [];
     try { cur = await API.get(`/compose/${encodeURIComponent(project)}/git-access`); } catch (e) { return showToast(e.message, 'error', 8000); }
     try { keys = await API.get('/ssh-keys'); } catch (e) { /* none */ }
@@ -83,8 +84,11 @@ Router.register('compose', async (content, params = {}) => {
         const m = (ov.querySelector('input[name=ga-m]:checked') || {}).value;
         await API.put(`/compose/${encodeURIComponent(project)}/git-access`, { method: m, token: (ov.querySelector('#ga-token') || {}).value || '', keyId: (ov.querySelector('#ga-key') || {}).value || '' });
         showToast(m === 'server' ? "Saved - the server's own git setup is used" : 'Saved - Git updates use it from now on', 'success');
+        if (onSaved) setTimeout(onSaved, 0); // after the dialog has closed
       } });
   }
+  // The Update from Git window (git-window.js) offers it when the repository refused or could not be read
+  window.GitAccess = { open: openGitAccess };
 
   // The handlers of the stack buttons (data-* attributes) - used by the list and by a project's page.
   function wireActions(projects, root = content) {
