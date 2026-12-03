@@ -15,6 +15,7 @@ const { COMPOSE_DIR } = require('../../server/routes/compose-shared');
 
 const app = express();
 app.use(express.json());
+app.use((req, res, next) => { req.userId = 'ali'; next(); }); // the logged-in user (auth middleware in the app)
 app.use('/api/compose', require('../../server/routes/compose'));
 
 const sh = (cwd, cmd) => execSync(cmd, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
@@ -346,4 +347,14 @@ test('review: kept files are found by the checkout\'s real top folder too (conne
   p.push('v2\n');
   const pv = await request(app).post(api('kept2/git/preview')).send({});
   assert.deepStrictEqual(pv.body.keptFromServer, ['app.txt']);
+});
+
+test('2c: a Git update started by a person records who; the history row carries it', async () => {
+  const p = managed('who1');
+  p.push('v2\n');
+  const pv = await request(app).post(api('who1/git/preview')).send({});
+  const r = await update('who1', { previewId: pv.body.previewId, mode: 'pull' });
+  assert.strictEqual(r.job.status, 'done', r.job.log);
+  const h = await request(app).get(api('who1/git/history'));
+  assert.strictEqual(h.body.updates[0].user, 'ali');
 });

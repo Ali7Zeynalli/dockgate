@@ -104,3 +104,9 @@ test('review: going back - a local-only commit is lost by the force (kept in the
   assert.equal(hot.level, 'warn'); assert.match(hot.text, /only in this copy/);
   assert.deepEqual(Array.from(v.forceLoses), [`commit ${'c'.repeat(7)} hotfix`]);
 });
+
+test('2c: a history row says who ran the update', () => {
+  const { historyRowText } = load();
+  assert.match(historyRowText({ mode: 'pull', result: 'done', from_commit: H, to_commit: F, source: 'button', user: 'ali' }).source, /by ali/);
+  assert.doesNotMatch(historyRowText({ mode: 'pull', result: 'done', from_commit: H, to_commit: F, source: 'webhook', user: null }).source, /by/);
+});

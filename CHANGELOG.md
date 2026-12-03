@@ -2,6 +2,17 @@
 
 ---
 
+## [2.93.111] - 2026-12-03
+
+### Added
+- **Projects of every server in one list.** Deploy > Projects has a *Server* filter: *This server* (as before) or *All servers* - other servers' projects are listed from DockGate's records with their server and a *Switch to <server>* button. A new **Where** column says the server and where the files are (on the server, on the host, in DockGate, or in DockGate copied to the server).
+- **Who ran a Git update.** The Git history shows the user next to an update started from the page (webhook and schedule runs have none).
+
+### Changed
+- DockGate keeps a table of its projects in its database next to the record files (the files stay the source in this version). On the first start of this version a copy of the database is saved to `data/backups/docker-panel-before-projects.db`.
+
+---
+
 ## [2.93.110] - 2026-12-03
 
 ### Fixed

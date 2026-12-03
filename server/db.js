@@ -319,6 +319,35 @@ migrate(`CREATE TABLE IF NOT EXISTS git_updates (
   created_at INTEGER NOT NULL
 )`);
 migrate('CREATE INDEX IF NOT EXISTS idx_git_updates_project ON git_updates (server_id, project, id)');
+// Deploy Phase 2c-1: before the project records and the "who" of Git updates are added (additive only), a copy of the
+// database as it was - once, on the first start of this version (VACUUM INTO is consistent while the file is open).
+if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'projects'").get()) {
+  try {
+    const dir = path.join(dataDir, 'backups');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'docker-panel-before-projects.db');
+    if (!fs.existsSync(file)) db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
+  } catch (e) { console.warn('[db migration]', `backup before the projects table failed: ${e.message}`); }
+}
+migrate('ALTER TABLE git_updates ADD COLUMN user TEXT'); // who ran a Git update (button); empty for webhook / schedule
+// One row per project DockGate keeps, per server - mirrors the .dockgate-deploy.json / .dockgate-git.json records (the
+// files stay the source of truth in this version); lists every server's projects (Projects > Server: All servers).
+migrate(`CREATE TABLE IF NOT EXISTS projects (
+  server_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  mode TEXT,
+  folder TEXT,
+  place TEXT,
+  local_dir TEXT,
+  mirror_root TEXT,
+  compose_file TEXT,
+  source TEXT,
+  repo_url TEXT,
+  branch TEXT,
+  deployed_commit TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (server_id, name)
+)`);
 // A project put back by hand (Go back / Undo) is held there: schedules, webhooks and Update all leave it until
 // someone updates it in Update from Git.
 migrate(`CREATE TABLE IF NOT EXISTS git_holds (
@@ -489,6 +518,14 @@ const stmts = {
   setRuleEnabled: db.prepare('UPDATE notification_rules SET enabled = ? WHERE event_type = ?'),
   setRuleCooldown: db.prepare('UPDATE notification_rules SET cooldown_minutes = ? WHERE event_type = ?'),
   setRuleParams: db.prepare('UPDATE notification_rules SET params = ? WHERE event_type = ?'),
+  setGitUpdateUser: db.prepare('UPDATE git_updates SET user = ? WHERE id = ?'),
+  upsertProject: db.prepare(`INSERT INTO projects (server_id, name, mode, folder, place, local_dir, mirror_root, compose_file, source, repo_url, branch, deployed_commit, updated_at)
+    VALUES (@server_id, @name, @mode, @folder, @place, @local_dir, @mirror_root, @compose_file, @source, @repo_url, @branch, @deployed_commit, @updated_at)
+    ON CONFLICT(server_id, name) DO UPDATE SET mode = excluded.mode, folder = excluded.folder, place = excluded.place, local_dir = excluded.local_dir,
+      mirror_root = excluded.mirror_root, compose_file = excluded.compose_file, source = excluded.source, repo_url = excluded.repo_url,
+      branch = excluded.branch, deployed_commit = excluded.deployed_commit, updated_at = excluded.updated_at`),
+  deleteProjectRow: db.prepare('DELETE FROM projects WHERE server_id = ? AND name = ?'),
+  listProjects: db.prepare('SELECT * FROM projects ORDER BY server_id, name'),
   insertGitUpdate: db.prepare('INSERT INTO git_updates (project, server_id, mode, source, branch, from_commit, to_commit, files, result, message, backup_branch, backup_patch, deploy, source_ip, created_at) VALUES (@project, @server_id, @mode, @source, @branch, @from_commit, @to_commit, @files, @result, @message, @backup_branch, @backup_patch, @deploy, @source_ip, @created_at)'),
   setGitUpdateDeploy: db.prepare('UPDATE git_updates SET deploy = ? WHERE id = ?'),
   getGitUpdates: db.prepare('SELECT * FROM git_updates WHERE server_id = ? AND project = ? ORDER BY id DESC LIMIT ?'),
