@@ -398,3 +398,30 @@ test('Update all: a held stack is blocked with the reason and is not pulled; an 
   assert.strictEqual((await history('gw21'))[0].source, 'update-all');
   assert.strictEqual(held.head(), held.c1, 'the held one stayed');
 });
+
+test('a folder git can not read says why - in the window and in the list (not "Not a Git-managed project")', async () => {
+  fs.mkdirSync(COMPOSE_DIR, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-gw-broken-'));
+  sh(dir, 'git init -q');
+  fs.writeFileSync(path.join(dir, '.git', 'HEAD'), 'garbage\n'); // a .git that git refuses to read
+  fs.writeFileSync(path.join(dir, 'docker-compose.yml'), YAML);
+  fs.mkdirSync(path.join(COMPOSE_DIR, 'gwbroken'), { recursive: true });
+  fs.writeFileSync(path.join(COMPOSE_DIR, 'gwbroken', '.dockgate-deploy.json'), JSON.stringify({ mode: 'local', serverId: 'local', workingDir: dir, composeFile: 'docker-compose.yml', source: 'adopt' }));
+  const pv = await request(app).post(api('gwbroken/git/preview')).send({});
+  assert.strictEqual(pv.status, 400, JSON.stringify(pv.body));
+  assert.notStrictEqual(pv.body.error, 'Not a Git-managed or Git-connected project');
+  assert.ok(pv.body.error.includes(dir), `names the folder: ${pv.body.error}`);
+  const ds = require('../../server/docker'), orig = ds.listComposeProjects;
+  ds.listComposeProjects = async () => []; // no Docker needed: the project comes from its record
+  let list; try { list = (await request(app).get('/api/compose')).body; } finally { ds.listComposeProjects = orig; }
+  const row = list.find(p => p.name === 'gwbroken');
+  assert.ok(row && row.gitProblem, `the list says so too: ${JSON.stringify(row)}`);
+});
+
+test('git refusing a folder of another owner says what to do', () => {
+  const t = compose._gitProblem("fatal: detected dubious ownership in repository at '/opt/stacks/app'\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory /opt/stacks/app", '/opt/stacks/app');
+  assert.match(t, /\/opt\/stacks\/app/);
+  assert.match(t, /owner/i);
+  assert.doesNotMatch(t, /safe\.directory \*/, 'never advises turning the check off for every folder');
+  assert.strictEqual(compose._gitProblem('fatal: not a git repository (or any of the parent directories): .git', '/x', { hasGitDir: false }), null, 'a folder without Git is no problem');
+});

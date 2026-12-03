@@ -2,6 +2,14 @@
 
 ---
 
+## [2.93.127] - 2026-12-03
+
+### Fixed
+- **"Not a Git-managed or Git-connected project" now says why.** When git can not read a stack's checkout, Update from Git (and the stack's Git) shows git's own reason with what to do - for a folder that belongs to another user than the one DockGate runs git as (*detected dubious ownership*): make that user its owner, or run DockGate as the folder's owner; DockGate does not turn this check of git off. A folder that is gone, or a path DockGate does not accept, is named too.
+- **The list says it as well**: a stack whose folder has a `.git` that git can not read shows *Git can not read it* (the reason on hover) - before, the list showed it as Git and the window then refused it.
+
+---
+
 ## [2.93.126] - 2026-12-03
 
 ### Fixed

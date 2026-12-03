@@ -438,6 +438,9 @@ router.get('/', async (req, res) => {
             p.deploySource = p.deploySource || 'adopt';
             p.gitExternal = true;
             p.gitInfo = { external: true };
+            // the same check Update from Git makes: git must read the checkout, else the row says why
+            try { await execFileAsync('git', ['-C', p.workingDir, 'rev-parse', '--show-toplevel'], { env: GIT_ENV, timeout: 5000 }); }
+            catch (e) { p.gitProblem = gitProblem(e, p.workingDir, { hasGitDir: true }); }
           }
         } catch (e) { }
       } else {
@@ -2095,7 +2098,7 @@ router.get('/:project/git', async (req, res) => {
   try {
     if (!validateProjectName(req.params.project)) return res.status(400).json({ error: 'Invalid project name' });
     const ctx = await resolveProjectGitContext(req.params.project);
-    if (!ctx || !ctx.isGit) return res.json({ gitManaged: false });
+    if (!ctx || !ctx.isGit) return res.json({ gitManaged: false, ...(ctx && ctx.gitError ? { gitError: ctx.gitError } : {}) });
     res.json({
       gitManaged: true,
       repoUrl: redactRemoteUrl(ctx.repoUrl), // an http record keeps its credentials (a token is never sent over http): not shown
@@ -2609,9 +2612,35 @@ function ctxCred(ctx, url) {
 
 function redactRemoteUrl(u) { return String(u || '').replace(/\/\/[^@/]+@/, '//***@'); }
 
+/** The user DockGate runs git as: here (its container, usually root), or the SSH user of a server. */
+function gitUser(server) {
+  if (server) return server.username || 'the SSH user';
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return 'root';
+  try { return require('os').userInfo().username; } catch (e) { return `uid ${process.getuid ? process.getuid() : '?'}`; } // no passwd entry
+}
+/**
+ * Why git can not be used in `dir`, as a sentence that says what to do - or null when the folder simply is not a Git
+ * checkout. hasGitDir: the folder has a .git, so git failing there is a problem too. Before, every failure read
+ * "Not a Git-managed or Git-connected project", while the list showed the stack as Git (it only looks for .git).
+ */
+function gitProblem(e, dir, { hasGitDir = false, server = null } = {}) {
+  const msg = require('../git-access').hideUrlAuth(String((e && (e.stderr || e.message)) || e || '')).trim();
+  const who = gitUser(server);
+  if (/dubious ownership/i.test(msg)) {
+    return `Git refuses the folder ${dir}: it belongs to another user than ${who}, the user DockGate runs git as. Make ${who} its owner (chown -R ${who} ${dir}) or run DockGate as the folder's owner. DockGate does not turn this check of git off: a repository of another user could then run commands as ${who}.`;
+  }
+  if (!hasGitDir && /not a git repository/i.test(msg)) return null;
+  const first = msg.split('\n').map(s => s.trim()).filter(Boolean).slice(0, 3).join(' ');
+  return `Git can not read the checkout in ${dir}: ${first || 'git failed'}`;
+}
+router._gitProblem = gitProblem;
+const notGitMessage = (ctx) => (ctx && ctx.gitError) || 'Not a Git-managed or Git-connected project';
+
 // Resolve complete Git context for ANY project (DockGate-managed, adopted from server, or external container).
+// { isGit: false, gitError } when git can not read a folder that should be a checkout (gitProblem).
 async function resolveProjectGitContextRaw(project) {
   if (!validateProjectName(project)) return { isGit: false, project };
+  let gitError = null;
 
   const activeServer = remoteCompose.getActiveRemoteServer();
   const activeId = dockerService.getActiveServerId();
@@ -2691,9 +2720,12 @@ async function resolveProjectGitContextRaw(project) {
       if (!server) server = activeServer;
     }
     const candidatePath = isRemote ? dm.remotePath : (dm.workingDir || managedDir(project));
+    if (candidatePath && !isRemote && !fs.existsSync(candidatePath) && dm.source === 'git') gitError = `The folder of this project, ${candidatePath}, is not there any more`;
+    if (candidatePath && isRemote && !isSafeHostPath(candidatePath)) gitError = `The folder of this project, ${candidatePath}, has characters in its path DockGate does not accept`;
     if (candidatePath && (isRemote ? isSafeHostPath(candidatePath) : fs.existsSync(candidatePath))) {
       try {
         const root = (await gitInDir(server, candidatePath, ['rev-parse', '--show-toplevel'])).trim();
+        if (root && !isSafeHostPath(root)) gitError = `The checkout ${root} has characters in its path DockGate does not accept`;
         if (root && isSafeHostPath(root)) {
           let branch = '';
           try { branch = (await gitInDir(server, root, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim(); } catch (e) { }
@@ -2721,7 +2753,7 @@ async function resolveProjectGitContextRaw(project) {
             isRemote: isRemote && !!server,
           };
         }
-      } catch (e) { /* not a git repo */ }
+      } catch (e) { gitError = gitProblem(e, candidatePath, { hasGitDir: !isRemote && fs.existsSync(path.join(candidatePath, '.git')), server: isRemote ? server : null }); }
     }
   }
 
@@ -2762,11 +2794,11 @@ async function resolveProjectGitContextRaw(project) {
             isRemote: !!server,
           };
         }
-      } catch (e) { /* not a git repo */ }
+      } catch (e) { gitError = gitError || gitProblem(e, wd, { hasGitDir: !server && fs.existsSync(path.join(wd, '.git')), server }); }
     }
-  } catch (e) { }
+  } catch (e) { console.warn('[git]', `${project}: the containers' folder was not read (${e.message})`); }
 
-  return { isGit: false, project };
+  return { isGit: false, project, ...(gitError ? { gitError } : {}) };
 }
 
 
@@ -2781,7 +2813,7 @@ router.post('/:project/git-pull', async (req, res) => {
   try {
     if (!validateProjectName(project)) return res.status(400).json({ error: 'Invalid project name' });
     const ctx = await resolveProjectGitContext(project);
-    if (!ctx || !ctx.isGit) return res.status(400).json({ error: 'Not a Git-managed or Git-connected project' });
+    if (!ctx || !ctx.isGit) return res.status(400).json({ error: notGitMessage(ctx) });
 
     const server = ctx.server;
     const root = ctx.repoRoot;
@@ -3027,7 +3059,7 @@ async function gitWindowContext(req) {
   const project = req.params.project;
   if (!validateProjectName(project)) throw Object.assign(new Error('Invalid project name'), { statusCode: 400 });
   const ctx = await resolveProjectGitContext(project);
-  if (!ctx || !ctx.isGit) throw Object.assign(new Error('Not a Git-managed or Git-connected project'), { statusCode: 400 });
+  if (!ctx || !ctx.isGit) throw Object.assign(new Error(notGitMessage(ctx)), { statusCode: 400 });
   const git = engineGitFor(ctx);
   await GE.assertRoot(git);
   return { project, ctx, git };
@@ -3255,7 +3287,7 @@ router.post('/:project/git-sync', async (req, res) => {
     if (!validateProjectName(project)) return res.status(400).json({ error: 'Invalid project name' });
     const force = !!(req.body && (req.body.force === true || req.body.force === '1'));
     const ctx = await resolveProjectGitContext(project);
-    if (!ctx || !ctx.isGit) return res.status(400).json({ error: 'Not a Git-managed or Git-connected project' });
+    if (!ctx || !ctx.isGit) return res.status(400).json({ error: notGitMessage(ctx) });
 
     if (ctx.type === 'managed') {
       const choice = (req.body || {}).mirror;
