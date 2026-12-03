@@ -272,3 +272,29 @@ test('review: while an update or move holds a project\'s Git lock, opening its h
     await waitJob(m.body.jobId);
   } finally { fs.rmSync(path.join(BIN, 'slow'), { force: true }); }
 });
+
+// ---------------------------------------------------------------- Deploy Phase 4: the deploy history is encrypted
+test('Phase 4: a deploy\'s saved files (with the .env) are encrypted in the database; the history still shows them', async () => {
+  const { db } = require('../../server/db');
+  const dir = inDockGate('hist1', { git: false });
+  fs.writeFileSync(path.join(dir, '.env'), 'DB_PASSWORD=very-SECRET-4\n');
+  await require('../../server/routes/compose').composeHelpers.recordDeploy({ project: 'hist1', kind: 'deploy', status: 'done', startedAt: Date.now() });
+  const row = db.prepare("SELECT id, files FROM compose_deploys WHERE project = 'hist1' ORDER BY id DESC").get();
+  assert.ok(row && row.files, 'files were saved');
+  assert.match(row.files, /^enc:v1:/); assert.doesNotMatch(row.files, /very-SECRET-4/);
+  const r = await request(app).get(`/api/compose/hist1/deploys/${row.id}`);
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.match(r.body.files['.env'], /very-SECRET-4/);
+});
+
+test('Phase 4: older plain history rows are encrypted once, after a copy of the database', () => {
+  const { db, stmts } = require('../../server/db');
+  const id = stmts.insertComposeDeploy.run({ project: 'hist2', server_id: 'local', kind: 'deploy', source: 'folder', git_commit: null, status: 'done', error: null,
+    files: JSON.stringify({ '.env': 'TOKEN=plain-OLD-8\n' }), files_hash: 'x', source_ip: null, started_at: 1, finished_at: 1, details: null }).lastInsertRowid;
+  const n = require('../../server/routes/compose').encryptDeployHistory();
+  assert.ok(n >= 1);
+  const files = db.prepare('SELECT files FROM compose_deploys WHERE id = ?').get(id).files;
+  assert.match(files, /^enc:v1:/); assert.doesNotMatch(files, /plain-OLD-8/);
+  assert.ok(fs.existsSync(path.join(process.env.DATA_DIR, 'backups', 'docker-panel-before-history-encryption.db')));
+  assert.strictEqual(require('../../server/routes/compose').encryptDeployHistory(), 0, 'once');
+});

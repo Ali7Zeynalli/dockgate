@@ -225,3 +225,43 @@ test('a chosen folder may not sit inside (or around) another project\'s folder, 
   const ok = await placeFor({ place: 'server', folder: path.join(STACKS, 'teams', 'web') }, null, 'web');
   assert.strictEqual(ok.folder, path.join(STACKS, 'teams', 'web'));
 });
+
+// ---------------------------------------------------------------- Deploy Phase 4: tokens in git-access only
+test('Phase 4: a Git deploy with a token keeps it encrypted in git-access - not in the record, not in .git/config (both places)', async () => {
+  const https = require('node:https');
+  const GA = require('../../server/git-access');
+  const certDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-cert-'));
+  sh(certDir, 'openssl req -x509 -newkey rsa:2048 -nodes -keyout k.pem -out c.pem -days 1 -subj /CN=127.0.0.1 2>/dev/null');
+  const tls = https.createServer({ key: fs.readFileSync(path.join(certDir, 'k.pem')), cert: fs.readFileSync(path.join(certDir, 'c.pem')) }, gitHttp);
+  await new Promise(r => tls.listen(0, '127.0.0.1', r));
+  try {
+    const url = `https://127.0.0.1:${tls.address().port}/r.git`;
+    for (const [project, target, folder] of [['ptok1', { place: 'server' }, path.join(STACKS, 'ptok1')], ['ptok2', { place: 'dockgate' }, path.join(process.env.DATA_DIR, 'compose', 'ptok2')]]) {
+      const prep = await request(app).post(api('deploy-git-prepare')).send({ project, repoUrl: url, token: 'tok-PHASE4-777', target });
+      assert.strictEqual(prep.status, 200, JSON.stringify(prep.body));
+      const f = await request(app).post(api('deploy-folder-finish')).send({ uploadId: prep.body.uploadId, composeFile: 'docker-compose.yml', up: false });
+      const job = await waitJob(f.body.jobId);
+      assert.strictEqual(job.status, 'done', job.log);
+      const record = fs.readFileSync(path.join(process.env.DATA_DIR, 'compose', project, '.dockgate-git.json'), 'utf8');
+      assert.doesNotMatch(record, /tok-PHASE4-777/, `${project}: no token in the record`);
+      assert.doesNotMatch(fs.readFileSync(path.join(folder, '.git', 'config'), 'utf8'), /tok-PHASE4-777/, `${project}: no token in .git/config`);
+      assert.strictEqual(GA.get('local', project).token, 'tok-PHASE4-777', `${project}: kept in git-access`);
+      push(`v-${project}\n`);
+      const pv = (await request(app).post(api(`${project}/git/preview`)).send({})).body;
+      assert.ok(pv.previewId, `${project}: fetching still works: ${JSON.stringify(pv)}`);
+    }
+  } finally { tls.close(); }
+});
+
+test('Phase 4: an older record with its token, and a checkout whose origin carries it, are moved to git-access', async () => {
+  const GA = require('../../server/git-access');
+  const dir = path.join(process.env.DATA_DIR, 'compose', 'oldtok');
+  sh(path.dirname(dir), `git clone -q ${bare} oldtok`); // from disk: a synchronous clone over this process's own HTTP server would wait for itself
+  sh(dir, 'git remote set-url origin https://oauth2:tok-OLD-555@example.invalid/r.git');
+  fs.writeFileSync(path.join(dir, '.dockgate-git.json'), JSON.stringify({ repoUrl: 'https://example.invalid/r.git', token: 'tok-OLD-555', serverId: 'local', deployMode: 'local' }));
+  const n = require('../../server/routes/compose').migrateGitTokens();
+  assert.ok(n >= 1);
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, '.dockgate-git.json'), 'utf8'), /tok-OLD-555/);
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, '.git', 'config'), 'utf8'), /tok-OLD-555/);
+  assert.strictEqual(GA.get('local', 'oldtok').token, 'tok-OLD-555');
+});

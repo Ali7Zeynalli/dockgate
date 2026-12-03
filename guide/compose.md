@@ -121,7 +121,9 @@ On the stack's page (and Up / Restart / Rebuild / Git sync / Down / Delete also 
 
 A Git stack with new commits on the remote shows a blue **UPDATE** badge: click it to see them in **Update from Git**.
 
-**Auto-deploy webhook**: the page of a Git stack cloned by DockGate shows a webhook URL under **Automation**. When the stack's folder has a **deploy recipe**, this webhook and the **Git sync schedules** run the recipe (with its checks and going back on failure) instead of the simple redeploy. Add it to the repository (GitHub, GitLab, Gitea) so a push deploys the stack. It only works when DockGate has a public address the Git host can reach.
+**Auto-deploy webhook**: the page of a Git stack cloned by DockGate shows a webhook **URL and secret** under **Automation**. Put the secret in the provider's secret field - GitHub / Gitea sign the push with it, GitLab sends it as its token, Bitbucket signs, CI sends `Authorization: Bearer <secret>` - so the secret never travels in the URL. Only a push to the stack's branch deploys; pings, other events and other branches are answered and ignored, a wrong signature is refused. An older setup with `?key=<secret>` in the URL still works for now but is deprecated (the URL with the secret lands in logs) - change it to the signed setup. When the stack's folder has a **deploy recipe**, this webhook and the **Git sync schedules** run the recipe (with its checks and going back on failure) instead of the simple redeploy. It only works when DockGate has a public address the Git host can reach.
+
+**Access tokens** of private repositories are kept encrypted in DockGate's database (Git > Access) and given to each fetch - never written into a project's record, nor into a checkout's `.git/config` where a login on the server or the project's containers could read them. Tokens of projects deployed by older versions are moved there on the first start; a checkout on an SSH server is cleaned on its next update. The saved files of the deploy history (the `.env` included) are encrypted too.
 
 ## Update from Git
 

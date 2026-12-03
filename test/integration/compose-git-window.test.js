@@ -14,7 +14,7 @@ const { execSync } = require('node:child_process');
 const { COMPOSE_DIR } = require('../../server/routes/compose-shared');
 
 const app = express();
-app.use(express.json());
+app.use(express.json({ verify: (req, _res, buf) => { req.rawBody = buf; } })); // as server/index.js: webhooks are signed over the raw body
 app.use((req, res, next) => { req.userId = 'ali'; next(); }); // the logged-in user (auth middleware in the app)
 app.use('/api/compose', require('../../server/routes/compose'));
 
@@ -367,4 +367,29 @@ test('2c review: Redeploy (button) records who ran it', async () => {
   await waitJob(r.body.jobId);
   const h = await request(app).get(api('who2/git/history'));
   assert.strictEqual(h.body.updates.find(u => u.mode === 'pull').user, 'ali', JSON.stringify(h.body.updates));
+});
+
+// ---------------------------------------------------------------- Deploy Phase 4: the signed stack webhook
+test('Phase 4: the stack webhook takes a signed push (GitHub HMAC) for its branch; a wrong signature, another branch and a ping do not deploy; ?key= still works, marked deprecated', async () => {
+  const crypto = require('node:crypto');
+  const p = managed('hook4');
+  fs.writeFileSync(path.join(p.dir, '.dockgate-git.json'), JSON.stringify({ ...p.meta(), secret: 'hook-secret-9' }));
+  const send = (payload, headers) => request(app).post(api('webhook/hook4')).set('Content-Type', 'application/json').set(headers).send(JSON.stringify(payload));
+  const sig = (body) => 'sha256=' + crypto.createHmac('sha256', 'hook-secret-9').update(body).digest('hex');
+  const push = { ref: 'refs/heads/main', after: 'a'.repeat(40), repository: { full_name: 'o/r' } };
+  const ok = await send(push, { 'X-GitHub-Event': 'push', 'X-Hub-Signature-256': sig(JSON.stringify(push)) });
+  assert.strictEqual(ok.status, 200, JSON.stringify(ok.body)); assert.ok(ok.body.jobId, JSON.stringify(ok.body));
+  await waitJob(ok.body.jobId);
+  const bad = await send(push, { 'X-GitHub-Event': 'push', 'X-Hub-Signature-256': 'sha256=' + '0'.repeat(64) });
+  assert.strictEqual(bad.status, 401);
+  const other = { ...push, ref: 'refs/heads/dev' };
+  const o = await send(other, { 'X-GitHub-Event': 'push', 'X-Hub-Signature-256': sig(JSON.stringify(other)) });
+  assert.strictEqual(o.status, 200); assert.ok(!o.body.jobId); assert.match(o.body.ignored, /dev/);
+  const ping = { zen: 'hi' };
+  const pg = await send(ping, { 'X-GitHub-Event': 'ping', 'X-Hub-Signature-256': sig(JSON.stringify(ping)) });
+  assert.strictEqual(pg.status, 200); assert.ok(!pg.body.jobId);
+  const legacy = await request(app).post(api('webhook/hook4?key=hook-secret-9')).send({});
+  assert.strictEqual(legacy.status, 200, JSON.stringify(legacy.body)); assert.strictEqual(legacy.body.deprecated, true);
+  if (legacy.body.jobId) await waitJob(legacy.body.jobId);
+  assert.strictEqual((await request(app).post(api('webhook/hook4')).send({})).status, 401, 'no key and no signature');
 });
