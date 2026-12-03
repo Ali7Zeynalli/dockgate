@@ -6,7 +6,7 @@
 
 const httpError = (code, message, extra = {}) => Object.assign(new Error(message), { statusCode: code, ...extra });
 const BRANCH_RE = /^[\w.][\w./-]{0,99}$/;
-const MAX_IN_THE_WAY_CHECK = 500;
+const MAX_IN_THE_WAY_CHECK = 500; // paths per `git ls-files` call of the in-the-way check (all paths are checked)
 const DOCKGATE_RECORD = /(^|\/)\.dockgate-[^/]*$/;
 
 /** A git error as text, without credentials in URLs. */
@@ -81,15 +81,17 @@ async function localState(git) {
  * a file called data), or a folder where the update adds a file of that name. Returns those paths.
  */
 async function untrackedInTheWay(git, files) {
-  const added = files.filter(f => f.status === 'A').map(f => f.path).slice(0, MAX_IN_THE_WAY_CHECK);
+  const added = files.filter(f => f.status === 'A').map(f => f.path);
   if (!added.length) return [];
   const candidates = new Set();
   for (const p of added) {
     const parts = p.split('/');
     for (let i = 1; i <= parts.length; i++) candidates.add(parts.slice(0, i).join('/'));
   }
-  // one call: the pathspecs list untracked / ignored files AT those paths and INSIDE folders of those names
-  const others = zParts(await git(['ls-files', '--others', '-z', '--', ...candidates]));
+  // the pathspecs list untracked / ignored files AT those paths and INSIDE folders of those names - in batches, so
+  // an update adding thousands of files is checked whole (a file missed here would be overwritten by Force pull)
+  const list = [...candidates], others = [];
+  for (let i = 0; i < list.length; i += MAX_IN_THE_WAY_CHECK) others.push(...zParts(await git(['ls-files', '--others', '-z', '--', ...list.slice(i, i + MAX_IN_THE_WAY_CHECK)])));
   const hit = new Set(others.filter(o => candidates.has(o)));          // a file sits at an added path or a needed folder
   for (const p of added) if (others.some(o => o.startsWith(p + '/'))) hit.add(p); // a folder sits where a file comes
   return [...hit].sort();
@@ -188,6 +190,15 @@ async function switchBranch(git, { branch, fetched, force = false, now }) {
     const p = await preview(git, { fetched });
     if (p.untrackedInTheWay.length) throw httpError(409, `The branch has files that exist here outside Git: ${p.untrackedInTheWay.slice(0, 10).join(', ')} - move them away first`);
     b = await backup(git, now);
+  } else {
+    // `checkout -B` resets a local branch of that name: its own commits (not in the repository) would be dropped
+    // without a backup - refuse; Force backs them up first
+    let local = '';
+    try { local = (await git(['rev-parse', '--verify', '-q', `refs/heads/${branch}`])).trim(); } catch (e) { /* no local branch of that name */ }
+    if (local) {
+      const own = (await git(['rev-list', '--oneline', `${fetched}..${local}`])).trim();
+      if (own) throw httpError(409, `The local branch ${branch} has commits that are not in the repository (${own.split('\n').slice(0, 3).join('; ')}) - use Force to change to it (they are kept in a backup)`);
+    }
   }
   try { await git(['checkout', '-q', ...(force ? ['-f'] : []), '-B', branch, fetched]); }
   catch (e) { throw httpError(409, `Changing to ${branch} was refused: ${gitText(e)}${force ? '' : ' - use Force to replace the changed files (a backup is kept)'}`); }

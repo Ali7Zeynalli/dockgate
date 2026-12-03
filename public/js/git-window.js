@@ -15,10 +15,13 @@
    */
   function gitPreviewView(p) {
     const title = p.switching ? `Change branch ${p.currentBranch || '?'} -> ${p.branch}` : p.target ? `Go back to ${short(p.fetched)}` : `${p.branch}: ${short(p.head)} -> ${short(p.fetched)}`;
-    const forceLoses = [...(p.changedHere || []).map(f => `${f} (changed here)`), ...(p.ahead || []).map(c => `commit ${short(c.hash)} ${c.subject}`)];
+    // going back: the later commits are left out of this copy, not lost - they stay in the repository
+    const forceLoses = [...(p.changedHere || []).map(f => `${f} (changed here)`), ...(p.target ? [] : (p.ahead || []).map(c => `commit ${short(c.hash)} ${c.subject}`))];
     const here = [
       ...(p.changedHere || []).map(f => ({ level: 'warn', text: `${f} - changed here, not committed` })),
-      ...(p.ahead || []).map(c => ({ level: 'warn', text: `commit ${short(c.hash)} ${c.subject} - only in this copy` })),
+      ...(p.ahead || []).map(c => (p.target
+        ? { level: 'info', text: `commit ${short(c.hash)} ${c.subject} - left out by going back (it stays in the repository)` }
+        : { level: 'warn', text: `commit ${short(c.hash)} ${c.subject} - only in this copy` })),
       ...(p.untrackedInTheWay || []).map(f => ({ level: 'bad', text: `${f} - exists here outside Git, the update would write over it` })),
       ...(p.untracked ? [{ level: 'info', text: `${p.untracked} file${p.untracked === 1 ? '' : 's'} outside Git - never touched` }] : []),
     ];

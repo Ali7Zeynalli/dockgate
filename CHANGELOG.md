@@ -2,6 +2,15 @@
 
 ---
 
+## [2.93.105] - 2026-12-03
+
+### Fixed
+- **Changing branch (without Force) reset a local branch of that name.** Its own commits, not in the repository, were dropped without a backup. Such a change is now refused with those commits named; Force changes and keeps them in a backup.
+- **Files in the way of an update were checked only for the first 500 new files.** A file outside Git further down the list could be overwritten by Force pull. Every new file is checked now.
+- *Go back* listed the later commits as "only in this copy" and as lost. They are now shown as left out of this copy - they stay in the repository.
+
+---
+
 ## [2.93.104] - 2026-12-03
 
 ### Fixed

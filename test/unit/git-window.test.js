@@ -60,3 +60,14 @@ test('history row: what happened, the result in words, and what can be done with
   const undo = historyRowText({ mode: 'undo', source: 'button', from_commit: F, to_commit: H, result: 'done' });
   assert.equal(undo.what, 'Undo bbbbbbb -> aaaaaaa'); assert.equal(undo.result, 'files restored'); assert.equal(undo.canGoBack, false);
 });
+
+test('preview view: going back - the later commits are left out (they stay in the repository), not "only in this copy" or lost', () => {
+  const { gitPreviewView } = load();
+  const v = gitPreviewView({ target: 'abc1234', fetched: 'abc1234aaaa', head: 'def5678bbbb', branch: 'main', canPull: false, reason: 'diverged',
+    ahead: [{ hash: 'def5678bbbb', subject: 'new feature' }], changedHere: ['conf.ini'], incoming: [], files: [] });
+  const here = Array.from(v.sections.find(s => s.key === 'here').items);
+  const c = here.find(i => /new feature/.test(i.text));
+  assert.equal(c.level, 'info');
+  assert.match(c.text, /left out by going back \(it stays in the repository\)/);
+  assert.deepEqual(Array.from(v.forceLoses), ['conf.ini (changed here)']);
+});
