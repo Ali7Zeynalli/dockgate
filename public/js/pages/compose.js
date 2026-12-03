@@ -446,7 +446,11 @@ Router.register('compose', async (content, params = {}) => {
   async function render() {
     if (params.project) return renderProject(params.project);
     try {
-      const [projects, swSt] = await Promise.all([API.get('/compose'), API.get('/swarm/status').catch(() => null)]);
+      // Server filter (Deploy Phase 2c-1): this server, or every server's projects (a per-viewer choice, remembered)
+      let serverFilter = 'this';
+      try { serverFilter = localStorage.getItem('dg-projects-server') === 'all' ? 'all' : 'this'; } catch (e) { /* storage blocked: this server */ }
+      const [projects, swSt] = await Promise.all([API.get(serverFilter === 'all' ? '/compose?server=all' : '/compose'), API.get('/swarm/status').catch(() => null)]);
+      const activeName = (Store.get('activeServer') && (Store.get('activeServer').name || Store.get('activeServer').id)) || 'This host';
       window.__swarmActive = !!(swSt && swSt.state === 'active' && swSt.manager); // offers "Move to Swarm..." in the row menu
 
       // Abort if user navigated away / İstifadəçi başqa səhifəyə keçibsə dayandır
@@ -459,7 +463,8 @@ Router.register('compose', async (content, params = {}) => {
       const gitProjects = (projects || []).filter(p => p.isGit || p.deploySource === 'git');
       content.innerHTML = `
         ${UI.header('Projects', `${projects.length} Compose project${projects.length === 1 ? '' : 's'} on this server${gitProjects.length ? `, ${gitProjects.length} from Git` : ''}. Open a stack's ⋯ menu for its files, YAML, terminal and Git actions.`,
-          `<button class="btn btn-secondary btn-sm" id="compose-refresh" title="Refresh">${Icons.refresh}</button>
+          `<select class="input input-sm" id="compose-server-filter" aria-label="Server" title="Which server's projects" style="width:auto"><option value="this"${serverFilter === 'this' ? ' selected' : ''}>This server</option><option value="all"${serverFilter === 'all' ? ' selected' : ''}>All servers</option></select>
+           <button class="btn btn-secondary btn-sm" id="compose-refresh" title="Refresh">${Icons.refresh}</button>
            <button class="btn btn-secondary btn-sm" id="compose-bulk-delete" style="display:none;color:var(--danger)">${Icons.trash} Delete <span id="bulk-count">0</span>...</button>
            <div class="row-menu" style="position:relative;display:inline-block">
              <button class="btn btn-secondary btn-sm row-menu-toggle" id="global-git-btn" title="Git actions for every Git stack on this server">
@@ -478,14 +483,24 @@ Router.register('compose', async (content, params = {}) => {
         ${projects.length === 0 ? `<div class="empty-state"><h3>No stacks yet</h3><p>Deploy one from a compose file, a Git repository, a folder or a template.</p></div>` : `
           <div class="table-wrapper">
             <table>
-              <thead><tr><th style="width:36px;text-align:center"><input type="checkbox" class="bulk-all" aria-label="Select all"></th><th>Stack</th><th>Source</th><th>State</th><th>Services</th><th style="text-align:right">Actions</th></tr></thead>
+              <thead><tr><th style="width:36px;text-align:center"><input type="checkbox" class="bulk-all" aria-label="Select all"></th><th>Stack</th><th>Where</th><th>Source</th><th>State</th><th>Services</th><th style="text-align:right">Actions</th></tr></thead>
               <tbody>
                 ${projects.map(p => {
                   const isGit = !!(p.isGit || p.deploySource === 'git');
+                  if (p.otherServer) {
+                    // another server's project (All servers): from its record - switch to that server to work with it
+                    return `<tr><td></td>
+                      <td class="td-name"><span style="font-weight:600">${escapeHtml(p.name)}</span>${p.workingDir ? `<div class="td-mono text-xs text-muted">${escapeHtml(p.workingDir)}</div>` : ''}</td>
+                      <td class="text-sm">${escapeHtml(window.FilesLive.whereText(p, activeName))}</td>
+                      <td>${isGit ? UI.chip(`git${p.gitInfo && p.gitInfo.branch ? ', ' + escapeHtml(p.gitInfo.branch) : ''}`) : UI.chip(escapeHtml(p.deploySource || 'folder'))}</td>
+                      <td>${UI.pill('off', 'on another server')}</td><td class="text-sm">-</td>
+                      <td><div class="td-actions" style="justify-content:flex-end"><button class="btn btn-xs btn-secondary" data-switch-server="${escapeHtml(p.otherServer.id)}">Switch to ${escapeHtml(p.otherServer.name)}</button></div></td></tr>`;
+                  }
                   const gitBranch = p.gitInfo?.branch || '';
                   return `<tr${isGit ? ` data-gitproj="${escapeHtml(p.name)}"` : ''}>
                   <td style="text-align:center"><input type="checkbox" class="bulk-item" data-proj="${escapeHtml(p.name)}" data-remote="${p.remote ? 1 : ''}" data-adopted="${p.deploySource === 'adopt' ? 1 : ''}"></td>
                   <td class="td-name"><a href="#" data-open-proj="${escapeHtml(p.name)}" style="color:inherit;font-weight:600">${escapeHtml(p.name)}</a>${p.workingDir ? `<div class="td-mono text-xs text-muted" title="${escapeHtml(p.workingDir)}" style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(p.workingDir)}</div>` : ''}</td>
+                  <td class="text-sm">${escapeHtml(window.FilesLive.whereText(p, activeName))}</td>
                   <td>${isGit ? UI.chip(`git${gitBranch ? ', ' + escapeHtml(gitBranch) : ''}`, { title: p.gitInfo?.repoUrl || 'Git' }) : p.deploySource === 'adopt' ? UI.chip('adopted', { title: 'Adopted in place: the compose file lives on the server. Deleting stops and untracks it but never removes your folder.' }) : p.deploySource ? UI.chip(escapeHtml(p.deploySource)) : UI.chip('external', { title: 'Started outside DockGate (docker compose up on the server)' })}</td>
                   <td>${p.swarmPart ? `${UI.pill('info', 'Part on Swarm')}<div class="ui-sub">${escapeHtml(p.swarmPart.services.join(', '))} in stack ${escapeHtml(p.swarmPart.stack)}, ${p.running}/${p.total} here</div>` : p.onSwarm ? `${UI.pill('info', 'Runs on Swarm')}<div class="ui-sub">Swarm > Stacks</div>` : p.total === 0 ? UI.pill('off', 'not deployed') : p.running === p.total ? UI.pill('ok', `${p.running}/${p.total} running`) : p.running > 0 ? UI.pill('warn', `${p.running}/${p.total} running`) : UI.pill('off', 'stopped')}${stackImageNote(p)}</td>
                   <td class="text-sm">${(p.services || []).map(x => escapeHtml(x)).join(', ') || '-'}</td>
@@ -519,6 +534,13 @@ Router.register('compose', async (content, params = {}) => {
 
       renderDeploys();
       document.getElementById('compose-refresh')?.addEventListener('click', render);
+      document.getElementById('compose-server-filter')?.addEventListener('change', (e) => {
+        try { localStorage.setItem('dg-projects-server', e.target.value); } catch (er) { /* storage blocked: the choice lasts until the next render */ }
+        render();
+      });
+      content.querySelectorAll('[data-switch-server]').forEach(b => b.addEventListener('click', async () => {
+        try { if (await window.useServer(b.dataset.switchServer)) render(); } catch (e) { showToast(e.message, 'error'); }
+      }));
       document.getElementById('compose-deploy-wizard')?.addEventListener('click', () => openDeployWizard(remote));
 
       wireActions(projects);

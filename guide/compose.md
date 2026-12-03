@@ -11,11 +11,12 @@ A Compose **stack** (project) is a group of containers started from one `docker-
 | Column | What it shows |
 |---|---|
 | **Stack** | The project name and its folder on the server |
+| **Where** | The project's server and where its files are: *on the server*, *on the host* (`/opt/stacks`), *in DockGate*, or *in DockGate, copied there* |
 | **Source** | *git, branch* (from a repository), *adopted* (a folder taken over on the server), *folder* (deployed by DockGate from the editor, an upload or a template) or *external* (started outside DockGate) |
 | **State** | `2/2 running`, `not deployed`, or **Runs on Swarm** for a project moved to Swarm |
 | **Services** | The services in the compose file |
 
-The buttons above the list: **↻** reloads it, **Git ▾** (shown when there are Git stacks) has **Update all from Git...**: every Git stack of the server is previewed and the ones that can move forward are pulled (the others say why - open them to decide), and **New project** adds a new one.
+The buttons above the list: **This server / All servers** - *All servers* also lists the projects DockGate keeps on your other servers (from its records, with **Switch to <server>** to work with one), **↻** reloads it, **Git ▾** (shown when there are Git stacks) has **Update all from Git...**: every Git stack of the server is previewed and the ones that can move forward are pulled (the others say why - open them to decide), and **New project** adds a new one.
 
 Click a stack's **name** (or **⋯ > Open the stack**) to open its page. The row's **⋯** keeps only the everyday actions: Up, Restart, Rebuild, Update from Git, Down, Delete.
 

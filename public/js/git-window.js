@@ -56,7 +56,7 @@
     } else if (r.result === 'skipped') result = `skipped: ${r.message || ''}`;
     else result = `failed: ${r.message || ''}`;
     return {
-      what, result, source: SOURCE[r.source] || r.source || '',
+      what, result, source: `${SOURCE[r.source] || r.source || ''}${r.user ? ` by ${r.user}` : ''}`, // who ran it (2c)
       canUndo: r.result === 'done' && !!r.backup_branch,
       canGoBack: r.result === 'done' && !!r.from_commit && r.mode !== 'undo',
     };

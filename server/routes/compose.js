@@ -334,6 +334,22 @@ router.get('/', async (req, res) => {
     // Where each project's files live and where Move files can take them (Deploy Phase 2b)
     for (const p of list) { if (validateProjectName(p.name)) p.filesLive = filesLiveOf(p.name); }
 
+    // Deploy Phase 2c-1: the projects table follows the records; ?server=all adds the other servers' projects (from
+    // their records - no container state, the page offers to switch to that server)
+    let rows = [];
+    try { rows = require('../projects-index').refresh(); } catch (e) { console.warn('[projects-index]', e.message); }
+    if (req.query.server === 'all') {
+      const here = activeId || 'local';
+      const names = {};
+      for (const r of rows) {
+        if (r.server_id === here) continue;
+        if (!(r.server_id in names)) { const s = r.server_id === 'local' ? null : require('../db').stmts.getServer.get(r.server_id); names[r.server_id] = r.server_id === 'local' ? 'This DockGate host' : ((s && (s.name || s.host)) || r.server_id); }
+        list.push({ name: r.name, otherServer: { id: r.server_id, name: names[r.server_id] }, workingDir: r.folder, configFiles: r.compose_file || '', services: [], running: 0, stopped: 0, total: 0,
+          remote: r.mode === 'remote', deploySource: r.source || 'folder', isGit: !!r.repo_url, gitInfo: r.repo_url ? { repoUrl: r.repo_url, branch: r.branch || '', deployedCommit: String(r.deployed_commit || '').slice(0, 7) } : undefined,
+          filesLive: { place: r.place, remote: r.mode === 'remote', folder: r.place === 'dockgate' && r.local_dir ? r.local_dir : r.folder, ...(r.mirror_root ? { serverFolder: r.mirror_root } : {}), move: null } });
+      }
+    }
+
     res.json(list);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -2238,7 +2254,7 @@ async function streamGitChanges(job, dir, meta) {
  * its own changes stops the job with engineUpdate's 409 text. Local projects always run on the local daemon, whatever
  * server the header has (webhooks and schedules call this too).
  */
-function gitRedeployJob(project, reqIp, { force = false, source = 'button', mirror = undefined } = {}) {
+function gitRedeployJob(project, reqIp, { force = false, source = 'button', mirror = undefined, user = null } = {}) {
   const meta = readGitMeta(project);
   if (!meta) { const e = new Error('Not a Git-managed project'); e.statusCode = 400; throw e; }
   const release = takeGitLock(meta.serverId || 'local', project); // 409 when an update of this stack is running
@@ -2258,7 +2274,7 @@ function gitRedeployJob(project, reqIp, { force = false, source = 'button', mirr
 
       job.phase = 'pull';
       if (force) jobLog(job, 'Force sync: tracked files changed on the server are replaced by the repository version; untracked files (.env, data) stay.\n');
-      const { before, after, historyId } = await engineUpdate(project, ctx, { force, source, ip: reqIp, haveLock: true, log: (m) => jobLog(job, (server ? `[${server.host}] ` : '') + m) });
+      const { before, after, historyId } = await engineUpdate(project, ctx, { force, source, ip: reqIp, user, haveLock: true, log: (m) => jobLog(job, (server ? `[${server.host}] ` : '') + m) });
       job.gitHistoryId = historyId;
       await logGitChanges(job, ctx.server, ctx.repoRoot, before, after, ctx.keyId);
       const dm = readDeployMeta(project);
@@ -2844,7 +2860,7 @@ router.post('/:project/git-pull', async (req, res) => {
     const keyId = ctx.keyId || null;
     const force = req.body && (req.body.force === true || req.body.force === '1');
     // files only: the engine records checkoutCommit and the history row; deployedCommit stays for a real deploy
-    const { before, after } = await engineUpdate(project, ctx, { force, source: 'button', ip: req.ip });
+    const { before, after } = await engineUpdate(project, ctx, { force, source: 'button', ip: req.ip, user: req.userId });
     invalidateExternalGit(project);
 
     let changed = [], commits = [];
@@ -2992,6 +3008,7 @@ function gitHistoryAdd(ctx, project, row) {
     from_commit: row.from || null, to_commit: row.to || null, files: row.files ? JSON.stringify(row.files.slice(0, 500)) : null, result: row.result,
     message: row.message ? String(row.message).slice(0, 1000) : null, backup_branch: (row.backup && row.backup.branch) || null, backup_patch: (row.backup && row.backup.patch) || null,
     deploy: row.deploy || null, source_ip: row.ip || null, created_at: Date.now() });
+  if (row.user) stmts.setGitUpdateUser.run(String(row.user).slice(0, 100), r.lastInsertRowid); // who ran it (a button; not a webhook / schedule)
   return r.lastInsertRowid;
 }
 
@@ -3039,11 +3056,11 @@ const gitRouteError = (res, err, ctx) => res.status(err.statusCode || 500).json(
  * real change or refusal (an update with nothing new writes none). A refusal throws 409 with { skipped: true }.
  * Returns { before, after, changed, backup, historyId }.
  */
-async function engineUpdate(project, ctx, { force = false, source = 'button', ip = null, log = () => {}, haveLock = false } = {}) {
+async function engineUpdate(project, ctx, { force = false, source = 'button', ip = null, user = null, log = () => {}, haveLock = false } = {}) {
   const release = haveLock ? () => {} : takeGitLock(ctx.serverId, project);
-  try { return await engineUpdateLocked(project, ctx, { force, source, ip, log }); } finally { release(); }
+  try { return await engineUpdateLocked(project, ctx, { force, source, ip, user, log }); } finally { release(); }
 }
-async function engineUpdateLocked(project, ctx, { force, source, ip, log }) {
+async function engineUpdateLocked(project, ctx, { force, source, ip, user, log }) {
   if (source !== 'button') {
     const h = gitHoldOf(ctx.serverId, project);
     if (h) throw Object.assign(new Error(heldMessage(h)), { statusCode: 409, skipped: true, held: true }); // no history row: it would repeat every run
@@ -3060,13 +3077,13 @@ async function engineUpdateLocked(project, ctx, { force, source, ip, log }) {
     // their Undo stay in reach of the Git tab
     const last = require('../db').stmts.getGitUpdates.get(ctx.serverId || 'local', project, 1);
     const same = last && last.result === 'skipped' && last.from_commit === p.head && last.to_commit === fetched && last.message === p.reason;
-    const historyId = same ? last.id : gitHistoryAdd(ctx, project, { mode: 'pull', source, branch, from: p.head, to: fetched, files: p.files, result: 'skipped', message: p.reason, ip });
+    const historyId = same ? last.id : gitHistoryAdd(ctx, project, { mode: 'pull', source, branch, from: p.head, to: fetched, files: p.files, result: 'skipped', message: p.reason, ip, user });
     throw Object.assign(new Error(message), { statusCode: 409, skipped: true, diverged: true, historyId });
   }
   log(force ? `$ force pull ${branch} -> ${fetched.slice(0, 7)} (backup first)\n` : `$ pull ${branch} -> ${fetched.slice(0, 7)} (fast-forward)\n`);
   const r = force ? await GE.forcePull(git, { target: fetched }) : await GE.pull(git, { fetched });
   if (r.backup) log(`Backup: branch ${r.backup.branch}${r.backup.patch ? `, uncommitted changes in ${r.backup.patch}` : ''}\n`);
-  const historyId = gitHistoryAdd(ctx, project, { mode: force ? 'force' : 'pull', source, branch, from: r.before, to: r.after, files: p.files, result: 'done', backup: r.backup, ip });
+  const historyId = gitHistoryAdd(ctx, project, { mode: force ? 'force' : 'pull', source, branch, from: r.before, to: r.after, files: p.files, result: 'done', backup: r.backup, ip, user });
   if (ctx.type === 'managed') writeManagedGitMeta(project, { checkoutCommit: r.after });
   if (source === 'button') clearGitHold(ctx, project); // updated by hand: no longer held
   return { before: r.before, after: r.after, changed: r.before !== r.after, backup: r.backup || null, historyId };
@@ -3160,7 +3177,7 @@ router.post('/:project/git/update', async (req, res) => {
         if (ctx.type === 'managed') writeManagedGitMeta(project, { checkoutCommit: r.after, ...(pv.switching ? { branch: pv.branch } : {}) });
         if (kind === 'back') setGitHold(ctx, project, r.after, 'Go back'); else clearGitHold(ctx, project);
         setStep(job, 'update', 'done');
-        hid = gitHistoryAdd(ctx, project, { mode: kind, branch: pv.branch, from: r.before, to: r.after, files: pv.files, result: 'done', backup: r.backup, deploy: redeploy ? 'running' : null, ip: req.ip });
+        hid = gitHistoryAdd(ctx, project, { mode: kind, branch: pv.branch, from: r.before, to: r.after, files: pv.files, result: 'done', backup: r.backup, deploy: redeploy ? 'running' : null, ip: req.ip, user: req.userId });
         logAction({ req, resourceId: project, resourceType: 'compose', resourceName: project, action: `git-${kind}`, details: { from: r.before, to: r.after, backup: r.backup ? r.backup.branch : undefined } });
         if (redeploy) {
           setStep(job, 'up', 'running'); job.phase = 'up';
@@ -3173,7 +3190,7 @@ router.post('/:project/git/update', async (req, res) => {
         job.status = 'done'; job.phase = 'done'; job.result = { before: r.before, after: r.after, historyId: hid }; jobLog(job, '\n✓ Done'); job.finishedAt = Date.now();
       } catch (err) {
         const msg = redactToken(String(err.message || err), ctx.token);
-        if (!hid) gitHistoryAdd(ctx, project, { mode: kind, branch: pv.branch, from: pv.head, to: pv.fetched, files: pv.files, result: 'error', message: msg, ip: req.ip });
+        if (!hid) gitHistoryAdd(ctx, project, { mode: kind, branch: pv.branch, from: pv.head, to: pv.fetched, files: pv.files, result: 'error', message: msg, ip: req.ip, user: req.userId });
         const cur = (job.steps || []).find(st => st.status === 'running'); if (cur) cur.status = 'failed';
         job.status = 'error'; job.phase = 'error'; job.error = msg; jobLog(job, '\n✗ ' + msg); job.finishedAt = Date.now();
       } finally { release(); }
@@ -3210,7 +3227,7 @@ router.post('/:project/git/undo', async (req, res) => {
         setGitHold(ctx, project, r.after, `Undo of update #${row.id}`);
         setStep(job, 'update', 'done');
         if (r.backup) jobLog(job, `What the copy had before the undo: branch ${r.backup.branch}${r.backup.patch ? `, uncommitted changes in ${r.backup.patch}` : ''}\n`);
-        hid = gitHistoryAdd(ctx, project, { mode: 'undo', branch: row.branch, from: r.before, to: r.after, result: 'done', message: `undo of update #${row.id}`, backup: r.backup, deploy: redeploy ? 'running' : null, ip: req.ip });
+        hid = gitHistoryAdd(ctx, project, { mode: 'undo', branch: row.branch, from: r.before, to: r.after, result: 'done', message: `undo of update #${row.id}`, backup: r.backup, deploy: redeploy ? 'running' : null, ip: req.ip, user: req.userId });
         logAction({ req, resourceId: project, resourceType: 'compose', resourceName: project, action: 'git-undo', details: { of: row.id, to: r.after } });
         if (redeploy) {
           setStep(job, 'up', 'running'); job.phase = 'up';
@@ -3223,7 +3240,7 @@ router.post('/:project/git/undo', async (req, res) => {
         job.status = 'done'; job.phase = 'done'; job.result = { after: r.after, historyId: hid }; jobLog(job, '\n✓ Done'); job.finishedAt = Date.now();
       } catch (err) {
         const msg = redactToken(String(err.message || err), ctx.token);
-        if (!hid) gitHistoryAdd(ctx, project, { mode: 'undo', branch: row.branch, result: 'error', message: msg, ip: req.ip });
+        if (!hid) gitHistoryAdd(ctx, project, { mode: 'undo', branch: row.branch, result: 'error', message: msg, ip: req.ip, user: req.userId });
         const cur = (job.steps || []).find(st => st.status === 'running'); if (cur) cur.status = 'failed';
         job.status = 'error'; job.phase = 'error'; job.error = msg; jobLog(job, '\n✗ ' + msg); job.finishedAt = Date.now();
       } finally { release(); }
@@ -3255,7 +3272,7 @@ router.post('/:project/git-sync', async (req, res) => {
     if (ctx.type === 'managed') {
       const choice = (req.body || {}).mirror;
       if (ctx.mirror) { try { await mirrorPrecheck(project, choice); } catch (err) { return res.status(err.statusCode || 500).json(errorBody(err)); } }
-      const job = gitRedeployJob(project, req.ip, { force, source: 'button', mirror: choice });
+      const job = gitRedeployJob(project, req.ip, { force, source: 'button', mirror: choice, user: req.userId });
       logAction({ req, resourceId: project, resourceType: 'compose', resourceName: project, action: force ? 'force-git-sync' : 'git-sync' });
       return res.json({ jobId: job.id, project });
     }
@@ -3385,7 +3402,7 @@ router.post('/git-pull-all', async (req, res) => {
         const root = ctx.repoRoot;
         const keyId = ctx.keyId || null;
         // Pull all never forces: a project that can not move forward is reported (and recorded as skipped)
-        const { before, after } = await engineUpdate(gp.name, ctx, { force: false, source: 'pull-all', ip: req.ip });
+        const { before, after } = await engineUpdate(gp.name, ctx, { force: false, source: 'pull-all', ip: req.ip, user: req.userId });
         invalidateExternalGit(gp.name);
 
         // Collect changed files and commits (like single-project pull)

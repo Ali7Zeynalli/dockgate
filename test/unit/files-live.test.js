@@ -46,3 +46,12 @@ test('canUpdateFromFolder: a folder project on the server yes; one kept in DockG
   assert.equal(FilesLive.canUpdateFromFolder({ deploySource: 'folder', filesLive: { place: 'dockgate', remote: true } }), false);
   assert.equal(FilesLive.canUpdateFromFolder({ deploySource: 'git' }), false);
 });
+
+test('2c: the Where column - the server and where the files are, short', () => {
+  const { FilesLive } = load();
+  assert.equal(FilesLive.whereText({ filesLive: { place: 'server', remote: true } }, 'Server A'), 'Server A · on the server');
+  assert.equal(FilesLive.whereText({ filesLive: { place: 'dockgate', remote: true } }, 'Server A'), 'Server A · in DockGate, copied there');
+  assert.equal(FilesLive.whereText({ otherServer: { id: 'b', name: 'Server B' }, filesLive: { place: 'server', remote: false } }, 'Server A'), 'Server B · on the host');
+  assert.equal(FilesLive.whereText({ filesLive: { place: 'dockgate', remote: false } }, 'This host'), 'This host · in DockGate');
+  assert.equal(FilesLive.whereText({}, 'This host'), 'This host');
+});

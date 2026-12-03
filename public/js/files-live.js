@@ -65,5 +65,14 @@
     return !!p && p.deploySource === 'folder' && !(p.filesLive && p.filesLive.place === 'dockgate' && p.filesLive.remote);
   }
 
-  window.FilesLive = { driftText, describe, moveText, askDrift, openMove, canUpdateFromFolder };
+  /** The projects list's Where column (Deploy Phase 2c-1): the project's server, then where its files are. */
+  function whereText(p, currentServerName) {
+    const server = (p && p.otherServer && p.otherServer.name) || currentServerName || '';
+    const fl = p && p.filesLive;
+    if (!fl) return server;
+    const files = fl.place === 'dockgate' ? (fl.remote ? 'in DockGate, copied there' : 'in DockGate') : fl.place === 'server' ? (fl.remote ? 'on the server' : 'on the host') : 'own folder';
+    return `${server} · ${files}`;
+  }
+
+  window.FilesLive = { driftText, describe, moveText, askDrift, openMove, canUpdateFromFolder, whereText };
 })();
