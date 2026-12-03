@@ -37,7 +37,7 @@ Edit, remove and Docker access of a server are in its console -> **Settings**. A
 
 ## Users
 
-Every user that can log in, on every SSH server, in one table: users as rows, servers as columns. A cell shows the **role** the user's rights match (Admin, Developer, Logs reader, SFTP only, or Custom), **locked**, how many SSH keys it has, and **DockGate** for the user DockGate connects as. **-** means there is no such user on that server. Change one user on its own server in **Server > Security > Users & keys**.
+The users that can log in on a server: choose the server above the table (the page remembers it); each user's **role**, whether it is **locked**, its SSH keys and **DockGate** for the user DockGate connects as. **Compare all servers** shows every server side by side instead: users as rows, servers as columns. A cell shows the **role** the user's rights match (Admin, Developer, Logs reader, SFTP only, or Custom), **locked**, how many SSH keys it has, and **DockGate** for the user DockGate connects as. **-** means there is no such user on that server. Change one user on its own server in **Server > Security > Users & keys**.
 
 Readable servers come first. A server with an **access password** that this session has not typed shows **locked** and is neither read nor changed (**Open server** asks for the password); a server that cannot be reached shows **unreadable** with the reason. The others still work.
 

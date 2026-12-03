@@ -26,6 +26,20 @@ function buildUserMatrix(servers) {
   return { columns, rows };
 }
 
+/** The users of one server for its table: root first, then by name; [] for a server that was not read. */
+function fleetServerRows(server) {
+  if (!server || server.status !== 'ok') return [];
+  return [...server.users].sort((a, b) => (a.name === 'root' ? -1 : b.name === 'root' ? 1 : a.name.localeCompare(b.name)))
+    .map(u => ({ name: u.name, role: roleOf(u), locked: !!u.locked, keys: u.keys.length, isConnection: !!u.isConnection }));
+}
+
+/** The server the page opens with: the one chosen last when it is still there, else the first readable, else the first. */
+function pickFleetServer(servers, last) {
+  if (!servers || !servers.length) return null;
+  if (last && servers.some(s => s.id === last)) return last;
+  return (servers.find(s => s.status === 'ok') || servers[0]).id;
+}
+
 /** One per-server / per-target result of a fleet key change, in a few words. */
 function fleetResultText(r) {
   switch (r.status) {
@@ -57,27 +71,53 @@ function fleetColumnHead(c) {
   return escapeHtml(c.name);
 }
 
+// The page: one server at a time (chosen above the table, remembered in this browser) - or every server side by side
+// with "Compare all servers". Users changed on a server: Server Console > Security > Users & keys.
+const FLEET_PICK_KEY = 'dg-fleet-users-server', FLEET_ALL_KEY = 'dg-fleet-users-all';
+const fleetPref = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } return null; };
+
 async function renderFleetUsersInto(el) {
   el.innerHTML = '<div class="skeleton" style="height:160px;width:100%"></div>';
   let d;
   try { d = await API.get('/fleet-users'); } catch (e) { el.innerHTML = UI.errorState(e, { title: 'Users on your servers could not be read' }); return; }
-  const m = buildUserMatrix(d.servers || []);
+  const servers = d.servers || [];
   const reload = () => renderFleetUsersInto(el);
-  const notes = m.columns.filter(c => c.status !== 'ok').map(c => c.status === 'locked'
-    ? `<div class="insight-card warning" style="margin-top:8px"><div><b>${escapeHtml(c.name)}</b> has an access password - type it once in this session to include it. ${UI.btn('Open server', `data-open="${escapeHtml(c.id)}"`)}</div></div>`
-    : `<div class="insight-card danger" style="margin-top:8px"><div><b>${escapeHtml(c.name)}</b> could not be read: ${escapeHtml(c.error)}</div></div>`).join('');
-  el.innerHTML = `<div class="ui-page">
-    ${UI.header('', 'Every user that can log in, on every server: the role its rights match, whether it is locked and how many SSH keys it has ("-" = no such user there). Change one user on its server: Server Console > Security > Users & keys.',
-      `${UI.btn('Add a key...', 'data-fl-add', 'btn-primary')} ${UI.btn('Remove a key...', 'data-fl-remove', 'btn-danger')} ${UI.btn('Refresh', 'data-fl-refresh')}`)}
-    ${m.columns.length ? UI.table([{ label: 'User' }, ...m.columns.map(c => ({ label: fleetColumnHead(c) }))],
+  let pick = pickFleetServer(servers, fleetPref(FLEET_PICK_KEY));
+  let all = fleetPref(FLEET_ALL_KEY) === '1';
+  const statusText = (s) => (s.status === 'locked' ? ' - needs its access password' : s.status === 'error' ? ' - could not be read' : ` - ${s.users.length} user${s.users.length === 1 ? '' : 's'}`);
+  const draw = () => {
+    const m = buildUserMatrix(servers);
+    const cur = servers.find(s => s.id === pick);
+    const notes = (all ? m.columns : (cur ? [{ id: cur.id, name: cur.name, status: cur.status, error: cur.error || '' }] : [])).filter(c => c.status !== 'ok').map(c => c.status === 'locked'
+      ? `<div class="insight-card warning" style="margin-top:8px"><div><b>${escapeHtml(c.name)}</b> has an access password - type it once in this session to include it. ${UI.btn('Open server', `data-open="${escapeHtml(c.id)}"`)}</div></div>`
+      : `<div class="insight-card danger" style="margin-top:8px"><div><b>${escapeHtml(c.name)}</b> could not be read: ${escapeHtml(c.error)}</div></div>`).join('');
+    const one = cur && cur.status === 'ok'
+      ? UI.table([{ label: 'User' }, { label: 'Role' }, { label: 'Locked' }, { label: 'SSH keys' }], fleetServerRows(cur).map(r => ({ cells: [
+        `<b>${escapeHtml(r.name)}</b>${r.isConnection ? ' ' + UI.pill('info', 'DockGate') : ''}`,
+        escapeHtml(r.role === null ? 'root' : (ROLES[r.role] ? ROLES[r.role].label : 'Custom')),
+        r.locked ? UI.pill('bad', 'locked') : '<span class="ui-sub">no</span>',
+        String(r.keys),
+      ] })), { empty: 'No user can log in on this server.', minWidth: 0 }) : '';
+    const matrix = m.columns.length ? UI.table([{ label: 'User' }, ...m.columns.map(c => ({ label: fleetColumnHead(c) }))],
       m.rows.map(r => ({ cells: [`<b>${escapeHtml(r.name)}</b>`, ...m.columns.map(c => fleetCellHtml(r.cells[c.id]))] })),
-      { empty: 'No readable server.', minWidth: 240 + 160 * m.columns.length }) : '<div class="text-sm text-muted">No SSH servers yet - add one under Servers.</div>'}
-    ${notes}
-  </div>`;
-  el.querySelector('[data-fl-refresh]').onclick = reload;
-  el.querySelector('[data-fl-add]').onclick = () => openFleetAddKey(d.servers || [], reload);
-  el.querySelector('[data-fl-remove]').onclick = () => openFleetRemoveKey(reload);
-  el.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click', () => Router.navigate('server-console', { id: b.dataset.open })));
+      { empty: 'No readable server.', minWidth: 240 + 160 * m.columns.length }) : '';
+    el.innerHTML = `<div class="ui-page">
+      ${UI.header('', all ? 'Every server side by side: a user per row, a server per column ("-" = no such user there).' : 'The users that can log in on a server: the role its rights match, whether it is locked and how many SSH keys it has. Change one: Server Console > Security > Users & keys.',
+        `${UI.btn('Add a key...', 'data-fl-add', 'btn-primary')} ${UI.btn('Remove a key...', 'data-fl-remove', 'btn-danger')} ${UI.btn('Refresh', 'data-fl-refresh')}`)}
+      ${servers.length ? `<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+        ${all ? '' : `<label class="ui-field" style="margin:0;min-width:260px"><span class="ui-label">Server</span><select class="select" data-fl-pick>${servers.map(s => `<option value="${escapeHtml(s.id)}" ${s.id === pick ? 'selected' : ''}>${escapeHtml(s.name)}${escapeHtml(statusText(s))}</option>`).join('')}</select></label>`}
+        <label class="text-sm" style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-fl-all ${all ? 'checked' : ''}> Compare all servers</label>
+      </div>
+      ${all ? matrix : one}${notes}` : '<div class="text-sm text-muted">No SSH servers yet - add one under Servers.</div>'}
+    </div>`;
+    el.querySelector('[data-fl-refresh]').onclick = reload;
+    el.querySelector('[data-fl-add]').onclick = () => openFleetAddKey(servers, reload);
+    el.querySelector('[data-fl-remove]').onclick = () => openFleetRemoveKey(reload);
+    el.querySelector('[data-fl-pick]')?.addEventListener('change', (e) => { pick = e.target.value; fleetPref(FLEET_PICK_KEY, pick); draw(); });
+    el.querySelector('[data-fl-all]')?.addEventListener('change', (e) => { all = e.target.checked; fleetPref(FLEET_ALL_KEY, all ? '1' : '0'); draw(); });
+    el.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click', () => Router.navigate('server-console', { id: b.dataset.open })));
+  };
+  draw();
 }
 
 function openFleetAddKey(servers, reload) {
