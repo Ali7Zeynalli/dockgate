@@ -263,5 +263,20 @@
     return (git && git.gitError) || "DockGate can not read this stack's Git checkout (its folder may be gone, or git on the server refused it)";
   }
 
-  window.GitWindow = { open, openAll, gitPreviewView, historyRowText, updateOne, needsAccess, gitReadProblem };
+  /**
+   * Under an SSH key choice: says when the key is already connected to another GitHub repository (GitHub takes one
+   * deploy key into one repository only) - el gets the text, or is emptied. project: the project itself, not counted.
+   */
+  let keyCheck = 0;
+  async function keyUsageNote(el, keyId, repoUrl, project) {
+    if (!el) return;
+    const mine = ++keyCheck;
+    if (!keyId || !String(repoUrl || '').trim()) { el.textContent = ''; return; }
+    try {
+      const r = await API.get(`/compose/key-usages?key=${encodeURIComponent(keyId)}&repo=${encodeURIComponent(repoUrl)}${project ? `&project=${encodeURIComponent(project)}` : ''}`);
+      if (mine === keyCheck) el.textContent = r.message || '';
+    } catch (e) { if (mine === keyCheck) el.textContent = ''; } // the note is a hint: the deploy itself says what is wrong
+  }
+
+  window.GitWindow = { open, openAll, gitPreviewView, historyRowText, updateOne, needsAccess, gitReadProblem, keyUsageNote };
 })();

@@ -33,13 +33,16 @@ window.GitConnect = (() => {
         <div style="display:flex;gap:10px;flex-wrap:wrap">
           <label class="ui-field" style="flex:1;min-width:200px"><span class="ui-label">Access</span><select class="select" data-auth><option value="token">Public, or an access token</option><option value="key"${st.auth?.keyId ? ' selected' : ''}>Deploy key (SSH key from DockGate)</option></select></label>
           <label class="ui-field" style="flex:1;min-width:200px" data-tokrow><span class="ui-label">Access token (private repository)</span><input class="input" type="password" data-token autocomplete="new-password" placeholder="read access is enough to connect"></label>
-          <label class="ui-field" style="flex:1;min-width:200px;display:none" data-keyrow><span class="ui-label">SSH key</span>${keys.length ? `<select class="select" data-key>${keys.map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}</select>` : '<span class="ui-sub" style="color:var(--warning)">No keys yet - add one in Servers > SSH keys</span>'}</label>
+          <label class="ui-field" style="flex:1;min-width:200px;display:none" data-keyrow><span class="ui-label">SSH key</span>${keys.length ? `<select class="select" data-key>${keys.map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}</select><div class="ui-sub" data-key-used style="color:var(--warning);margin-top:4px"></div>` : '<span class="ui-sub" style="color:var(--warning)">No keys yet - add one in Servers > SSH keys</span>'}</label>
         </div>
         ${where.project ? `<label class="ui-field"><span class="ui-label">Which folder is the top of the repository?</span><select class="select" data-up><option value="0">The project's folder (the compose file is at the top of the repository)</option><option value="1">One folder up (the compose file is in a subfolder of the repository)</option><option value="2">Two folders up</option></select></label>` : ''}
         ${errHtml}
         <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn btn-secondary" data-cancel>Cancel</button><button class="btn btn-primary" data-check>Check access</button></div>
         <div data-res></div>`;
       const sel = box.querySelector('[data-auth]');
+      // the chosen key on another GitHub repository: said before Connect (one deploy key = one repository on GitHub)
+      const keyUsed = () => window.GitWindow && window.GitWindow.keyUsageNote(box.querySelector('[data-key-used]'), sel.value === 'key' ? (box.querySelector('[data-key]') || {}).value : '', box.querySelector('[data-url]').value.trim(), where.project || '');
+      box.querySelector('[data-key]')?.addEventListener('change', keyUsed); box.querySelector('[data-url]').addEventListener('change', keyUsed); sel.addEventListener('change', keyUsed);
       const flip = () => { const k = sel.value === 'key'; box.querySelector('[data-tokrow]').style.display = k ? 'none' : ''; box.querySelector('[data-keyrow]').style.display = k ? '' : 'none'; box.querySelector('[data-url]').placeholder = k ? 'git@github.com:owner/repo.git' : 'https://github.com/owner/repo'; };
       sel.onchange = flip; flip();
       if (box.querySelector('[data-up]')) box.querySelector('[data-up]').value = String(st.rootUp);

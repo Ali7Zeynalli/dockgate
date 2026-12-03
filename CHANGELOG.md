@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.139] - 2026-12-03
+
+### Added
+- **DockGate says where an SSH key is connected already.** GitHub takes one SSH key as a deploy key into one repository only, so a key of the store chosen for a second GitHub repository is refused (*Permission denied (publickey)*). Where a key is chosen - Deploy from Git, Connect to Git, Git > Access... - and when git is refused with it, DockGate now names the projects and repositories the key is connected to and says to choose or create another key, or use a token. (A key on a GitHub account works everywhere, so this is a note, not a refusal; GitLab, Bitbucket and Gitea are not affected.)
+
+---
+
 ## [2.93.138] - 2026-12-03
 
 ### Fixed
