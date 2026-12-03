@@ -446,3 +446,85 @@ test('this host, DockGate as root: git runs as the owner of a checkout that belo
   assert.strictEqual(fs.statSync(path.join(dir, '.git', 'index')).uid, 1000, 'what git wrote belongs to the owner, not root');
   assert.strictEqual(fs.statSync(path.join(dir, 'app.txt')).uid, 1000);
 });
+
+// ---------------------------------------------------------------- a project whose folder is gone; old records
+function goneProject(name, { extraFile = false } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-gw-gone-'));
+  const bare = path.join(root, 'r.git'), src = path.join(root, 'src'), dir = path.join(root, 'app');
+  sh(root, `git init -q --bare ${bare} && git init -q ${src}`);
+  fs.writeFileSync(path.join(src, 'docker-compose.yml'), YAML);
+  sh(src, `${G} add -A && ${G} commit -qm one && git branch -M main && git push -q ${bare} main && git clone -q file://${bare} ${dir}`);
+  const rec = path.join(COMPOSE_DIR, name); fs.mkdirSync(rec, { recursive: true });
+  fs.writeFileSync(path.join(rec, '.dockgate-git.json'), JSON.stringify({ repoUrl: `file://${bare}`, branch: 'main', serverId: 'local', deployMode: 'local', localDir: dir, composeFile: 'docker-compose.yml' }));
+  fs.writeFileSync(path.join(rec, '.dockgate-deploy.json'), JSON.stringify({ mode: 'local', serverId: 'local', workingDir: dir, composeFile: 'docker-compose.yml', source: 'git' }));
+  if (extraFile) fs.writeFileSync(path.join(rec, 'notes.txt'), 'kept here');
+  fs.rmSync(dir, { recursive: true, force: true }); // deleted outside DockGate
+  return { rec, dir };
+}
+
+test('a project whose folder is gone says so - in the window and on its Git card', async () => {
+  const g = goneProject('gwgone1');
+  const pv = await request(app).post(api('gwgone1/git/preview')).send({});
+  assert.ok(pv.status >= 400, JSON.stringify(pv.body));
+  assert.match(pv.body.error, /not there any more/);
+  assert.ok(pv.body.error.includes(g.dir), pv.body.error);
+  const info = (await request(app).get(api('gwgone1/git'))).body;
+  assert.strictEqual(info.folderGone, true, JSON.stringify(info));
+  assert.match(info.gitError, /not there any more/);
+  const ds = require('../../server/docker'), orig = ds.listComposeProjects;
+  ds.listComposeProjects = async () => [];
+  let list; try { list = (await request(app).get('/api/compose')).body; } finally { ds.listComposeProjects = orig; }
+  assert.strictEqual(list.find(p => p.name === 'gwgone1').folderGone, true, 'the list row says so too');
+});
+
+test('old records: the check lists projects whose folder is gone; removing keeps a copy and touches nothing else', async () => {
+  const ds = require('../../server/docker'), orig = ds.listComposeProjects;
+  ds.listComposeProjects = async () => [];
+  const GA = require('../../server/git-access');
+  try {
+    goneProject('gwgone2'); goneProject('gwgone3', { extraFile: true });
+    GA.set('local', 'gwgone2', { method: 'token', token: 'tok-GONE-1', host: 'git.example.invalid' });
+    const alive = managed('gwalive');
+    const chk = await request(app).get(api('stale?server=local'));
+    assert.strictEqual(chk.status, 200, JSON.stringify(chk.body));
+    const byName = Object.fromEntries(chk.body.records.map(r => [r.project, r]));
+    assert.strictEqual(byName.gwgone2.state, 'gone');
+    assert.strictEqual(byName.gwalive && byName.gwalive.state, 'stopped', 'a project with its folder but no containers: shown for a look, not to remove');
+    const rm = await request(app).post(api('stale/remove')).send({ server: 'local', projects: ['gwgone2', 'gwgone3', 'gwalive'] });
+    assert.strictEqual(rm.status, 200, JSON.stringify(rm.body));
+    assert.deepStrictEqual(rm.body.removed, ['gwgone2']);
+    assert.deepStrictEqual(rm.body.refused.map(x => x.project).sort(), ['gwalive', 'gwgone3']);
+    assert.ok(!fs.existsSync(path.join(COMPOSE_DIR, 'gwgone2')), 'its record is gone');
+    assert.ok(fs.existsSync(path.join(COMPOSE_DIR, 'gwgone3', 'notes.txt')), 'DockGate\'s folder with other files stays');
+    assert.ok(fs.existsSync(alive.dir), 'a live project stays');
+    assert.strictEqual(GA.get('local', 'gwgone2').token, '', 'its saved token went too');
+    assert.ok(fs.existsSync(path.join(rm.body.backup, 'gwgone2', '.dockgate-git.json')), 'a copy of the record is kept');
+  } finally { ds.listComposeProjects = orig; }
+});
+
+test('old records on an SSH server: one call asks for every folder; a folder gone but still with containers is not removed', async () => {
+  const { db } = require('../../server/db');
+  db.prepare("INSERT OR REPLACE INTO servers (id, type, host, port, username) VALUES ('srvst', 'ssh', '127.0.0.1', 22, 'deploy')").run();
+  for (const [name, folder] of [['stgone', '/home/deploy/gone'], ['strun', '/home/deploy/run'], ['stok', '/home/deploy/ok']]) {
+    fs.mkdirSync(path.join(COMPOSE_DIR, name), { recursive: true });
+    fs.writeFileSync(path.join(COMPOSE_DIR, name, '.dockgate-deploy.json'), JSON.stringify({ mode: 'remote', serverId: 'srvst', remotePath: folder, composeFile: 'docker-compose.yml', source: 'folder' }));
+  }
+  const RC = require('../../server/remote-compose'), orig = RC.execRemote, cmds = [];
+  RC.execRemote = async (_s, cmd) => {
+    cmds.push(cmd);
+    if (cmd.startsWith('docker ps')) return { code: 0, stdout: 'strun\nstok\nstok\n', stderr: '' };
+    const folders = [...cmd.matchAll(/\[ -d '([^']+)' \]/g)].map(m => m[1]);
+    return { code: 0, stdout: folders.map(f => (f === '/home/deploy/ok' ? 'Y' : 'N')).join('\n') + '\n', stderr: '' };
+  };
+  try {
+    const chk = (await request(app).get(api('stale?server=srvst'))).body;
+    assert.ok(chk.records, JSON.stringify(chk));
+    const st = Object.fromEntries(chk.records.map(r => [r.project, r.state]));
+    assert.deepStrictEqual(st, { stgone: 'gone', strun: 'gone-running' }, JSON.stringify(chk));
+    assert.strictEqual(cmds.filter(c => c.includes('[ -d ')).length, 1, 'one SSH call for all folders');
+    const rm = (await request(app).post(api('stale/remove')).send({ server: 'srvst', projects: ['stgone', 'strun'] })).body;
+    assert.deepStrictEqual(rm.removed, ['stgone']);
+    assert.match(rm.refused[0].reason, /containers/);
+    assert.ok(fs.existsSync(path.join(COMPOSE_DIR, 'strun')));
+  } finally { RC.execRemote = orig; }
+});

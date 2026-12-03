@@ -128,3 +128,16 @@ test('needsAccess: an access error of the repository offers Access... (token / S
   assert.equal(needsAccess(err('A Git update of app is running - wait for it to finish', 409)), false);
   assert.equal(needsAccess(null), false);
 });
+
+test('gitReadProblem: a Git stack DockGate can not read says why, instead of empty Repository / Branch / Commit', () => {
+  const { gitReadProblem } = load();
+  assert.equal(gitReadProblem({ gitManaged: true, repoUrl: 'x' }), null);
+  assert.equal(gitReadProblem({ gitManaged: false, gitError: 'Git can not read the checkout in /srv/app: no such file' }), 'Git can not read the checkout in /srv/app: no such file');
+  assert.match(gitReadProblem({ gitManaged: false }), /DockGate can not read this stack's Git checkout/);
+  assert.match(gitReadProblem(null), /can not read/);
+});
+
+test('gitReadProblem: a Git stack whose folder is gone says so, even though its record was read', () => {
+  const { gitReadProblem } = load();
+  assert.equal(gitReadProblem({ gitManaged: true, folderGone: true, gitError: 'The folder of this project, /srv/app, is not there any more' }), 'The folder of this project, /srv/app, is not there any more');
+});

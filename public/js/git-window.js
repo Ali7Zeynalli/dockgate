@@ -241,5 +241,14 @@
     return b;
   }
 
-  window.GitWindow = { open, openAll, gitPreviewView, historyRowText, updateOne, needsAccess };
+  /**
+   * Why the page of a stack the list shows as Git has no repository, branch or commit to show: the reason the server
+   * gave (GET .../git: gitError), or a general one. null when the stack's Git was read.
+   */
+  function gitReadProblem(git) {
+    if (git && git.gitManaged && !git.folderGone) return null; // folderGone: the record is read, its folder is not there
+    return (git && git.gitError) || "DockGate can not read this stack's Git checkout (its folder may be gone, or git on the server refused it)";
+  }
+
+  window.GitWindow = { open, openAll, gitPreviewView, historyRowText, updateOne, needsAccess, gitReadProblem };
 })();
