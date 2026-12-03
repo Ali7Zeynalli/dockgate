@@ -437,6 +437,9 @@ router.get('/', async (req, res) => {
 
     // Enrich all projects with accurate Git status (managed & external)
     for (const p of list) {
+      // a project of this host whose recorded folder is gone (deleted or moved outside DockGate): said on its row
+      const rec = activeId === 'local' && !p.otherServer ? readDeployMeta(p.name) : null;
+      if (rec && rec.mode === 'local' && rec.workingDir && !fs.existsSync(rec.workingDir)) p.folderGone = true;
       const gitMeta = readGitMeta(p.name);
       if (gitMeta) {
         const targetServerId = gitMeta.serverId || 'local';
@@ -523,6 +526,105 @@ router.get('/deploy-jobs', (req, res) => {
     .sort((a, b) => b.startedAt - a.startedAt)
     .map(j => ({ id: j.id, project: j.project, status: j.status, phase: j.phase, steps: j.steps || [], startedAt: j.startedAt, finishedAt: j.finishedAt }));
   res.json(jobs);
+});
+
+// ---------------------------------------------------------------- old records (Deploy Phase 5)
+// DockGate's records of a server whose folder is gone (deleted or moved outside DockGate). The check asks the server once
+// (an SSH call with every folder, one docker ps); removing takes DockGate's record only - a copy is kept first.
+function recordsOf(serverId) {
+  let names = [];
+  try { names = fs.readdirSync(COMPOSE_DIR); } catch (e) { return []; }
+  const out = [];
+  for (const name of names) {
+    if (!validateProjectName(name)) continue;
+    const gm = readGitMeta(name), dm = readDeployMeta(name), mo = mirrorOf(name);
+    if (!gm && !dm) continue;
+    const sid = (gm && gm.serverId) || (dm && dm.serverId) || 'local';
+    if (sid !== serverId) continue;
+    // where its files are: DockGate's copy for a project kept in DockGate, else its folder on the server / this host
+    const local = !!mo || sid === 'local';
+    const folder = mo ? mo.localDir : sid === 'local' ? ((gm && gm.localDir) || (dm && dm.workingDir) || managedDir(name)) : ((dm && dm.remotePath) || (gm && gm.remotePath) || '');
+    if (folder) out.push({ project: name, folder, local });
+  }
+  return out;
+}
+/** { project, folder, state: 'gone' | 'gone-running' | 'stopped', containers } for the records of a server that need a look. */
+async function staleRecords(serverId) {
+  const recs = recordsOf(serverId);
+  if (!recs.length) return [];
+  const server = serverId === 'local' ? null : require('../db').stmts.getServer.get(serverId);
+  if (serverId !== 'local' && !server) throw httpErr(404, 'Server not found');
+  // the folders on the server: one SSH call
+  const remote = recs.filter(r => !r.local);
+  const there = new Map(recs.filter(r => r.local).map(r => [r.project, fs.existsSync(r.folder)]));
+  if (remote.length) {
+    const r = await remoteCompose.execRemote(server, remote.map(x => `if [ -d ${remoteCompose.shq(x.folder)} ]; then echo Y; else echo N; fi`).join('; '));
+    const ans = String(r.stdout || '').trim().split('\n');
+    if (ans.length !== remote.length) throw httpErr(502, `The server did not answer for every folder (${(r.stderr || '').trim().slice(0, 200)})`);
+    remote.forEach((x, i) => there.set(x.project, ans[i] === 'Y'));
+  }
+  // its containers (any state), by Compose project name
+  const count = new Map();
+  try {
+    if (server) {
+      const r = await remoteCompose.execRemote(server, `docker ps -a --format '{{.Label "com.docker.compose.project"}}'`);
+      for (const n of String(r.stdout || '').split('\n').map(x => x.trim()).filter(Boolean)) count.set(n, (count.get(n) || 0) + 1);
+    } else {
+      for (const p of await dockerService.withServer('local', () => dockerService.listComposeProjects())) count.set(p.name, p.total || 0);
+    }
+  } catch (e) { throw httpErr(502, `The containers of the server could not be listed: ${e.message}`); }
+  const out = [];
+  for (const r of recs) {
+    const containers = count.get(r.project) || 0, ok = there.get(r.project);
+    if (!ok) out.push({ ...r, containers, state: containers ? 'gone-running' : 'gone' });
+    else if (!containers) out.push({ ...r, containers, state: 'stopped' });
+  }
+  return out;
+}
+const staleServer = (req) => String((req.query && req.query.server) || (req.body && req.body.server) || dockerService.getActiveServerId() || 'local');
+function staleGate(req, res, sid) {
+  const gate = require('../auth/server-gate');
+  if (sid !== 'local' && !gate.isUnlocked(gate.keyOfReq(req), sid)) { res.status(403).json({ error: 'This server needs its access password first', needsAccessPassword: true, server: sid }); return false; }
+  return true;
+}
+router.get('/stale', async (req, res) => {
+  try {
+    const sid = staleServer(req);
+    if (!staleGate(req, res, sid)) return;
+    res.json({ server: sid, records: await staleRecords(sid) });
+  } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
+});
+// body { server, projects } -> { removed, refused: [{ project, reason }], backup }. Each is checked again here: only a
+// record whose folder is gone and that has no containers goes, and only when DockGate's folder of it holds nothing else.
+router.post('/stale/remove', async (req, res) => {
+  try {
+    const sid = staleServer(req);
+    if (!staleGate(req, res, sid)) return;
+    const want = [...new Set((Array.isArray((req.body || {}).projects) ? req.body.projects : []).map(String))].filter(validateProjectName);
+    if (!want.length) return res.status(400).json({ error: 'Choose the records to remove' });
+    const state = new Map((await staleRecords(sid)).map(r => [r.project, r]));
+    const removed = [], refused = [];
+    let backup = null;
+    for (const name of want) {
+      const r = state.get(name);
+      if (!r || r.state !== 'gone') { refused.push({ project: name, reason: !r ? 'its folder is there' : r.state === 'gone-running' ? 'it still has containers' : 'its folder is there' }); continue; }
+      const dir = managedDir(name);
+      const own = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+      if (own.some(f => !/^\.dockgate-/.test(f))) { refused.push({ project: name, reason: `DockGate's folder of it (${dir}) holds other files - use Delete` }); continue; }
+      try {
+        if (!backup) { backup = path.join(path.dirname(COMPOSE_DIR), 'backups', `records-removed-${Date.now()}`); fs.mkdirSync(backup, { recursive: true, mode: 0o700 }); }
+        fs.mkdirSync(path.join(backup, name), { mode: 0o700 });
+        for (const f of own) fs.copyFileSync(path.join(dir, f), path.join(backup, name, f));
+        require('../git-access').remove(sid, name);
+        try { require('../db').stmts.clearGitHold.run(sid, name); } catch (e) { console.warn('[records]', `${name}: its hold was not cleared (${e.message})`); }
+        fs.rmSync(dir, { recursive: true, force: true });
+        removed.push(name);
+        logAction({ req, server: sid, resourceId: name, resourceType: 'compose', resourceName: name, action: 'remove-record', details: { folder: r.folder, copy: path.join(backup, name) } });
+      } catch (e) { refused.push({ project: name, reason: e.message }); }
+    }
+    if (removed.length) { try { require('../projects-index').refresh(); } catch (e) { console.warn('[projects-index]', e.message); } }
+    res.json({ removed, refused, backup });
+  } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
 });
 
 router.get('/:project', async (req, res) => {
@@ -2121,8 +2223,12 @@ router.get('/:project/git', async (req, res) => {
     if (!validateProjectName(req.params.project)) return res.status(400).json({ error: 'Invalid project name' });
     const ctx = await resolveProjectGitContext(req.params.project);
     if (!ctx || !ctx.isGit) return res.json({ gitManaged: false, ...(ctx && ctx.gitError ? { gitError: ctx.gitError } : {}) });
+    // its folder may be gone (deleted or moved outside DockGate): the page says so, with what to do
+    let folderGone = null;
+    try { await assertRootFor(ctx, engineGitFor(ctx)); } catch (e) { if (e.folderGone) folderGone = e.message; }
     res.json({
       gitManaged: true,
+      ...(folderGone ? { folderGone: true, gitError: folderGone } : {}),
       repoUrl: redactRemoteUrl(ctx.repoUrl), // an http record keeps its credentials (a token is never sent over http): not shown
       branch: ctx.branch || 'HEAD',
       subdir: ctx.subdir || '',
@@ -2646,9 +2752,20 @@ function gitUser(server) {
  * checkout. hasGitDir: the folder has a .git, so git failing there is a problem too. Before, every failure read
  * "Not a Git-managed or Git-connected project", while the list showed the stack as Git (it only looks for .git).
  */
+/** A project's folder that is gone (deleted or moved outside DockGate), said the same way everywhere. */
+const folderGoneMessage = (dir) => `The folder of this project, ${dir}, is not there any more - it was deleted or moved outside DockGate. DockGate does not clone it again on its own: deploy it again from Git, or remove the old record (Projects > Git > Check for old records...)`;
+const isFolderGone = (e) => /No such file or directory|cannot change to|can't cd to/i.test(String((e && (e.stderr || e.message)) || e || ''));
+/** GE.assertRoot, with a folder that is gone said as such (404, folderGone) - not "not a Git checkout". */
+async function assertRootFor(ctx, git) {
+  const gone = () => Object.assign(httpErr(404, folderGoneMessage(ctx.repoRoot)), { folderGone: true });
+  if (!ctx.server && ctx.repoRoot && !fs.existsSync(ctx.repoRoot)) throw gone();
+  try { await GE.assertRoot(git); } catch (e) { if (isFolderGone(e)) throw gone(); throw e; }
+}
+
 function gitProblem(e, dir, { hasGitDir = false, server = null } = {}) {
   const msg = require('../git-access').hideUrlAuth(String((e && (e.stderr || e.message)) || e || '')).trim();
   const who = gitUser(server);
+  if (isFolderGone(msg)) return folderGoneMessage(dir);
   if (/dubious ownership/i.test(msg)) {
     // DockGate runs git as the owner by itself where it can (here as root; over SSH with passwordless sudo): this is left
     return server
@@ -3087,7 +3204,7 @@ async function gitWindowContext(req) {
   const ctx = await resolveProjectGitContext(project);
   if (!ctx || !ctx.isGit) throw Object.assign(new Error(notGitMessage(ctx)), { statusCode: 400 });
   const git = engineGitFor(ctx);
-  await GE.assertRoot(git);
+  await assertRootFor(ctx, git);
   return { project, ctx, git };
 }
 const gitRouteError = (res, err, ctx) => res.status(err.statusCode || 500).json({ error: redactToken(String(err.message || err), ctx && ctx.token) });
@@ -3108,7 +3225,7 @@ async function engineUpdateLocked(project, ctx, { force, source, ip, user, log }
     if (h) throw Object.assign(new Error(heldMessage(h)), { statusCode: 409, skipped: true, held: true }); // no history row: it would repeat every run
   }
   const git = engineGitFor(ctx);
-  await GE.assertRoot(git);
+  await assertRootFor(ctx, git);
   await noteOutsideChange(project, ctx, git, { locked: true }); // a change by hand comes before this update in the history
   const { fetched, branch } = await engineFetch(ctx, git, ctx.branch && ctx.branch !== 'HEAD' ? ctx.branch : '');
   const p = await GE.preview(git, { fetched });

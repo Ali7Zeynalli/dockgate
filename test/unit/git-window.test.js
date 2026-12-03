@@ -136,3 +136,8 @@ test('gitReadProblem: a Git stack DockGate can not read says why, instead of emp
   assert.match(gitReadProblem({ gitManaged: false }), /DockGate can not read this stack's Git checkout/);
   assert.match(gitReadProblem(null), /can not read/);
 });
+
+test('gitReadProblem: a Git stack whose folder is gone says so, even though its record was read', () => {
+  const { gitReadProblem } = load();
+  assert.equal(gitReadProblem({ gitManaged: true, folderGone: true, gitError: 'The folder of this project, /srv/app, is not there any more' }), 'The folder of this project, /srv/app, is not there any more');
+});

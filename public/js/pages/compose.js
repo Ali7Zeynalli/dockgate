@@ -52,6 +52,38 @@ Router.register('compose', async (content, params = {}) => {
   }
 
   // Git > Access...: how DockGate reaches the repository of this stack (server/git-access.js).
+  // Projects > Git > Check for old records...: DockGate's records of this server whose folder is gone (deleted or moved
+  // outside DockGate). The server is asked once; ticked records are taken away from DockGate only (a copy is kept).
+  async function openStaleRecords() {
+    const m = showModal('Old records', '<div data-st class="text-sm text-muted">Asking the server which folders are still there...</div>', [{ label: 'Close', className: 'btn btn-secondary' }]);
+    const ov = m.overlay; const out = ov.querySelector('[data-st]');
+    const modalEl = ov.querySelector('.modal'); if (modalEl) modalEl.style.width = 'min(820px, 95vw)';
+    const go = document.createElement('button'); go.className = 'btn btn-danger'; go.textContent = 'Remove from DockGate'; go.hidden = true;
+    ov.querySelector('.modal-footer').appendChild(go);
+    const STATE = { gone: ['bad', 'folder gone'], 'gone-running': ['warn', 'folder gone, containers there'], stopped: ['info', 'no containers'] };
+    const HINT = { gone: 'can be removed', 'gone-running': 'its containers still run from somewhere - look before removing', stopped: 'its folder is there - start it or Delete it' };
+    let res;
+    try { res = await API.get('/compose/stale'); } catch (e) { out.innerHTML = `<div class="insight-card danger">${escapeHtml(e.message)}</div>`; return; }
+    const recs = res.records || [];
+    if (!recs.length) { out.innerHTML = '<div class="insight-card success">Every project of this server has its folder - nothing to clean up.</div>'; return; }
+    out.className = '';
+    out.innerHTML = `<div class="ui-sub" style="margin-bottom:8px">Projects DockGate keeps a record of on this server that need a look. Only a record whose folder is gone and that has no containers can be removed: DockGate's record, its saved access token and hold go, a copy is kept in data/backups - nothing on the server is touched.</div>
+      ${UI.table([{ label: '' }, { label: 'Project' }, { label: 'Folder' }, { label: 'State' }], recs.map(r => ({ cells: [
+        r.state === 'gone' ? `<input type="checkbox" data-st-pick="${escapeHtml(r.project)}" aria-label="Remove ${escapeHtml(r.project)}">` : '',
+        `<b>${escapeHtml(r.project)}</b>`, `<span class="td-mono" style="word-break:break-all">${escapeHtml(r.folder)}</span>`,
+        `${UI.pill(...STATE[r.state])}<div class="ui-sub">${HINT[r.state]}</div>`,
+      ] })), { minWidth: 0 })}`;
+    const picks = () => [...out.querySelectorAll('[data-st-pick]:checked')].map(c => c.dataset.stPick);
+    out.querySelectorAll('[data-st-pick]').forEach(c => c.addEventListener('change', () => { go.hidden = !picks().length; }));
+    go.onclick = () => { const names = picks(); if (!names.length) return; showConfirm('Remove from DockGate', `DockGate's records of <b>${names.map(escapeHtml).join(', ')}</b> go (a copy is kept in data/backups). Nothing on the server is touched.`, async () => {
+      try {
+        const r = await API.post('/compose/stale/remove', { server: res.server, projects: names });
+        showToast(`${(r.removed || []).length} removed${(r.refused || []).length ? `, ${r.refused.length} kept: ${r.refused.map(x => `${x.project} (${x.reason})`).join('; ')}` : ''}`, (r.refused || []).length ? 'warning' : 'success', 9000);
+        m.close(); render();
+      } catch (e) { showToast(e.message, 'error'); }
+    }, true); };
+  }
+
   // onSaved: called after Save (the Update from Git window asks the repository again)
   async function openGitAccess(project, { onSaved } = {}) {
     let cur, keys = [];
@@ -100,6 +132,7 @@ Router.register('compose', async (content, params = {}) => {
         window.GitWindow.openAll(git, { openLog: openDeployLog, onDone: render });
       });
       document.getElementById('global-git-pull-custom')?.addEventListener('click', () => openCustomPathGitPullModal());
+      document.getElementById('global-stale-records')?.addEventListener('click', () => openStaleRecords());
       root.querySelectorAll('[data-files]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); openProjectFiles(btn.dataset.files); }));
       root.querySelectorAll('[data-tasks]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); Router.navigate('deploy', { tab: 'tasks', dir: btn.dataset.tasks }); }));
       root.querySelectorAll('[data-openfolder]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); QuickFiles.open(btn.dataset.openfolder); }));
@@ -295,7 +328,7 @@ Router.register('compose', async (content, params = {}) => {
       // the list shows it as Git, the server can not read its checkout: the reason, not empty fields
       const gitProblem = isGit ? window.GitWindow.gitReadProblem(git) : null;
       const gitCard = isGit && gitProblem
-        ? card('Git', `<div class="insight-card warning" style="word-break:break-word">${escapeHtml(gitProblem)}</div>`)
+        ? card('Git', `<div class="insight-card warning" style="word-break:break-word">${escapeHtml(gitProblem)}</div>${git.folderGone ? `<div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">${UI.btn('Remove from DockGate...', 'data-cp-rmrecord', 'btn-danger')}</div><div class="ui-sub" style="margin-top:6px">Takes DockGate's record of it away (a copy is kept in data/backups); nothing on the server is touched. To run it again, deploy it from Git as a new project.</div>` : ''}`)
         : isGit
         ? card('Git', `${row('Repository', `<span class="td-mono">${escapeHtml(git.repoUrl || (p.gitInfo && p.gitInfo.repoUrl) || '-')}</span>`)}${row('Branch', escapeHtml(git.branch || '-'))}${row('Commit', `<span class="td-mono">${escapeHtml((git.deployedCommit || '').slice(0, 7) || '-')}</span>`)}
             <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">${UI.btn('Update from Git...', `data-git-update="${n}"`, 'btn-primary')} ${UI.btn('History', `data-cp-gotab="git"`)} ${UI.btn('Access...', `data-git-access="${n}" title="How DockGate reaches the repository: the server's own git setup, an access token or an SSH key"`)}</div>`)
@@ -306,6 +339,13 @@ Router.register('compose', async (content, params = {}) => {
         ${card('Last deploy', last ? `${row('When', formatTime(new Date(last.finished_at || last.started_at).toISOString()))}${row('How', escapeHtml(last.kind || 'deploy') + (last.git_commit ? `, <span class="td-mono">${escapeHtml(last.git_commit.slice(0, 7))}</span>` : ''))}${row('Result', last.status === 'done' ? UI.pill('ok', 'deployed') : UI.pill('bad', 'failed'))}<div style="margin-top:8px">${UI.btn('All deploys', 'data-cp-go="deploys"')}</div>` : '<div class="ui-sub">No deploys recorded yet.</div>')}
         ${card('Services', (data.services || []).length ? (data.services || []).map(s => `<div style="display:flex;gap:8px;align-items:center;padding:3px 0"><b style="flex:1">${escapeHtml(s.name)}</b><span class="badge badge-${escapeHtml(s.state)}">${escapeHtml(s.status || s.state)}</span></div>`).join('') : '<div class="ui-sub">No containers yet - press Up.</div>')}
       </div>${stackImageNote(p) ? `<div style="margin-top:12px">${stackImageNote(p)}</div>` : ''}`;
+      body.querySelector('[data-cp-rmrecord]')?.addEventListener('click', () => showConfirm('Remove from DockGate', `The folder of <b>${escapeHtml(name)}</b> is not there any more. DockGate's record of it, its saved access token and hold go; a copy of the record is kept in data/backups. Nothing on the server is touched.`, async () => {
+        try {
+          const r = await API.post('/compose/stale/remove', { server: git.serverId || 'local', projects: [name] });
+          if (r.removed && r.removed.includes(name)) { showToast(`${name} removed from DockGate`, 'success'); Router.navigate('deploy', { tab: 'compose' }); }
+          else showToast(`Not removed: ${(r.refused && r.refused[0] && r.refused[0].reason) || 'unknown'}`, 'error', 9000);
+        } catch (e) { showToast(e.message, 'error'); }
+      }, true));
     } else if (tab === 'git') {
       // Git: where the code comes from, every update of it (Pull, Force pull, branch, go back, undo) and what can be undone
       let hist = [], hold = null;
@@ -497,6 +537,8 @@ Router.register('compose', async (content, params = {}) => {
                <button class="rmi" id="global-git-update-all">Update all from Git...</button>
                <div style="border-top:1px solid var(--border);margin:4px 0"></div>
                <button class="rmi" id="global-git-pull-custom">Pull and deploy a server path...</button>
+               <div style="border-top:1px solid var(--border);margin:4px 0"></div>
+               <button class="rmi" id="global-stale-records">Check for old records...</button>
              </div>
            </div>
            <button class="btn btn-primary btn-sm" id="compose-deploy-wizard">${Icons.compose} New project</button>`)}
@@ -523,7 +565,7 @@ Router.register('compose', async (content, params = {}) => {
                   <td style="text-align:center"><input type="checkbox" class="bulk-item" data-proj="${escapeHtml(p.name)}" data-remote="${p.remote ? 1 : ''}" data-adopted="${p.deploySource === 'adopt' ? 1 : ''}"></td>
                   <td class="td-name"><a href="#" data-open-proj="${escapeHtml(p.name)}" style="color:inherit;font-weight:600">${escapeHtml(p.name)}</a>${p.workingDir ? `<div class="td-mono text-xs text-muted" title="${escapeHtml(p.workingDir)}" style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(p.workingDir)}</div>` : ''}</td>
                   <td class="text-sm">${escapeHtml(window.FilesLive.whereText(p, activeName))}</td>
-                  <td>${isGit ? UI.chip(`git${gitBranch ? ', ' + escapeHtml(gitBranch) : ''}`, { title: p.gitInfo?.repoUrl || 'Git' }) + (p.gitProblem ? ` <span title="${escapeHtml(p.gitProblem)}">${UI.pill('warn', 'Git can not read it')}</span>` : '') : p.deploySource === 'adopt' ? UI.chip('adopted', { title: 'Adopted in place: the compose file lives on the server. Deleting stops and untracks it but never removes your folder.' }) : p.deploySource ? UI.chip(escapeHtml(p.deploySource)) : UI.chip('external', { title: 'Started outside DockGate (docker compose up on the server)' })}</td>
+                  <td>${isGit ? UI.chip(`git${gitBranch ? ', ' + escapeHtml(gitBranch) : ''}`, { title: p.gitInfo?.repoUrl || 'Git' }) + (p.gitProblem ? ` <span title="${escapeHtml(p.gitProblem)}">${UI.pill('warn', 'Git can not read it')}</span>` : '') : p.deploySource === 'adopt' ? UI.chip('adopted', { title: 'Adopted in place: the compose file lives on the server. Deleting stops and untracks it but never removes your folder.' }) : p.deploySource ? UI.chip(escapeHtml(p.deploySource)) : UI.chip('external', { title: 'Started outside DockGate (docker compose up on the server)' })}${p.folderGone ? ` <span title="Its folder is not there any more - deleted or moved outside DockGate. Git > Check for old records... removes the record">${UI.pill('bad', 'folder gone')}</span>` : ''}</td>
                   <td>${p.swarmPart ? `${UI.pill('info', 'Part on Swarm')}<div class="ui-sub">${escapeHtml(p.swarmPart.services.join(', '))} in stack ${escapeHtml(p.swarmPart.stack)}, ${p.running}/${p.total} here</div>` : p.onSwarm ? `${UI.pill('info', 'Runs on Swarm')}<div class="ui-sub">Swarm > Stacks</div>` : p.total === 0 ? UI.pill('off', 'not deployed') : p.running === p.total ? UI.pill('ok', `${p.running}/${p.total} running`) : p.running > 0 ? UI.pill('warn', `${p.running}/${p.total} running`) : UI.pill('off', 'stopped')}${stackImageNote(p)}</td>
                   <td class="text-sm">${(p.services || []).map(x => escapeHtml(x)).join(', ') || '-'}</td>
                   <td><div class="td-actions" style="justify-content:flex-end">

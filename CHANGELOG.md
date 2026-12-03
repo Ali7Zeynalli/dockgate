@@ -2,6 +2,16 @@
 
 ---
 
+## [2.93.134] - 2026-12-03
+
+### Added
+- **Old records: find and remove them.** **Projects > Git ▾ > Check for old records...** asks the server once which folders DockGate recorded are still there and lists what needs a look - *folder gone*, *folder gone, containers there*, *no containers*. A record whose folder is gone and that has no containers can be removed from DockGate (there, or from the project's Git card): its record, saved access token and hold go, a copy is kept in `data/backups/records-removed-<time>/`, nothing on the server is touched. A project of this host whose folder is gone shows **folder gone** on its row.
+
+### Fixed
+- **"This folder is not a Git checkout" for a folder that is gone** now says what happened: the project's folder is not there any more (deleted or moved outside DockGate), DockGate does not clone it again on its own, and what to do - in Update from Git and on the Git card.
+
+---
+
 ## [2.93.133] - 2026-12-03
 
 ### Fixed
