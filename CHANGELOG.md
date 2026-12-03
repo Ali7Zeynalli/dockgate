@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.138] - 2026-12-03
+
+### Fixed
+- **"Two stacks have the same name" no longer comes out of the defaults.** Choose what to deploy named every stack after its folder, so two compose files in one folder (`infra/docker-compose.yml`, `infra/docker-compose.prod.yml`), folders of one name in two places or two files at the top got the same name and the deploy was refused. Each stack now gets its own name by default (`app-infra`, `app-infra-prod`, else numbered), a name given twice is marked on both fields at once and the deploy waits until they differ, and the server's answer names the stack.
+
+---
+
 ## [2.93.137] - 2026-12-03
 
 ### Fixed

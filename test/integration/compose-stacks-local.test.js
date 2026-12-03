@@ -265,3 +265,15 @@ test('Phase 4: an older record with its token, and a checkout whose origin carri
   assert.doesNotMatch(fs.readFileSync(path.join(dir, '.git', 'config'), 'utf8'), /tok-OLD-555/);
   assert.strictEqual(GA.get('local', 'oldtok').token, 'tok-OLD-555');
 });
+
+test('two stacks of one deploy with the same name: refused, and the answer names it', async () => {
+  const s = await request(app).post(api('deploy-folder-start')).send({ project: 'dupnames' });
+  assert.strictEqual(s.status, 200, JSON.stringify(s.body));
+  for (const p of ['infra/docker-compose.yml', 'infra/docker-compose.prod.yml']) {
+    await request(app).post(api('deploy-folder-file')).send({ uploadId: s.body.uploadId, path: p, b64: Buffer.from(YAML).toString('base64') });
+  }
+  const f = await request(app).post(api('deploy-folder-finish')).send({ uploadId: s.body.uploadId, up: false, plan: { stacks: [
+    { name: 'dupnames-infra', composeFile: 'infra/docker-compose.yml' }, { name: 'dupnames-infra', composeFile: 'infra/docker-compose.prod.yml' }] } });
+  assert.strictEqual(f.status, 400, JSON.stringify(f.body));
+  assert.match(f.body.error, /dupnames-infra/);
+});

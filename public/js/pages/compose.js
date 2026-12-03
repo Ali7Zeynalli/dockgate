@@ -1294,10 +1294,11 @@ Router.register('compose', async (content, params = {}) => {
       const aware = Array.isArray(opts.affectedStacks);   // change-aware redeploy: only changed stacks pre-checked
       const affected = new Set(opts.affectedStacks || []);
       const isOn = (f) => opts.adopt ? !f.alreadyManaged : (!aware || affected.has(f.path));
+      // one name per stack (stack-names.js): two files of one folder, or folders of one name, no longer get the same
+      const defaultNames = window.StackNames.defaultStackNames(files, defaultProject);
       const cards = files.map((f, i) => {
         const on = isOn(f);
-        const seg = f.dir === '.' ? '' : (f.dir.split('/').pop() || '');
-        const stackName = (f.suggestedName || (seg ? `${defaultProject}-${seg}` : defaultProject) || 'project').toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+        const stackName = defaultNames[i];
         const svcRows = (f.services || []).length
           ? f.services.map(s => `<label style="margin-right:12px;font-size:12px"><input type="checkbox" class="fd-svc" data-i="${i}" value="${escapeHtml(s)}" ${on ? 'checked' : ''}> ${escapeHtml(s)}</label>`).join('')
           : '<span class="text-muted text-xs">no services parsed - all will be deployed</span>';
@@ -1349,6 +1350,22 @@ Router.register('compose', async (content, params = {}) => {
       r2.querySelectorAll('.fd-down').forEach(b => b.onclick = () => reorder(b.closest('.fd-card'), 1));
       r2.querySelector('.modal-close').onclick = () => { settle(null); m2.close(); };
       backdropClose(r2, () => { settle(null); m2.close(); });
+      // a name given to two ticked stacks: both fields are marked at once, and the deploy waits until they differ
+      const markDuplicates = () => {
+        const fields = files.map((_, i) => ({ i, input: r2.querySelector(`#fd-sname-${i}`), on: !!(r2.querySelector(`.fd-stack[data-i="${i}"]`) || {}).checked }));
+        const dup = new Set(window.StackNames.duplicateStackNames(fields.filter(x => x.on && x.input).map(x => x.input.value)));
+        for (const x of fields) {
+          if (!x.input) continue;
+          const bad = x.on && dup.has(window.StackNames.clean(x.input.value));
+          x.input.style.borderColor = bad ? 'var(--danger)' : '';
+          x.input.title = bad ? 'Another ticked stack has this name - give each one its own' : '';
+          x.input.setAttribute('aria-invalid', bad ? 'true' : 'false');
+        }
+        return [...dup];
+      };
+      r2.querySelectorAll('[id^="fd-sname-"], .fd-stack').forEach(el => el.addEventListener('input', markDuplicates));
+      r2.querySelectorAll('.fd-stack').forEach(el => el.addEventListener('change', markDuplicates));
+      markDuplicates();
       const buildPlan = () => {
         const stacks = [];
         r2.querySelectorAll('.fd-stack').forEach(cb => {
@@ -1368,6 +1385,8 @@ Router.register('compose', async (content, params = {}) => {
         });
         if (!stacks.length) { showToast('Select at least one compose file', 'warning'); return null; }
         if (stacks.some(s => !s.name)) { showToast('Each stack needs a name', 'warning'); return null; }
+        const dup = markDuplicates();
+        if (dup.length) { showToast(`Two stacks have the same name (${dup.join(', ')}) - give each one its own name`, 'warning', 8000); return null; }
         const createNets = [...r2.querySelectorAll('.fd-net')].filter(x => x.checked).map(x => x.value);
         return { createNets, stacks };
       };
