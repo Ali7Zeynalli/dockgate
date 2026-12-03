@@ -42,6 +42,8 @@ const project = (name, files) => {
   return dir;
 };
 const YAML = 'services:\n  web:\n    image: nginx\n';
+// A stack Compose can never start - with or without a Docker daemon (GitHub's runner has one): the image can not be pulled
+const YAML_NO_START = 'services:\n  web:\n    image: dockgate-test.invalid/none:0\n';
 
 beforeEach(() => { remoteActive = false; remoteFolders = {}; remoteCmds.length = 0; });
 
@@ -118,11 +120,11 @@ const sh = (cwd, cmd) => execSync(cmd, { cwd, stdio: ['ignore', 'pipe', 'pipe'] 
 const G = 'git -c user.name=t -c user.email=t@t';
 
 /** A bare repo with one commit, a shallow clone of it as a local DockGate-managed Git project; returns helpers. */
-function managedGitProject(name, { branch = 'main', metaBranch = branch } = {}) {
+function managedGitProject(name, { branch = 'main', metaBranch = branch, yaml = YAML } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-sync-'));
   const bare = path.join(root, 'r.git'), src = path.join(root, 'src');
   sh(root, `git init -q --bare ${bare} && git init -q ${src}`);
-  fs.writeFileSync(path.join(src, 'docker-compose.yml'), YAML);
+  fs.writeFileSync(path.join(src, 'docker-compose.yml'), yaml);
   fs.writeFileSync(path.join(src, 'app.txt'), 'v1\n');
   sh(src, `${G} add -A && ${G} commit -qm one && git branch -M ${branch} && git push -q ${bare} ${branch}`);
   sh(root, `git --git-dir=${bare} symbolic-ref HEAD refs/heads/${branch}`);
@@ -145,7 +147,7 @@ async function syncJob(name, body = {}) {
 }
 
 test('sync, local managed: the checkout moves to the new commit in place - .env and data stay, no re-clone', async () => {
-  const p = managedGitProject('lsync1');
+  const p = managedGitProject('lsync1', { yaml: YAML_NO_START });
   const ino = fs.statSync(p.dir).ino;
   const c2 = p.push('v2\n');
   const job = await syncJob('lsync1');
@@ -154,8 +156,8 @@ test('sync, local managed: the checkout moves to the new commit in place - .env 
   assert.strictEqual(fs.readFileSync(path.join(p.dir, '.env'), 'utf8'), 'SECRET=keep-me\n', '.env kept');
   assert.strictEqual(fs.readFileSync(path.join(p.dir, 'data', 'db.bin'), 'utf8'), 'rows', 'data kept');
   assert.strictEqual(fs.statSync(p.dir).ino, ino, 'the same folder, not a new clone');
-  // Compose can not start here (no Docker in the test container): the deployed commit stays the old one, so the
-  // schedule tries again and the "update" badge stays until containers really run the new commit.
+  // Compose can not start this stack (its image can not be pulled - also where Docker runs, as on GitHub): the deployed
+  // commit stays the old one, so the schedule tries again and the "update" badge stays until containers run the new commit.
   assert.strictEqual(job.status, 'error');
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(p.dir, '.dockgate-git.json'), 'utf8')).deployedCommit, p.c1, 'not recorded as deployed');
   assert.match(job.log, /app\.txt/, 'the change is shown');

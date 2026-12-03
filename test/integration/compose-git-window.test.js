@@ -21,13 +21,15 @@ app.use('/api/compose', require('../../server/routes/compose'));
 const sh = (cwd, cmd) => execSync(cmd, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
 const G = 'git -c user.name=t -c user.email=t@t';
 const YAML = 'services:\n  web:\n    image: nginx\n';
+// A stack Compose can never start - with or without a Docker daemon (GitHub's runner has one): the image can not be pulled
+const YAML_NO_START = 'services:\n  web:\n    image: dockgate-test.invalid/none:0\n';
 
-function managed(name) {
+function managed(name, { yaml = YAML } = {}) {
   fs.mkdirSync(COMPOSE_DIR, { recursive: true });
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-gw-'));
   const bare = path.join(root, 'r.git'), src = path.join(root, 'src');
   sh(root, `git init -q --bare ${bare} && git init -q ${src}`);
-  fs.writeFileSync(path.join(src, 'docker-compose.yml'), YAML);
+  fs.writeFileSync(path.join(src, 'docker-compose.yml'), yaml);
   fs.writeFileSync(path.join(src, 'app.txt'), 'v1\n');
   sh(src, `${G} add -A && ${G} commit -qm one && git branch -M main && git push -q ${bare} main`);
   sh(root, `git --git-dir=${bare} symbolic-ref HEAD refs/heads/main`);
@@ -109,7 +111,7 @@ test('git window: a preview is refused when the checkout changed after it', asyn
 });
 
 test('git window: Pull with redeploy - Compose fails here, so the commit is not recorded as deployed', async () => {
-  const p = managed('gw4');
+  const p = managed('gw4', { yaml: YAML_NO_START }); // Compose fails here also where Docker runs (GitHub's runner)
   const c2 = p.push('v2\n');
   const pv = (await request(app).post(api('gw4/git/preview')).send({})).body;
   const u = await update('gw4', { previewId: pv.previewId, mode: 'pull', redeploy: true });

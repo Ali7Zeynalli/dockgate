@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.125] - 2026-12-03
+
+### Fixed
+- **The GitHub build runs again.** Two tests took for granted that Compose can not start a stack where they run (no Docker in the test container); GitHub's runner has Docker, Compose started the stack and the tests failed - so no Docker image was published since 2.93.59. They now use a stack whose image can not be pulled, so Compose fails everywhere and they check what they mean to: an update whose start failed is not recorded as deployed. No change to DockGate itself.
+
+---
+
 ## [2.93.124] - 2026-12-03
 
 ### Fixed
