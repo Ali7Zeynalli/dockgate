@@ -110,3 +110,8 @@ test('2c: a history row says who ran the update', () => {
   assert.match(historyRowText({ mode: 'pull', result: 'done', from_commit: H, to_commit: F, source: 'button', user: 'ali' }).source, /by ali/);
   assert.doesNotMatch(historyRowText({ mode: 'pull', result: 'done', from_commit: H, to_commit: F, source: 'webhook', user: null }).source, /by/);
 });
+
+test('2c review: with one account the user alone says little - the row shows where it came from too', () => {
+  const { historyRowText } = load();
+  assert.match(historyRowText({ mode: 'pull', result: 'done', from_commit: H, to_commit: F, source: 'button', user: 'admin', source_ip: '192.0.2.7' }).source, /by admin from 192\.0\.2\.7/);
+});

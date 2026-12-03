@@ -90,7 +90,8 @@ Router.register('compose', async (content, params = {}) => {
   function wireActions(projects, root = content) {
       // Git ▾ > Update all from Git: every Git stack of this server previewed, the ones that can move forward pulled
       document.getElementById('global-git-update-all')?.addEventListener('click', () => {
-        const git = (projects || []).filter(p => p.isGit || p.deploySource === 'git');
+        // this server only: the All servers view lists other servers' projects too - never pulled and started from here
+        const git = (projects || []).filter(p => (p.isGit || p.deploySource === 'git') && !p.otherServer);
         if (!git.length) { showToast('No Git stacks on this server', 'info'); return; }
         window.GitWindow.openAll(git, { openLog: openDeployLog, onDone: render });
       });
@@ -450,7 +451,8 @@ Router.register('compose', async (content, params = {}) => {
       let serverFilter = 'this';
       try { serverFilter = localStorage.getItem('dg-projects-server') === 'all' ? 'all' : 'this'; } catch (e) { /* storage blocked: this server */ }
       const [projects, swSt] = await Promise.all([API.get(serverFilter === 'all' ? '/compose?server=all' : '/compose'), API.get('/swarm/status').catch(() => null)]);
-      const activeName = (Store.get('activeServer') && (Store.get('activeServer').name || Store.get('activeServer').id)) || 'This host';
+      const act = Store.get('activeServer');
+      const activeName = act && act.id && act.id !== 'local' ? (act.name || act.id) : 'This DockGate host'; // the same words as the server's list
       window.__swarmActive = !!(swSt && swSt.state === 'active' && swSt.manager); // offers "Move to Swarm..." in the row menu
 
       // Abort if user navigated away / İstifadəçi başqa səhifəyə keçibsə dayandır
@@ -460,9 +462,10 @@ Router.register('compose', async (content, params = {}) => {
       // clear 400 if unsupported, so we no longer pre-disable - just show an informational note.
       const remote = isRemoteActive();
       const dis = '';
-      const gitProjects = (projects || []).filter(p => p.isGit || p.deploySource === 'git');
+      const hereProjects = (projects || []).filter(p => !p.otherServer); // the header counts this server's stacks only
+      const gitProjects = hereProjects.filter(p => p.isGit || p.deploySource === 'git');
       content.innerHTML = `
-        ${UI.header('Projects', `${projects.length} Compose project${projects.length === 1 ? '' : 's'} on this server${gitProjects.length ? `, ${gitProjects.length} from Git` : ''}. Open a stack's ⋯ menu for its files, YAML, terminal and Git actions.`,
+        ${UI.header('Projects', `${hereProjects.length} Compose project${hereProjects.length === 1 ? '' : 's'} on this server${gitProjects.length ? `, ${gitProjects.length} from Git` : ''}. Open a stack's ⋯ menu for its files, YAML, terminal and Git actions.`,
           `<select class="input input-sm" id="compose-server-filter" aria-label="Server" title="Which server's projects" style="width:auto"><option value="this"${serverFilter === 'this' ? ' selected' : ''}>This server</option><option value="all"${serverFilter === 'all' ? ' selected' : ''}>All servers</option></select>
            <button class="btn btn-secondary btn-sm" id="compose-refresh" title="Refresh">${Icons.refresh}</button>
            <button class="btn btn-secondary btn-sm" id="compose-bulk-delete" style="display:none;color:var(--danger)">${Icons.trash} Delete <span id="bulk-count">0</span>...</button>
@@ -493,7 +496,7 @@ Router.register('compose', async (content, params = {}) => {
                       <td class="td-name"><span style="font-weight:600">${escapeHtml(p.name)}</span>${p.workingDir ? `<div class="td-mono text-xs text-muted">${escapeHtml(p.workingDir)}</div>` : ''}</td>
                       <td class="text-sm">${escapeHtml(window.FilesLive.whereText(p, activeName))}</td>
                       <td>${isGit ? UI.chip(`git${p.gitInfo && p.gitInfo.branch ? ', ' + escapeHtml(p.gitInfo.branch) : ''}`) : UI.chip(escapeHtml(p.deploySource || 'folder'))}</td>
-                      <td>${UI.pill('off', 'on another server')}</td><td class="text-sm">-</td>
+                      <td>${p.locked ? UI.pill('warn', 'locked - switch to see it') : UI.pill('off', 'on another server')}</td><td class="text-sm">-</td>
                       <td><div class="td-actions" style="justify-content:flex-end"><button class="btn btn-xs btn-secondary" data-switch-server="${escapeHtml(p.otherServer.id)}">Switch to ${escapeHtml(p.otherServer.name)}</button></div></td></tr>`;
                   }
                   const gitBranch = p.gitInfo?.branch || '';

@@ -2,6 +2,18 @@
 
 ---
 
+## [2.93.112] - 2026-12-03
+
+### Security
+- **Update all from Git in the "All servers" view pulled and restarted other servers' projects too - past their access password.** It now takes only the projects of the server in use. Every action on a project whose server has an access password (Git update, Sync, history, Move files, the copy to the server ...) now asks for that password in this session, whichever server is in use; the "All servers" list shows only the names of such a server's projects until it is unlocked.
+
+### Fixed
+- The backup before the projects table is written to a temporary file, checked, then renamed - a start stopped half-way can not leave a broken backup that looks complete - and a failed backup is reported loudly with its reason.
+- The Git history shows where a manual update came from (`by admin from 192.0.2.7`); Redeploy, Sync all and the Sync of a connected project record who ran them too.
+- The projects table is written in one go and only for changed projects; a project in a folder of its own reads the same in the All servers view as on its own server; a token in a repository URL's query never reaches the table; a deleted project leaves the table at once; the header counts only this server's stacks.
+
+---
+
 ## [2.93.111] - 2026-12-03
 
 ### Added
