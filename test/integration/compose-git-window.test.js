@@ -358,3 +358,13 @@ test('2c: a Git update started by a person records who; the history row carries 
   const h = await request(app).get(api('who1/git/history'));
   assert.strictEqual(h.body.updates[0].user, 'ali');
 });
+
+test('2c review: Redeploy (button) records who ran it', async () => {
+  const p = managed('who2');
+  p.push('v2\n');
+  const r = await request(app).post(api('who2/redeploy')).send({});
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  await waitJob(r.body.jobId);
+  const h = await request(app).get(api('who2/git/history'));
+  assert.strictEqual(h.body.updates.find(u => u.mode === 'pull').user, 'ali', JSON.stringify(h.body.updates));
+});

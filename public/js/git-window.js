@@ -56,7 +56,8 @@
     } else if (r.result === 'skipped') result = `skipped: ${r.message || ''}`;
     else result = `failed: ${r.message || ''}`;
     return {
-      what, result, source: `${SOURCE[r.source] || r.source || ''}${r.user ? ` by ${r.user}` : ''}`, // who ran it (2c)
+      // who ran it (2c) - with DockGate's one account the address it came from tells sessions apart
+      what, result, source: `${SOURCE[r.source] || r.source || ''}${r.user ? ` by ${r.user}` : ''}${r.user && r.source_ip ? ` from ${String(r.source_ip).replace(/^::ffff:/, '')}` : ''}`,
       canUndo: r.result === 'done' && !!r.backup_branch,
       canGoBack: r.result === 'done' && !!r.from_commit && r.mode !== 'undo',
     };

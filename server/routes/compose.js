@@ -28,6 +28,22 @@ function gitUrlWithToken(url, token) {
 function redactToken(s, token) {
   return token ? String(s).split(token).join('***') : String(s);
 }
+// A project's record names its server, and its actions go there even while another server is in use (Git update,
+// Sync, Move files, the mirror ...): that server's access password (auth/server-gate) must be given in this session too -
+// the app-wide gate only checks the server in use. 403 { needsAccessPassword } -> the page asks for it (api.js).
+router.use((req, res, next) => {
+  const seg = String(req.path || '').split('/')[1] || '';
+  if (!validateProjectName(seg)) return next();
+  const dm = readDeployMeta(seg), gm = readGitMeta(seg);
+  const sid = (dm && dm.serverId) || (gm && gm.serverId) || '';
+  if (!sid || sid === 'local') return next();
+  const gate = require('../auth/server-gate');
+  if (gate.isUnlocked(gate.keyOfReq(req), sid)) return next();
+  const row = require('../db').stmts.getServer.get(sid);
+  const name = (row && (row.name || row.host)) || sid;
+  res.status(403).json({ error: `This server (${name}) needs its access password in this session`, needsAccessPassword: true, serverId: sid, serverName: name });
+});
+
 function gitMetaPath(project) { return path.join(managedDir(project), '.dockgate-git.json'); }
 function readGitMeta(project) {
   try { return JSON.parse(fs.readFileSync(gitMetaPath(project), 'utf8')); } catch (e) { return null; }
@@ -344,6 +360,9 @@ router.get('/', async (req, res) => {
       for (const r of rows) {
         if (r.server_id === here) continue;
         if (!(r.server_id in names)) { const s = r.server_id === 'local' ? null : require('../db').stmts.getServer.get(r.server_id); names[r.server_id] = r.server_id === 'local' ? 'This DockGate host' : ((s && (s.name || s.host)) || r.server_id); }
+        // a server with an access password not given in this session: its name only - no folders, no repositories
+        const gate = require('../auth/server-gate');
+        if (!gate.isUnlocked(gate.keyOfReq(req), r.server_id)) { list.push({ name: r.name, otherServer: { id: r.server_id, name: names[r.server_id] }, locked: true, services: [], running: 0, stopped: 0, total: 0 }); continue; }
         list.push({ name: r.name, otherServer: { id: r.server_id, name: names[r.server_id] }, workingDir: r.folder, configFiles: r.compose_file || '', services: [], running: 0, stopped: 0, total: 0,
           remote: r.mode === 'remote', deploySource: r.source || 'folder', isGit: !!r.repo_url, gitInfo: r.repo_url ? { repoUrl: r.repo_url, branch: r.branch || '', deployedCommit: String(r.deployed_commit || '').slice(0, 7) } : undefined,
           filesLive: { place: r.place, remote: r.mode === 'remote', folder: r.place === 'dockgate' && r.local_dir ? r.local_dir : r.folder, ...(r.mirror_root ? { serverFolder: r.mirror_root } : {}), move: null } });
@@ -902,6 +921,8 @@ router.delete('/:project', async (req, res) => {
     // A deleted stack takes DockGate's replica choices and override file with it.
     const sidAtStart = dockerService.getActiveServerId() || 'local', remoteAtStart = !dockerService.isLocalActive() ? remoteCompose.getActiveRemoteServer() : null;
     res.on('finish', () => { if (res.statusCode < 300) require('../compose-scale').removeAll({ remote: !!remoteAtStart, server: remoteAtStart }, sidAtStart, project).catch(() => {}); });
+    // the projects table follows the records: a deleted project leaves it now, not at the next list (Phase 2c-1)
+    res.on('finish', () => { if (res.statusCode < 300) { try { require('../projects-index').refresh(); } catch (e) { console.warn('[projects-index]', e.message); } } });
     const removeVolumes = req.query.volumes === '1' || req.query.volumes === 'true';
     const removeFiles = !(req.query.files === '0' || req.query.files === 'false'); // default: remove files
     const downArgs = removeVolumes ? ['down', '-v'] : ['down'];
@@ -2516,7 +2537,7 @@ router.post('/:project/deploys/:id/redeploy', async (req, res) => {
 router.post('/:project/redeploy', (req, res) => {
   try {
     if (!validateProjectName(req.params.project)) return res.status(400).json({ error: 'Invalid project name' });
-    const job = gitRedeployJob(req.params.project, req.ip);
+    const job = gitRedeployJob(req.params.project, req.ip, { user: req.userId });
     logAction({ req, resourceId: req.params.project, resourceType: 'compose', resourceName: req.params.project, action: 'redeploy' });
     res.json({ jobId: job.id, project: req.params.project });
   } catch (err) { res.status(err.statusCode || 500).json({ error: (err.stderr || err.message || '').toString() }); }
@@ -3304,7 +3325,7 @@ router.post('/:project/git-sync', async (req, res) => {
         setStep(job, 'pull', 'running');
         job.phase = 'pull';
         // force only when the user asked for it - a checkout with its own changes stops here (Deploy Phase 0)
-        const upd = await engineUpdate(project, ctx, { force, source: 'button', ip: req.ip, log: (m) => jobLog(job, m) });
+        const upd = await engineUpdate(project, ctx, { force, source: 'button', ip: req.ip, user: req.userId, log: (m) => jobLog(job, m) });
         job.gitHistoryId = upd.historyId;
         setStep(job, 'pull', 'done');
 
@@ -3465,7 +3486,7 @@ router.post('/git-sync-all', async (req, res) => {
           try {
             // kept in DockGate: a change made by hand on the server is answered before DockGate's checkout moves
             if (ctx.mirror) await mirrorPrecheck(gp.name);
-            upd = await engineUpdate(gp.name, ctx, { force: false, source: 'sync-all', ip: req.ip, log: (m) => jobLog(job, m) });
+            upd = await engineUpdate(gp.name, ctx, { force: false, source: 'sync-all', ip: req.ip, user: req.userId, log: (m) => jobLog(job, m) });
           }
           catch (e) {
             if (!e.diverged && !e.skipped && !e.mirrorDrift) throw e;

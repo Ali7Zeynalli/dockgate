@@ -6,10 +6,11 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { stmts } = require('./db');
-const { COMPOSE_DIR, STACKS_DIR, validateProjectName, managedDir, readDeployMeta, mirrorOf } = require('./routes/compose-shared');
+const { db, stmts } = require('./db');
+const { COMPOSE_DIR, validateProjectName, managedDir, readDeployMeta, mirrorOf, filesLiveOf } = require('./routes/compose-shared');
 
-const noCredentials = (url) => String(url || '').replace(/\/\/[^@/]+@/, '//');
+// no user:password@ and no query (?private_token=...) - a repository URL needs neither
+const noCredentials = (url) => String(url || '').replace(/\/\/[^@/]+@/, '//').replace(/[?#].*$/, '');
 
 function readGitRecord(name) {
   try { return JSON.parse(fs.readFileSync(path.join(managedDir(name), '.dockgate-git.json'), 'utf8')); }
@@ -27,10 +28,10 @@ function rowFor(name) {
   const folder = remote
     ? String((dm && dm.remotePath) || (gm && gm.remotePath) || '')
     : String((dm && dm.workingDir) || (gm && gm.localDir) || managedDir(name));
-  const inStacks = !remote && path.resolve(folder).startsWith(STACKS_DIR + path.sep);
+  const fl = filesLiveOf(name); // the same words as the project's own server shows (server / dockgate / other)
   return {
     server_id: serverId, name, mode: remote ? 'remote' : 'local', folder,
-    place: mo ? 'dockgate' : (remote || inStacks ? 'server' : 'dockgate'),
+    place: (fl && fl.place) || (remote ? 'server' : 'dockgate'),
     local_dir: mo ? mo.localDir : null, mirror_root: mo ? mo.mirrorRoot : null,
     compose_file: (dm && dm.composeFile) || (gm && gm.composeFile) || null,
     source: (dm && dm.source) || (gm ? 'git' : null),
@@ -41,19 +42,29 @@ function rowFor(name) {
   };
 }
 
-/** Bring the table in line with the records on disk. Returns the rows. */
+const FIELDS = ['mode', 'folder', 'place', 'local_dir', 'mirror_root', 'compose_file', 'source', 'repo_url', 'branch', 'deployed_commit'];
+
+/**
+ * Bring the table in line with the records on disk, in one transaction; a row whose record did not change is not
+ * written (the list asks every 15 s). Returns the rows.
+ */
 function refresh() {
-  const seen = new Set();
   let names = [];
   try { names = fs.readdirSync(COMPOSE_DIR); } catch (e) { names = []; } // no compose folder yet: no projects
-  for (const name of names) {
-    if (!validateProjectName(name)) continue;
-    const row = rowFor(name);
-    if (!row) continue;
-    stmts.upsertProject.run(row);
-    seen.add(`${row.server_id}\n${name}`);
-  }
-  for (const r of stmts.listProjects.all()) if (!seen.has(`${r.server_id}\n${r.name}`)) stmts.deleteProjectRow.run(r.server_id, r.name);
+  const have = new Map(stmts.listProjects.all().map(r => [`${r.server_id}\n${r.name}`, r]));
+  db.transaction(() => {
+    const seen = new Set();
+    for (const name of names) {
+      if (!validateProjectName(name)) continue;
+      const row = rowFor(name);
+      if (!row) continue;
+      const key = `${row.server_id}\n${name}`;
+      seen.add(key);
+      const old = have.get(key);
+      if (!old || FIELDS.some(f => (old[f] == null ? null : old[f]) !== (row[f] == null ? null : row[f]))) stmts.upsertProject.run(row);
+    }
+    for (const [key, r] of have) if (!seen.has(key)) stmts.deleteProjectRow.run(r.server_id, r.name);
+  })();
   return stmts.listProjects.all();
 }
 

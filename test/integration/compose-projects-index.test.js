@@ -44,3 +44,34 @@ test('projects list: ?server=all adds the projects of other servers, marked with
   assert.deepStrictEqual({ ...r.otherServer }, { id: 'srvb', name: 'Server B' });
   assert.ok(all.body.some(p => p.name === 'here1' && !p.otherServer));
 });
+
+// ---------------------------------------------------------------- review of 2c-1
+test('review: a project of a server with an access password this session has not given - its actions answer 403 (the UI asks for the password)', async () => {
+  require('../../server/db').db.prepare('UPDATE servers SET access_pass = ? WHERE id = ?').run('salt:hash', 'srvb');
+  try {
+    for (const [method, url] of [['post', '/api/compose/rem1/git/preview'], ['post', '/api/compose/rem1/git-sync'], ['get', '/api/compose/rem1/git/history'], ['post', '/api/compose/rem1/move']]) {
+      const r = await request(app)[method](url).send({ to: 'dockgate' });
+      assert.strictEqual(r.status, 403, `${url}: ${JSON.stringify(r.body)}`);
+      assert.strictEqual(r.body.needsAccessPassword, true); assert.strictEqual(r.body.serverId, 'srvb');
+    }
+    const all = await request(app).get('/api/compose?server=all');
+    const row = all.body.find(p => p.name === 'rem1');
+    assert.strictEqual(row.locked, true);
+    assert.ok(!row.workingDir && !row.gitInfo, 'no folder or repository of a locked server');
+  } finally { require('../../server/db').db.prepare('UPDATE servers SET access_pass = NULL WHERE id = ?').run('srvb'); }
+});
+
+test('review: refresh does not rewrite unchanged rows; a local project in a folder of its own reads "own folder" everywhere', () => {
+  const t1 = index.refresh().find(r => r.name === 'rem1').updated_at;
+  const t2 = index.refresh().find(r => r.name === 'rem1').updated_at;
+  assert.strictEqual(t2, t1);
+  const own = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-own-'));
+  writeDeployMeta('own1', { mode: 'local', serverId: 'local', workingDir: own, composeFile: 'docker-compose.yml', source: 'adopt' });
+  assert.strictEqual(index.refresh().find(r => r.name === 'own1').place, 'other');
+});
+
+test('review: a repository URL with a token in its query keeps no credentials in the table', () => {
+  writeDeployMeta('qtok', { mode: 'remote', serverId: 'srvb', remotePath: '/srv/qtok', composeFile: 'docker-compose.yml', source: 'git' });
+  fs.writeFileSync(path.join(managedDir('qtok'), '.dockgate-git.json'), JSON.stringify({ repoUrl: 'https://gitlab.example/r.git?private_token=SECRET9', serverId: 'srvb', deployMode: 'remote' }));
+  assert.doesNotMatch(index.refresh().find(r => r.name === 'qtok').repo_url, /SECRET9/);
+});
