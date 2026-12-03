@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.119] - 2026-12-03
+
+### Security
+- **Edge agent 1.4.2: nodemailer 8 -> 10.6** (the agent's e-mail alerts). The agent still asked for nodemailer ^8.0.5, a line with known advisories; it now uses the same version as the panel (its mail code is the panel's, unchanged), and dockerode 5.0.1. The agent has a lockfile now, so every build installs the same versions. Servers are offered the new agent image (its tag changes with these files).
+
+---
+
 ## [2.93.118] - 2026-12-03
 
 ### Security
