@@ -108,7 +108,13 @@
       out.innerHTML = '<div class="text-sm text-muted">Asking the repository what is new...</div>';
       pull.hidden = force.hidden = true;
       try { pv = await API.post(`/compose/${enc}/git/preview`, body); }
-      catch (e) { out.innerHTML = `<div class="insight-card danger">${escapeHtml(e.message)}</div>${branchRow(body.branch || '')}`; wireBranch(); return; }
+      catch (e) {
+        out.innerHTML = `<div class="insight-card danger">${escapeHtml(e.message)}</div><div data-gw-fix style="margin-top:8px"></div>${branchRow(body.branch || '')}`;
+        // the repository refused or could not be read: choose a token or an SSH key here, then it is asked again
+        const fix = needsAccess(e) && accessButton(project, () => load(body), false);
+        if (fix) out.querySelector('[data-gw-fix]').append(fix, Object.assign(document.createElement('span'), { className: 'text-sm text-muted', textContent: ' an access token or an SSH key - asked again after you save' }));
+        wireBranch(); return;
+      }
       const v = gitPreviewView(pv);
       out.innerHTML = `
         <div class="ui-sub td-mono" style="word-break:break-all">${escapeHtml(pv.repoUrl || '')}</div>
@@ -171,8 +177,13 @@
     const setState = (n, html) => { const r = row(n); if (r) r.querySelector('[data-ua-state]').innerHTML = html; };
     const queue = [...names];
     const worker = async () => {
-      while (queue.length) {
-        const n = queue.shift();
+      while (queue.length) { await previewRow(queue.shift()); }
+    };
+    // one row: its preview; a repository that refused or could not be read gets Access... and is asked again after Save
+    const previewRow = async (n) => {
+      row(n).querySelector('[data-ua-open]').innerHTML = '';
+      setState(n, 'checking...');
+      {
         try {
           const p = await API.post(`/compose/${encodeURIComponent(n)}/git/preview`, { bulk: true }); // Update all: a held stack waits
           previews[n] = p;
@@ -185,7 +196,11 @@
             b.onclick = () => open(n, { openLog: opts.openLog, onDone: opts.onDone });
             row(n).querySelector('[data-ua-open]').appendChild(b);
           }
-        } catch (e) { setState(n, `<span style="color:var(--danger,#f85149)">${escapeHtml(e.message)}</span>`); }
+        } catch (e) {
+          setState(n, `<span style="color:var(--danger,#f85149)">${escapeHtml(e.message)}</span>`);
+          const fix = needsAccess(e) && accessButton(n, () => previewRow(n), true);
+          if (fix) row(n).querySelector('[data-ua-open]').appendChild(fix);
+        }
         go.disabled = !ov.querySelector('tbody input:checked');
       }
     };
@@ -208,5 +223,23 @@
     return m;
   }
 
-  window.GitWindow = { open, openAll, gitPreviewView, historyRowText, updateOne };
+  /**
+   * Is this error of a preview one the access to the repository may fix (a token or an SSH key in Access...)? A failed
+   * read / fetch of the repository (502) or git's access messages; not a folder git refuses, a lock or "not Git".
+   */
+  function needsAccess(e) {
+    if (!e) return false;
+    if (e.status === 502) return true;
+    return /Git > Access|access token|could not read (Username|Password)|Permission denied \(publickey\)|Authentication failed/i.test(String(e.message || ''));
+  }
+  /** An Access... button (token / SSH key) for project; after Save, after() runs. null where the dialog is not there. */
+  function accessButton(project, after, small) {
+    if (!window.GitAccess) return null;
+    const b = document.createElement('button'); b.className = `btn ${small ? 'btn-xs ' : 'btn-sm '}btn-secondary`; b.textContent = 'Access...';
+    b.title = 'How DockGate reaches the repository: an access token or an SSH key - DockGate asks again after you save';
+    b.onclick = () => window.GitAccess.open(project, { onSaved: after });
+    return b;
+  }
+
+  window.GitWindow = { open, openAll, gitPreviewView, historyRowText, updateOne, needsAccess };
 })();

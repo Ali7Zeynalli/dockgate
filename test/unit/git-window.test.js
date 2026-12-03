@@ -115,3 +115,16 @@ test('2c review: with one account the user alone says little - the row shows whe
   const { historyRowText } = load();
   assert.match(historyRowText({ mode: 'pull', result: 'done', from_commit: H, to_commit: F, source: 'button', user: 'admin', source_ip: '192.0.2.7' }).source, /by admin from 192\.0\.2\.7/);
 });
+
+test('needsAccess: an access error of the repository offers Access... (token / SSH key); other errors do not', () => {
+  const { needsAccess } = load();
+  const err = (message, status) => Object.assign(new Error(message), { status });
+  assert.equal(needsAccess(err("Fetching main failed: fatal: could not read Username for 'https://github.com': terminal prompts disabled\n > The repository is private and git has no access to it. Give DockGate an access token or an SSH key: the stack's page > Git > Access...", 502)), true);
+  assert.equal(needsAccess(err('git@github.com: Permission denied (publickey).', 502)), true);
+  assert.equal(needsAccess(err('remote: Invalid username or token\n > The repository refused the access token', 502)), true);
+  assert.equal(needsAccess(err('Reading the repository failed: Could not resolve host: github.com', 502)), true, 'any failed fetch: the access is worth a look');
+  assert.equal(needsAccess(err('Not a Git-managed or Git-connected project', 400)), false);
+  assert.equal(needsAccess(err("Git refuses the folder /srv/app: it belongs to another user than deploy", 400)), false, 'ownership: a token would not help');
+  assert.equal(needsAccess(err('A Git update of app is running - wait for it to finish', 409)), false);
+  assert.equal(needsAccess(null), false);
+});

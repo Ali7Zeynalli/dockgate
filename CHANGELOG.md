@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.129] - 2026-12-03
+
+### Added
+- **Access... where the access fails.** When the repository refuses DockGate or can not be read, Update from Git shows **Access...** next to the reason, and so does each such row of **Update all from Git** - choose an access token or an SSH key there and DockGate asks the repository again after you save. Before, the window only said to go to the stack's page > Git > Access - handy for the many older stacks deployed without a saved token.
+
+---
+
 ## [2.93.128] - 2026-12-03
 
 ### Fixed

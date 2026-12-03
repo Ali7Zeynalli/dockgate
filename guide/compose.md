@@ -144,6 +144,8 @@ Then you choose:
 | **Branch** + **Preview this branch** | Shows what changing to another branch would do; **Change branch** (or **Force change branch...**) then switches the copy and DockGate remembers the branch |
 | **Start the stack again after the update** | Runs `docker compose up -d --build --force-recreate` after the files changed. The commit counts as *deployed* only when that start worked; without it the files are updated and the containers keep running the old code |
 
+When the repository refuses DockGate or can not be read (a private repository, an expired token, a key not in its Deploy keys), the window and each row of **Update all from Git** show **Access...** next to the reason: choose an access token or an SSH key there, and DockGate asks the repository again after you save.
+
 **Go back...** in the history previews going back to the commit before an update and does it as a force (with a backup). After a Go back or an **Undo...** the stack is **held** there: schedules, webhooks, Update all and a deploy recipe run by its webhook, CI or schedule leave it (the Git tab says so) until you update it in **Update from Git**. A recipe you run by hand (**Deploy**) still runs.
 
 A `git pull` or commit made by hand over SSH shows in the history as **Changed outside DockGate** (from -> to), noted before the next update. A file you kept from the server when the folder was connected (*Connect to Git*) reads **kept from the server when it was connected** in the window, so a refused Pull is never a surprise.
