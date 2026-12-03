@@ -1703,6 +1703,7 @@ Router.register('compose', async (content, params = {}) => {
   }
 
   function openDeployLog(jobId, project) {
+    let jobRunning = true; // the deploy is still going on: closing the window tucks it into the corner
     const modalRoot = document.getElementById('modal-root');
     const m = showModal(`Deploy - ${escapeHtml(project)}`, `
       <style>@keyframes dlpulse{0%,100%{opacity:1}50%{opacity:.45}}</style>
@@ -1714,7 +1715,8 @@ Router.register('compose', async (content, params = {}) => {
       </div>
       <div id="dl-steps" style="margin-bottom:10px"></div>
       <div id="dl-term" style="height:58vh;background:#000;border-radius:6px;overflow:hidden;padding:6px"></div>`,
-      [{ label: 'Close', className: 'btn btn-secondary' }]);
+      [{ label: 'Close', className: 'btn btn-secondary' }],
+      { label: `Deploy - ${project}`, keepAlive: () => jobRunning }); // closed while it runs: tucked away, the log goes on
     const root = m.overlay;
     const modalEl = root.querySelector('.modal');
     if (modalEl) { modalEl.style.width = 'min(1080px, 95vw)'; modalEl.style.maxWidth = '95vw'; }
@@ -1777,6 +1779,7 @@ Router.register('compose', async (content, params = {}) => {
         if (term) { if (log.length > written) { term.write(log.slice(written)); written = log.length; } }
         else if (pre) { pre.textContent = log; pre.scrollTop = pre.scrollHeight; }
         if (job.status !== 'running') {
+          jobRunning = false; m.setStatus(job.status === 'done' ? 'done' : 'failed', job.status === 'done' ? 'finished' : (job.error || job.status));
           renderDeploys();
           if (job.status === 'done' && /^[\w.-]+$/.test(project || '') && !params.project && !root.querySelector('[data-dl-open]')) { // a finished deploy -> its page
             const b = document.createElement('button'); b.className = 'btn btn-primary'; b.dataset.dlOpen = '1'; b.textContent = 'Open the project';
