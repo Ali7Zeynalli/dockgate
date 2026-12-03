@@ -196,35 +196,20 @@ async function run(id, opts = {}) {
 }
 const projectName = (dir) => String(dir).split('/').filter(Boolean).pop();
 
-const GC = require('./git-cred');
-/** The credentials DockGate keeps for the checkout in `dir` on server s (git-cred), for its origin's host; null when none. */
-async function gitCredFor(s, dir) {
-  try {
-    const o = await TK.exec(s, `cd ${shq(dir)} && git remote get-url origin`);
-    const origin = String(o.stdout || '').trim().split('\n').pop();
-    if (o.code !== 0 || !origin) return null;
-    return require('./routes/compose')._credForDir(s.id, dir, origin);
-  } catch (e) { console.warn('[recipes]', `the access for ${dir} was not read: ${e.message}`); return null; }
-}
-
 async function runOn(job, r, s) {
   // the folder's env as set on the recipe's server, for every server; a server's own values for that folder win
   const own = s.id === r.serverId ? [] : TK.envValues(s.id, r.dir);
   const env = TK.mergeEnv(await TK.envFileVars(s, r.dir, r.serverId, job), [...TK.envValues(r.serverId, r.dir).filter(e => !own.some(o => o.key === e.key)), ...own]); // env files of the folder, then DockGate's values
   const ctx = {};
+  const gitCred = await TK.gitCredFor(s, r.dir);
   logAction({ server: s.id, resourceType: 'task', resourceName: projectName(r.dir), action: 'deploy', details: { recipe: r.name } }); // Uptime: busy, no false alarms
   const exec1 = async (st, i, label) => {
     TK.append(job, `\n▶ ${label} ${i + 1}. ${describe(st)}\n`);
     let cmd; try { cmd = stepShell(st, ctx); } catch (e) { TK.append(job, `✗ ${e.message}\n`); return 1; }
-    let stepEnv = env;
-    if (st.type === 'git_pull') {
-      const b = await TK.exec(s, `cd ${shq(r.dir)} && git rev-parse HEAD`); ctx.before = String(b.stdout).trim().split('\n').pop() || null;
-      // the access token DockGate keeps for this checkout (its project, or the folder connected from Tasks): given to
-      // git by DockGate's credential helper, through the run's 0600 env file - never in the command (Phase 4 review C1)
-      const cred = await gitCredFor(s, r.dir);
-      if (cred) { cmd = GC.shell(cmd, cred); stepEnv = [...env, ...GC.vars(cred)]; }
-    }
-    const code = await TK.runShell(job, cmd, { runAs: st.runAs === 'root' || r.settings.runAs === 'root' ? 'root' : 'user', env: stepEnv, timeoutMin: r.settings.timeoutMin });
+    if (st.type === 'git_pull') { const b = await TK.exec(s, `cd ${shq(r.dir)} && git rev-parse HEAD`); ctx.before = String(b.stdout).trim().split('\n').pop() || null; }
+    // every git of every step - Git pull, a task, a command - gets the access token DockGate keeps for this checkout
+    // (Phase 4 review C1, second review I-e): tasks.runShell gives it through a 0600 file of the run
+    const code = await TK.runShell(job, cmd, { runAs: st.runAs === 'root' || r.settings.runAs === 'root' ? 'root' : 'user', env, timeoutMin: r.settings.timeoutMin, gitCred });
     if (st.type === 'git_pull' && code === 0) { const a = await TK.exec(s, `cd ${shq(r.dir)} && git log -1 --format='%h %s'`); TK.append(job, `   now at ${String(a.stdout).trim()}${ctx.before ? ` (was ${ctx.before.slice(0, 7)})` : ''}\n`); try { const h = await TK.exec(s, `cd ${shq(r.dir)} && git rev-parse HEAD`); job.meta.headAfter = String(h.stdout).trim().split('\n').pop() || null; } catch (e) { /* only for the history */ } }
     if (code !== 0) TK.append(job, `✗ step ${i + 1} failed (exit ${code})\n`);
     return code;

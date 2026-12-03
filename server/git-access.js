@@ -27,13 +27,18 @@ const q = {
 const put = (sid, project, keyId, token, host) => (HOSTS ? q.put.run(sid, project, keyId, token, Date.now(), host || null) : q.put.run(sid, project, keyId, token, Date.now()));
 const normHost = (h) => String(h || '').trim().toLowerCase();
 
+const unreadable = new Set(); // projects whose token could not be decrypted - said once per start, not on every badge poll
 /** { keyId, token, host } stored for a project ('' when none). A token that can not be decrypted is no token. */
 function get(serverId, project) {
   const r = q.get.get(serverId || 'local', project);
   if (!r) return { keyId: '', token: '', host: '' };
   let token = '';
   // strict: after a master key change the plain decrypt would hand back the ciphertext, sent as the credential
-  try { token = r.token ? decrypt(r.token, { strict: true }) : ''; } catch (e) { console.warn('[git-access]', `the token of ${project} can not be read (the master key changed?) - save it again in Git > Access`); }
+  try { token = r.token ? decrypt(r.token, { strict: true }) : ''; }
+  catch (e) {
+    const k = `${serverId || 'local'}\n${project}`;
+    if (!unreadable.has(k)) { unreadable.add(k); console.warn('[git-access]', `the token of ${project} can not be read (the master key changed?) - save it again in Git > Access`); }
+  }
   return { keyId: r.key_id || '', token, host: token ? normHost(r.host) : '' };
 }
 /** What the page may know: the method and the token's host, never the token. */
@@ -55,7 +60,9 @@ function set(serverId, project, { method, keyId, token, host }) {
     const t = token == null || token === '' ? cur.token : String(token).trim();
     if (!t) throw Object.assign(new Error('Paste the access token'), { statusCode: 400 });
     if (/\s/.test(t) || t.length > 500) throw Object.assign(new Error('That does not look like an access token'), { statusCode: 400 });
-    put(serverId || 'local', project, null, encrypt(t), normHost(host) || (t === cur.token ? cur.host : ''));
+    // the token already kept keeps its host - an origin changed meanwhile never moves it elsewhere; a new token takes
+    // the host given with it (second review)
+    put(serverId || 'local', project, null, encrypt(t), t === cur.token && cur.host ? cur.host : normHost(host));
   } else throw Object.assign(new Error('Choose how DockGate reaches the repository'), { statusCode: 400 });
   return describe(serverId, project);
 }
@@ -67,15 +74,25 @@ function bindHost(serverId, project, url) {
 /**
  * The credentials (git-cred) to fetch `url` with: the saved token, only for its own host and only over https (an SSH
  * URL counts as its https form - a token is used over https). null when there is none or the host differs.
- * A token saved before hosts were kept is bound to the first host it is used for.
+ * A token saved before hosts were kept is bound to the first host it is used for, when bind (its project has a record).
  */
-function credFor(serverId, project, url) {
+function credFor(serverId, project, url, { bind = false } = {}) {
   const a = get(serverId, project);
-  const want = GC.hostOf(toHttps(url));
+  const https = toHttpsKeepUser(url);
+  const want = GC.hostOf(https);
   if (!a.token || !want) return null;
-  if (!a.host) { if (q.bind) q.bind.run(want, serverId || 'local', project); }
-  else if (a.host !== want) return null;
-  return GC.credFor(a.token, want);
+  if (!a.host) {
+    // bound on first use only for a project DockGate has a record of: a row left by a project deleted earlier must
+    // not go to whatever host a new project of that name uses (second review)
+    if (!bind || !q.bind) return null;
+    q.bind.run(want, serverId || 'local', project);
+  } else if (a.host !== want) return null;
+  return GC.credForUrl(a.token, https);
+}
+/** toHttps, keeping a user name without a password (https://bob@host/...: the user for the token). */
+function toHttpsKeepUser(url) {
+  const s = String(url || '').trim();
+  return /^https:\/\/[^@/:]+@/i.test(s) ? s : toHttps(s);
 }
 function remove(serverId, project) { q.del.run(serverId || 'local', project); }
 

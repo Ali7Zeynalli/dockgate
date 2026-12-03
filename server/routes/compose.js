@@ -38,12 +38,20 @@ function tokenOf(serverId, project, meta) {
   return (meta && meta.token) || require('../git-access').get(serverId || 'local', project).token || '';
 }
 /** The credentials (git-cred) for a token typed with a repository URL: an https URL only. */
-const credOfToken = (token, url) => GC.credFor(token, GC.hostOf(url));
+const credOfToken = (token, url) => GC.credForUrl(token, url);
+/** A record of DockGate's for this project (a token without its host may be bound to it on first use). */
+const hasRecord = (name) => !!(readGitMeta(name) || readDeployMeta(name));
+/** An older record's own token, for the host of the record's repository only (second review, minor 3). */
+function legacyCred(token, recordUrl, url) {
+  const GA = require('../git-access');
+  const want = GA.toHttps(url);
+  return GC.hostOf(want) && GC.hostOf(want) === GC.hostOf(GA.toHttps(recordUrl)) ? credOfToken(token, want) : null;
+}
 /** A project's credentials for fetching `url`: an older record's own token (until migrated), else git-access's - for its own host. */
 function projectCred(serverId, project, url, meta) {
   const GA = require('../git-access');
-  if (meta && meta.token) return credOfToken(meta.token, GA.toHttps(url));
-  return GA.credFor(serverId || 'local', project, url);
+  if (meta && meta.token) return legacyCred(meta.token, meta.repoUrl, url);
+  return GA.credFor(serverId || 'local', project, url, { bind: hasRecord(project) });
 }
 /** git here, with credentials (git-cred) or an SSH key from the store (gitWithKey) - never a token in the arguments. */
 function gitCred(keyId, cred, args, opts = {}) {
@@ -59,10 +67,13 @@ const plainUrl = (url) => String(url || '').replace(/^(https?:\/\/)[^/@]+@/i, '$
 function splitUrlCred(repoUrl) {
   const s = String(repoUrl || '').trim();
   const m = /^(https?:\/\/)([^/@]+)@(.*)$/i.exec(s);
-  if (!m) return { url: s, token: '' };
+  if (!m) return { url: s, token: '', user: '' };
   let cred = m[2];
   try { cred = decodeURIComponent(cred); } catch (e) { /* a raw % stays as it was typed */ }
-  return { url: m[1] + m[3], token: cred.includes(':') ? cred.replace(/^(oauth2|x-access-token|x-token-auth):/i, '') : '' };
+  // a user name alone stays in the URL (Bitbucket / GitLab clone URLs; a server's helper may key on it) - user: that
+  // name, which in an origin written by DockGate up to 2.93.116 IS the token (https://<token>@host)
+  if (!cred.includes(':')) return { url: s, token: '', user: cred };
+  return { url: m[1] + m[3], token: cred.replace(/^(oauth2|x-access-token|x-token-auth):/i, ''), user: '' };
 }
 const httpErr = (statusCode, message) => Object.assign(new Error(message), { statusCode });
 /**
@@ -77,8 +88,8 @@ function gitInput({ repoUrl, token = '', keyId = '' }) {
   if (!t && !keyId) t = split.token;
   if (keyId) return { repoUrl: url, token: '' };
   if (t && (/\s/.test(t) || t.length > 500)) throw httpErr(400, 'That does not look like an access token');
-  if (t && !/^https:\/\//i.test(url)) throw httpErr(400, 'An access token is sent over https only - use the repository\'s https:// URL');
-  return { repoUrl: url, token: t };
+  if (t && /^http:\/\//i.test(url)) throw httpErr(400, 'An access token is sent over https only - use the repository\'s https:// URL');
+  return { repoUrl: url, token: /^https:\/\//i.test(url) ? t : '' }; // an SSH URL: a token has no use there (as before)
 }
 /**
  * At start: every record that still holds a token - in its token field, or typed into its repository URL (I7) - gives
@@ -113,8 +124,9 @@ function migrateGitTokens() {
       const local = sid === 'local' ? (gm.localDir || (dm && dm.workingDir) || managedDir(name)) : (mirrorOf(name) || {}).localDir;
       if (!local || !fs.existsSync(local)) continue;
       let root = ''; try { root = git(['-C', local, 'rev-parse', '--show-toplevel']); } catch (e) { continue; } // not a checkout (any more)
-      const origin = git(['-C', root, 'remote', 'get-url', 'origin']);
-      if (splitUrlCred(origin).token === token) git(['-C', root, 'remote', 'set-url', 'origin', plainUrl(origin)]);
+      const origin = git(['-C', root, 'config', '--get', 'remote.origin.url']);
+      const o = splitUrlCred(origin); // the token, or the token as the user name (how DockGate wrote it up to 2.93.116)
+      if (o.token === token || o.user === token) git(['-C', root, 'remote', 'set-url', 'origin', plainUrl(origin)]);
     } catch (e) { console.warn('[git-tokens]', `${name}: ${GA.hideUrlAuth(e.message)}`); }
   }
   if (moved) console.log('[git-tokens]', `${moved} access token(s) moved out of the project records into DockGate's encrypted store`);
@@ -2303,7 +2315,7 @@ router.get('/:project/git', async (req, res) => {
     if (!ctx || !ctx.isGit) return res.json({ gitManaged: false });
     res.json({
       gitManaged: true,
-      repoUrl: ctx.repoUrl,
+      repoUrl: redactRemoteUrl(ctx.repoUrl), // an http record keeps its credentials (a token is never sent over http): not shown
       branch: ctx.branch || 'HEAD',
       subdir: ctx.subdir || '',
       hasToken: !!ctx.token,
@@ -2325,10 +2337,10 @@ router.get('/:project/git-status', async (req, res) => {
   const project = req.params.project;
   try {
     if (!validateProjectName(project)) return res.status(400).json({ error: 'Invalid project name' });
+    const cached = gitStatusCache.get(project); // before the context: the list polls this for every stack
+    if (cached && Date.now() - cached.at < GIT_STATUS_TTL && req.query.fresh !== '1') return res.json(cached.result);
     const ctx = await resolveProjectGitContext(project);
     if (!ctx || !ctx.isGit) return res.json({ gitManaged: false });
-    const cached = gitStatusCache.get(project);
-    if (cached && Date.now() - cached.at < GIT_STATUS_TTL && req.query.fresh !== '1') return res.json(cached.result);
     const deployedSHA = (ctx.deployedCommit || '').trim();
     const ref = (ctx.branch && ctx.branch !== 'HEAD') ? ctx.branch : 'HEAD';
     let remoteSHA = '';
@@ -2698,7 +2710,7 @@ router._recipeDeployed = async ({ serverId, dir, ok, error, recipe, trigger, run
 
 // GitHub sends its webhooks form-encoded (payload=...) unless JSON is chosen: parsed here, the raw body kept for the
 // signature - as the recipes' webhook does (Phase 4 review I5). A delivery is taken once (its id, 24 h), like there.
-const webhookForm = express.urlencoded({ extended: false, limit: '1mb', verify: (req, _res, buf) => { req.rawBody = buf; } });
+const webhookForm = express.urlencoded({ extended: false, limit: '5mb', verify: (req, _res, buf) => { req.rawBody = buf; } });
 const WEBHOOK_DELIVERY_TTL = 24 * 3600000;
 const webhookDeliveries = (() => {
   const { db } = require('../db');
@@ -2717,6 +2729,7 @@ router.post('/webhook/:project', webhookForm, async (req, res) => {
     // "Authorization: Bearer <secret>" from CI - over the raw body; the push must be for the stack's branch.
     // The old ?key=<secret> URL still works for now (the key travels in the URL and lands in logs): marked deprecated.
     const legacy = req.query.key !== undefined;
+    let deliveryKey = null;
     if (legacy) {
       if (!sameSecret(req.query.key, meta.secret)) return res.status(403).json({ error: 'invalid webhook key' });
     } else {
@@ -2739,14 +2752,15 @@ router.post('/webhook/:project', webhookForm, async (req, res) => {
         } catch (e) { console.warn('[webhook]', `${req.params.project}: the checkout's branch is not known (${e.message}) - any branch deploys`); }
       }
       if (follows && ev.branch && !H.branchMatch(follows, ev.branch)) return res.json({ success: true, ignored: `branch ${ev.branch} (this stack follows ${follows})` });
-      // the same delivery again (a redelivery, or a replay of a request someone captured): taken once
+      // the same delivery again (a redelivery, or a replay of a request someone captured): taken once - marked when a
+      // deploy starts, so a Redeliver after a held stack still deploys
       const did = H.deliveryId(req.headers);
       if (did) {
-        const key = `compose:${req.params.project}:${did}`;
-        if (webhookDeliveries.has.get(key, Date.now() - WEBHOOK_DELIVERY_TTL)) return res.json({ success: true, duplicate: true, ignored: 'this delivery was taken already' });
-        webhookDeliveries.put.run(key, Date.now());
+        deliveryKey = `compose:${req.params.project}:${did}`;
+        if (webhookDeliveries.has.get(deliveryKey, Date.now() - WEBHOOK_DELIVERY_TTL)) return res.json({ success: true, duplicate: true, ignored: 'this delivery was taken already' });
       }
     }
+    const taken = () => { if (deliveryKey) webhookDeliveries.put.run(deliveryKey, Date.now()); };
     const deprecated = legacy ? { deprecated: true, notice: 'The ?key= webhook URL is deprecated - set the webhook up with its secret (signed) instead: the stack page > Automation' } : {};
     const hold = gitHoldOf(meta.serverId || 'local', req.params.project);
     if (hold) return res.json({ success: true, held: true, message: heldMessage(hold), ...deprecated }); // put back by hand: a push does not move it
@@ -2754,10 +2768,12 @@ router.post('/webhook/:project', webhookForm, async (req, res) => {
     const rec = folderRecipe(req.params.project);
     if (rec) {
       const r = await require('../task-recipes').run(rec.id, { trigger: 'webhook:compose', mode: 'queue' });
+      taken();
       logAction({ req, server: meta.serverId || 'local', resourceId: req.params.project, resourceType: 'compose', resourceName: req.params.project, action: 'webhook-recipe', details: { recipe: rec.name } });
       return res.json({ success: true, recipe: rec.name, run: r.id || null, queued: !!r.queued, ...deprecated });
     }
     const job = gitRedeployJob(req.params.project, req.ip, { source: 'webhook' }); // never forces: a diverged checkout is recorded as skipped
+    taken();
     logAction({ req, server: meta.serverId || 'local', resourceId: req.params.project, resourceType: 'compose', resourceName: req.params.project, action: 'webhook-redeploy', details: { signed: !legacy } });
     res.json({ success: true, jobId: job.id, ...deprecated });
   } catch (err) { res.status(err.statusCode || 500).json({ error: (err.stderr || err.message || '').toString() }); }
@@ -2843,6 +2859,11 @@ async function resolveProjectGitContext(project) {
       if (b.keyId || b.token) { a = b; ctx.accessProject = owner; break; }
     }
   }
+  if (!a.keyId && !a.token && ctx.repoRoot) {
+    // a folder connected to Git from Tasks keeps its token under the folder (Git > Access of the stack shows and changes it)
+    const d = `dir:${String(ctx.repoRoot).replace(/\/+$/, '')}`, b = GA.get(sid, d);
+    if (b.token) { a = b; ctx.accessProject = d; }
+  }
   if (a.keyId || a.token) Object.assign(ctx, { keyId: a.keyId, token: a.token, accessFrom: 'dockgate' });
   return ctx;
 }
@@ -2882,7 +2903,7 @@ function credForDir(serverId, dir, url) {
   if (own) return own;
   for (const name of accessOwners(sid, [d])) {
     const gm = readGitMeta(name);
-    const c = gm && gm.token ? credOfToken(gm.token, GA.toHttps(url)) : GA.credFor(sid, name, url);
+    const c = gm && gm.token ? legacyCred(gm.token, gm.repoUrl, url) : GA.credFor(sid, name, url, { bind: true });
     if (c) return c;
   }
   return null;
@@ -2891,8 +2912,9 @@ router._credForDir = credForDir;
 /** The credentials of a project context for fetching `url` (see resolveProjectGitContext); null with a key. */
 function ctxCred(ctx, url) {
   if (!ctx || ctx.keyId || !ctx.token) return null;
-  if (ctx.legacyToken) return credOfToken(ctx.legacyToken, require('../git-access').toHttps(url));
-  return require('../git-access').credFor(ctx.serverId || 'local', ctx.accessProject || ctx.project, url);
+  if (ctx.legacyToken) return legacyCred(ctx.legacyToken, ctx.repoUrl, url);
+  const who = ctx.accessProject || ctx.project;
+  return require('../git-access').credFor(ctx.serverId || 'local', who, url, { bind: String(who).startsWith('dir:') || hasRecord(who) });
 }
 
 function redactRemoteUrl(u) { return String(u || '').replace(/\/\/[^@/]+@/, '//***@'); }
@@ -3176,9 +3198,11 @@ router.put('/:project/git-access', async (req, res) => {
     const project = req.params.project; if (!validateProjectName(project)) return res.status(400).json({ error: 'Invalid project name' });
     const ctx = await resolveProjectGitContextRaw(project); if (!ctx || !ctx.isGit) return res.status(400).json({ error: 'Not a Git checkout' });
     const b = req.body || {};
-    let origin = ''; try { origin = (await gitInDir(ctx.server, ctx.repoRoot, ['remote', 'get-url', 'origin'])).trim(); } catch (e) { origin = ctx.repoUrl || ''; } // no origin: the record's URL
+    let origin = ''; try { origin = (await gitInDir(ctx.server, ctx.repoRoot, ['config', '--get', 'remote.origin.url'])).trim(); } catch (e) { origin = ctx.repoUrl || ''; } // no origin: the record's URL
     const GA = require('../git-access');
     const r = GA.set(ctx.serverId || 'local', project, { method: b.method, keyId: b.keyId, token: b.token, host: GC.hostOf(GA.toHttps(origin)) });
+    // the stack's own access now: a token Connect to Git (Tasks) kept for its folder goes
+    if (ctx.repoRoot) GA.remove(ctx.serverId || 'local', `dir:${String(ctx.repoRoot).replace(/\/+$/, '')}`);
     invalidateExternalGit(project);
     logAction({ req, server: ctx.serverId || 'local', resourceId: project, resourceType: 'compose', resourceName: project, action: 'git-access', details: { method: r.method, keyId: r.keyId } });
     res.json(r);
@@ -3195,7 +3219,7 @@ router.post('/:project/git-access/test', async (req, res) => {
     const method = b.method || (ctx.keyId ? 'key' : ctx.token ? 'token' : 'server');
     const keyId = method === 'key' ? (b.keyId || ctx.keyId || saved.keyId) : null;
     const token = method === 'token' ? (b.token || ctx.token || saved.token) : '';
-    let origin = ''; try { origin = (await gitInDir(ctx.server, ctx.repoRoot, ['remote', 'get-url', 'origin'])).trim(); } catch (e) { /* none */ }
+    let origin = ''; try { origin = (await gitInDir(ctx.server, ctx.repoRoot, ['config', '--get', 'remote.origin.url'])).trim(); } catch (e) { /* none */ }
     if (!origin) return res.status(400).json({ error: 'The checkout has no origin remote' });
     const originHasAuth = !b.method && /^https:\/\/[^/@]+:[^/@]*@/i.test(origin); // testing what is saved: an origin with its own credentials is used as it is
     const https = GA.toHttps(origin);
@@ -3204,7 +3228,7 @@ router.post('/:project/git-access/test', async (req, res) => {
     const cred = originHasAuth || !token ? null : b.token ? credOfToken(token, https) : ctxCred({ ...ctx, keyId: '', token }, https);
     try {
       const out = String(await gitInDir(ctx.server, ctx.repoRoot, ['ls-remote', '--heads', src], null, keyId || null, cred));
-      res.json({ ok: true, via: method, branches: out.split('\n').filter(Boolean).length, url: token ? GA.toHttps(origin) : src });
+      res.json({ ok: true, via: method, branches: out.split('\n').filter(Boolean).length, url: redactRemoteUrl(token ? GA.toHttps(origin) : src === 'origin' ? origin : src) });
     } catch (e) { res.json({ ok: false, via: method, error: GA.explain(redactToken(String(e.stderr || e.message || e), token)) }); }
   } catch (e) { res.status(e.statusCode || 500).json({ error: e.message }); }
 });
@@ -3238,15 +3262,27 @@ function engineGitFor(ctx) { return (args) => gitInDir(ctx.server, ctx.repoRoot,
 async function gitSourceFor(ctx, git, { readOnly = false } = {}) {
   const GA = require('../git-access');
   ctx.cred = null;
-  let origin = ''; try { origin = (await git(['remote', 'get-url', 'origin'])).trim(); } catch (e) { /* no origin: fetch fails with its own message */ }
+  const persist = () => (readOnly ? null : persistSshConfigForRepo(ctx.server, ctx.repoRoot, ctx.keyId || null)); // a check writes nothing
+  let origin = ''; try { origin = (await git(['config', '--get', 'remote.origin.url'])).trim(); } catch (e) { /* no origin: fetch fails with its own message */ }
   const m = /^https:\/\/([^/@]+)@/i.exec(origin);
   if (m) {
     let cred = '';
     try { cred = decodeURIComponent(m[1]); } catch (e) { cred = ''; } // a raw % : not ours to read
-    const token = cred.includes(':') ? cred.replace(/^(oauth2|x-access-token|x-token-auth):/i, '') : '';
+    const withPassword = cred.includes(':');
+    const token = withPassword ? cred.replace(/^(oauth2|x-access-token|x-token-auth):/i, '') : cred;
     const saved = ctx.keyId ? null : (ctx.token || '');
-    const ours = token && saved !== null && (!saved || saved === token);
-    if (!ours || readOnly) { await persistSshConfigForRepo(ctx.server, ctx.repoRoot, ctx.keyId || null); return 'origin'; } // origin as it is, with its own credentials
+    // ours: user:password (or none saved yet), or the token as the user name - how DockGate wrote origin up to
+    // 2.93.116 (second review C-1); a user name that is not the saved token is the user's
+    const ours = !!token && saved !== null && (withPassword ? (!saved || saved === token) : saved === token);
+    if (!ours) {
+      // a user name alone (Bitbucket / GitLab clone URLs): origin stays, the saved token goes with that user (I-a)
+      if (!withPassword && cred && !ctx.keyId && ctx.token) ctx.cred = ctxCred(ctx, origin);
+      await persist(); return 'origin';
+    }
+    if (readOnly) {
+      if (withPassword) return 'origin'; // its own credentials work as they are
+      ctx.cred = ctxCred(ctx, plainUrl(origin)); return plainUrl(origin); // the token, from the helper; origin is not touched
+    }
     try {
       if (!saved) {
         GA.set(ctx.serverId || 'local', ctx.accessProject || ctx.project, { method: 'token', token, host: GC.hostOf(origin) });
@@ -3265,7 +3301,7 @@ async function gitSourceFor(ctx, git, { readOnly = false } = {}) {
     ctx.cred = ctxCred(ctx, https);
     if (ctx.cred && https !== origin) src = https;
   } else if (ctx.keyId && /^https:\/\//i.test(origin)) src = GA.toSsh(origin);
-  await persistSshConfigForRepo(ctx.server, ctx.repoRoot, ctx.keyId || null);
+  await persist();
   return src;
 }
 
@@ -3822,7 +3858,7 @@ router.post('/git-pull-path', async (req, res) => {
     catch (e) { return res.status(400).json({ error: `Not a git repository at path: ${targetPath}` }); }
     // the token DockGate keeps for this checkout (its project, or the folder connected from Tasks) - Phase 4 review I4
     let cred = null;
-    try { cred = credForDir(server ? server.id : 'local', root, (await gitInDir(server, root, ['remote', 'get-url', 'origin'])).trim()) || credForDir(server ? server.id : 'local', targetPath, (await gitInDir(server, root, ['remote', 'get-url', 'origin'])).trim()); } catch (e) { /* no origin: git says so below */ }
+    try { const o = (await gitInDir(server, root, ['config', '--get', 'remote.origin.url'])).trim(); cred = credForDir(server ? server.id : 'local', root, o) || credForDir(server ? server.id : 'local', targetPath, o); } catch (e) { /* no origin: git says so below */ }
 
     const job = {
       id: crypto.randomBytes(8).toString('hex'),
@@ -3846,7 +3882,8 @@ router.post('/git-pull-path', async (req, res) => {
         jobLog(job, `Pulling git repository at ${root}...\n`);
         if (force) {
           const targetRef = branch ? `origin/${branch}` : '@{u}';
-          await gitInDir(server, root, ['fetch', '--all', '--quiet'], stream, null, cred);
+          // with DockGate's token only origin is fetched: the helper replaces the server's own for that git run (minor 7)
+          await gitInDir(server, root, cred ? ['fetch', '--quiet', 'origin'] : ['fetch', '--all', '--quiet'], stream, null, cred);
           jobLog(job, `$ git -C ${root} reset --hard ${targetRef}\n`);
           await gitInDir(server, root, ['reset', '--hard', targetRef], stream);
         } else {
@@ -3895,8 +3932,8 @@ router.post('/:project/adopt-pull', async (req, res) => {
     const root = ctx.repoRoot;
     const keyId = ctx.keyId || null;
     const before = (await gitInDir(server, root, ['rev-parse', 'HEAD'], null, keyId)).trim();
-    await gitSourceFor(ctx, engineGitFor(ctx)); // ctx.cred: the token DockGate keeps, for origin's host (Phase 4 review I4)
-    await gitInDir(server, root, ['fetch', '--all', '--quiet'], null, keyId, ctx.cred);
+    const src = await gitSourceFor(ctx, engineGitFor(ctx)); // ctx.cred: the token DockGate keeps, for origin's host (Phase 4 review I4)
+    await gitInDir(server, root, adoptFetchArgs(src, ctx.cred), null, keyId, ctx.cred);
     const targetRef = ctx.branch && ctx.branch !== 'HEAD' ? `origin/${ctx.branch}` : '@{u}';
     try { await gitInDir(server, root, ['merge', '--ff-only', targetRef], null, keyId); }
     catch (e) { return res.status(409).json({ error: 'Not a fast-forward - your server checkout has diverged from the remote. Resolve it on the host or use Force Pull.' }); }
@@ -3936,6 +3973,15 @@ router.post('/:project/adopt-redeploy', async (req, res) => {
   } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
 });
 
+/**
+ * The fetch of an adopted checkout: every remote as before, unless DockGate gives the access - then origin (through
+ * the https / SSH form gitSourceFor chose), into origin's own refs; the helper never replaces other remotes' (minor 6, 7).
+ */
+function adoptFetchArgs(src, cred) {
+  if (src === 'origin' && !cred) return ['fetch', '--all', '--quiet'];
+  return ['fetch', '--quiet', src, '+refs/heads/*:refs/remotes/origin/*'];
+}
+
 async function runAdoptRedeployJob(job, p) {
   const stream = (c) => jobStream(job, c);
   try {
@@ -3943,14 +3989,14 @@ async function runAdoptRedeployJob(job, p) {
     const root = p.ctx.repoRoot;
     const branch = p.ctx.branch || 'main';
     const targetRef = branch && branch !== 'HEAD' ? `origin/${branch}` : '@{u}';
-    await gitSourceFor(p.ctx, engineGitFor(p.ctx)); // p.ctx.cred: the token DockGate keeps, for origin's host (Phase 4 review I4)
+    const src = await gitSourceFor(p.ctx, engineGitFor(p.ctx)); // p.ctx.cred: the token DockGate keeps, for origin's host (Phase 4 review I4)
     if (p.force) {
       jobLog(job, '$ git -C ' + root + ' fetch && git reset --hard ' + targetRef);
-      await gitInDir(p.server, root, ['fetch', '--all', '--quiet'], stream, p.ctx.keyId, p.ctx.cred);
+      await gitInDir(p.server, root, adoptFetchArgs(src, p.ctx.cred), stream, p.ctx.keyId, p.ctx.cred);
       await gitInDir(p.server, root, ['reset', '--hard', targetRef], stream, p.ctx.keyId);
     } else {
       jobLog(job, '$ git -C ' + root + ' fetch && git merge --ff-only ' + targetRef);
-      await gitInDir(p.server, root, ['fetch', '--all', '--quiet'], stream, p.ctx.keyId, p.ctx.cred);
+      await gitInDir(p.server, root, adoptFetchArgs(src, p.ctx.cred), stream, p.ctx.keyId, p.ctx.cred);
       try { await gitInDir(p.server, root, ['merge', '--ff-only', targetRef], stream, p.ctx.keyId); }
       catch (e) { throw Object.assign(new Error('Not a fast-forward - the server checkout has diverged. Use ⚠️ Force Pull to reset.'), { statusCode: 409 }); }
     }
@@ -4288,7 +4334,34 @@ function encryptDeployHistory() {
   return rows.length;
 }
 router.encryptDeployHistory = encryptDeployHistory;
+
+/**
+ * Once per database (second review I-d, minor 13): a database whose history was encrypted by 2.93.118 / 119 (no
+ * compaction then) is compacted, so the older plain text leaves its free pages and the WAL; older rows get the keyed
+ * files hash. Remembered in settings. Returns true when it ran.
+ */
+function historyCleanupOnce() {
+  const { db, stmts } = require('../db');
+  const KEY = 'deploy_history_cleanup_v1';
+  if (stmts.getSetting.get(KEY)) return false;
+  const S = require('../auth/secrets');
+  const put = db.prepare('UPDATE compose_deploys SET files_hash = ? WHERE id = ?');
+  db.transaction(() => {
+    for (const r of db.prepare('SELECT id, files FROM compose_deploys WHERE files IS NOT NULL').all()) {
+      let text = null; try { text = S.decrypt(r.files, { strict: true }); } catch (e) { continue; } // another master key: left as it is
+      put.run(S.fingerprint(text).slice(0, 16), r.id);
+    }
+  })();
+  try { db.exec('VACUUM'); db.pragma('wal_checkpoint(TRUNCATE)'); }
+  catch (e) { console.warn('[deploy-history]', `the database was not compacted (${e.message}) - tried again at the next start`); return false; }
+  stmts.setSetting.run(KEY, String(Date.now()));
+  const old = path.join(path.dirname(COMPOSE_DIR), 'backups', 'docker-panel-before-history-encryption.db');
+  if (fs.existsSync(old)) console.log('[deploy-history]', `${old} still holds the deploy history from before it was encrypted, in plain text - delete it once this version runs well`);
+  return true;
+}
+router.historyCleanupOnce = historyCleanupOnce;
 try { encryptDeployHistory(); } catch (e) { console.warn('[deploy-history]', e.message); }
+try { historyCleanupOnce(); } catch (e) { console.warn('[deploy-history]', e.message); }
 // at start: tokens still in older records move to git-access (Phase 4); a failure is logged, the app goes on
 try { migrateGitTokens(); } catch (e) { console.warn('[git-tokens]', e.message); }
 router.placeFor = placeFor;

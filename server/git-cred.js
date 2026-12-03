@@ -43,6 +43,37 @@ function credFor(token, host) {
   return { host: h, user, token: t };
 }
 
+/**
+ * credFor for a URL: a user name in the URL (https://bob@bitbucket.org/...) is kept as the user - Bitbucket app
+ * passwords and some servers need it - unless the token brings its own (user:password).
+ */
+function credForUrl(token, url) {
+  const c = credFor(token, hostOf(url));
+  if (!c) return null;
+  const m = /^https:\/\/([^@/:]+)@/i.exec(String(url || '').trim());
+  if (m && !String(token).includes(':')) { try { c.user = decodeURIComponent(m[1]); } catch (e) { c.user = m[1]; } }
+  return c;
+}
+
+// For a whole run (Tasks, a recipe): every git of every process in it - a Makefile, a deploy.sh - asks a helper that
+// reads the credentials from a 0600 file of the run (GIT_CONFIG_PARAMETERS carries only its path). The token is not in
+// the run's environment, where `docker compose` could put ${DG_GIT_TOKEN} into a container.
+const SAFE_FILE = /^[\w./-]+$/;
+/** The helper that answers from `file` (three lines: host, user, token). */
+function fileHelper(file) {
+  if (!SAFE_FILE.test(String(file))) throw new Error('bad credential file path');
+  return '!f() { test "$1" = get || exit 0; p=; h=; '
+    + 'while IFS= read -r l; do [ -z "$l" ] && break; case "$l" in protocol=*) p=${l#protocol=};; host=*) h=${l#host=};; esac; done; '
+    + 'h=$(printf %s "$h" | tr "[:upper:]" "[:lower:]"); '
+    + `{ IFS= read -r H; IFS= read -r U; IFS= read -r T; } < "${file}" || exit 0; `
+    + '[ "$p" = https ] && [ -n "$T" ] && [ "$h" = "$H" ] || exit 0; '
+    + 'printf "username=%s\npassword=%s\n" "$U" "$T"; }; f';
+}
+/** GIT_CONFIG_PARAMETERS for a run: the server's own helpers are not asked, the file helper is (git 1.7.10+). */
+const configParams = (file) => [shq('credential.helper='), shq(`credential.helper=${fileHelper(file)}`)].join(' ');
+/** The credential file's text. */
+const fileText = (cred) => `${cred.host}\n${cred.user}\n${cred.token}\n`;
+
 /** git's leading arguments (before the subcommand) for these credentials; [] without. */
 const args = (cred) => (cred ? [...ARGS] : []);
 /** The environment the helper reads; {} without credentials. */
@@ -56,4 +87,4 @@ const stdin = (cred) => (cred ? `${cred.host}\n${cred.user}\n${cred.token}\n` : 
 /** A shell line for SSH: { cmd, stdin } - the values come on stdin, never in the command. */
 const remote = (line, cred) => (cred ? { cmd: `${READ} ${shell(line, cred)}`, stdin: stdin(cred) } : { cmd: line, stdin: null });
 
-module.exports = { hostOf, credFor, args, env, vars, shell, remote, stdin, READ, HELPER };
+module.exports = { hostOf, credFor, credForUrl, fileHelper, configParams, fileText, args, env, vars, shell, remote, stdin, READ, HELPER };

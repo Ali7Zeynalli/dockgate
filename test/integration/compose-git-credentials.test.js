@@ -249,3 +249,64 @@ test('I5: GitLab sends the secret as its token (JSON) - accepted; a wrong one is
   assert.strictEqual(ok.status, 200, JSON.stringify(ok.body));
   assert.match(String(ok.body.ignored || ''), /feature/, 'signed in, then the branch filter answers');
 });
+
+// ---------------------------------------------------------------- second review
+test('C-1: the origin older versions wrote (https://<token>@host - the token as the user name) is cleaned, by an update and at start', async () => {
+  const dir = path.join(STACKS, 'pctl');
+  sh(dir, `git remote set-url origin 'https://${encodeURIComponent(TOKEN)}@${host}/r.git'`);
+  const u = await request(app).post(api('pctl/redeploy')).send({});
+  await waitJob(u.body.jobId);
+  assert.strictEqual(origin(dir), url, 'an update takes it out');
+  // at start: a record with its token, and the checkout's origin as v2.93.116 left it
+  const rec = path.join(COMPOSE_DIR, 'm116'); fs.mkdirSync(rec, { recursive: true });
+  sh(STACKS, `git clone -q ${bare} m116`);
+  const clone = path.join(STACKS, 'm116');
+  sh(clone, `git remote set-url origin 'https://${encodeURIComponent('tok-116')}@${host}/r.git'`);
+  fs.writeFileSync(path.join(rec, '.dockgate-git.json'), JSON.stringify({ serverId: 'local', deployMode: 'local', repoUrl: url, token: 'tok-116', localDir: clone }));
+  require('../../server/routes/compose').migrateGitTokens();
+  assert.strictEqual(origin(clone), url);
+});
+
+test('I-a: an origin with a user name (Bitbucket, GitLab clone URLs) gets the saved token for that user', async () => {
+  const dir = path.join(STACKS, 'pctl');
+  sh(dir, `git remote set-url origin https://bob@${host}/r.git`);
+  users.length = 0;
+  push('v7\n');
+  const pv = await request(app).post(api('pctl/git/preview')).send({});
+  assert.ok(pv.body.previewId, JSON.stringify(pv.body));
+  assert.ok(users.includes('bob'), `the user name of the URL was sent: ${users}`);
+  assert.strictEqual(origin(dir), `https://bob@${host}/r.git`, 'origin is left as it is');
+  sh(dir, `git remote set-url origin ${url}`);
+});
+
+test('I-e: every git of a Tasks run gets the token - a plain command, a recipe command step, a recipe in a subfolder', async () => {
+  const TK = require('../../server/tasks'), R = require('../../server/task-recipes');
+  const wait = async (id) => { let r; for (let i = 0; i < 300; i++) { r = TK.runLog(id); if (r.status !== 'running') break; await new Promise(x => setTimeout(x, 50)); } return r; };
+  const dir = path.join(STACKS, 'pctl');
+  let sha = push('v8\n');
+  let r = await wait((await TK.start('local', dir, { source: 'custom', cmd: 'git pull -q --ff-only && env | grep -c DG_GIT_TOKEN || true' })).id);
+  assert.strictEqual(r.status, 'ok', r.text);
+  assert.strictEqual(head(dir), sha);
+  assert.match(r.text, /^0$/m, 'the token is not in the run\'s environment');
+  sha = push('v9\n');
+  const rec = R.save('local', dir, { name: 'Cmd', steps: [{ type: 'command', cmd: 'git pull -q --ff-only' }], settings: { notify: { fail: false } } });
+  r = await wait((await R.run(rec.id, { trigger: 'manual' })).id);
+  assert.strictEqual(r.status, 'ok', r.text);
+  assert.strictEqual(head(dir), sha);
+  fs.mkdirSync(path.join(dir, 'sub'), { recursive: true });
+  sha = push('v10\n');
+  const rec2 = R.save('local', path.join(dir, 'sub'), { name: 'Sub', steps: [{ type: 'git_pull' }], settings: { notify: { fail: false } } });
+  r = await wait((await R.run(rec2.id, { trigger: 'manual' })).id);
+  assert.strictEqual(r.status, 'ok', r.text);
+  assert.strictEqual(head(dir), sha);
+  assert.doesNotMatch(r.text, new RegExp(TOKEN));
+});
+
+test('minor 4 + 10: credentials of an http record are not shown; an ssh URL with a token is taken (token ignored); a user name stays', async () => {
+  assert.doesNotMatch(JSON.stringify((await request(app).get(api('mhttp/git'))).body), /pw-HTTP/);
+  const ssh = await request(app).post(api('deploy-git-prepare')).send({ project: 'pssh', repoUrl: 'ssh://git@127.0.0.1:1/r.git', token: TOKEN, target: { place: 'server' } });
+  assert.notStrictEqual(ssh.status, 200, 'nothing listens there');
+  assert.doesNotMatch(String(ssh.body.error || ''), /https only/, 'not refused for the token');
+  await deployGit('puser', { repoUrl: `https://bob@${host}/r.git` });
+  assert.strictEqual(origin(path.join(STACKS, 'puser')), `https://bob@${host}/r.git`, 'the user name is kept');
+});

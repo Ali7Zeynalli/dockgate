@@ -72,3 +72,22 @@ test('a local shell line (Tasks, Connect to Git): shell() prefixes a git functio
   assert.equal(GC.shell('git pull', null), 'git pull');
   assert.deepEqual(GC.vars(cred).map(v => [v.key, v.secret]), [['DG_GIT_HOST', false], ['DG_GIT_USER', false], ['DG_GIT_TOKEN', true]], 'as task env values: the token is masked in the log');
 });
+
+test('credForUrl keeps a user name from the URL (Bitbucket app passwords), unless the token has its own', () => {
+  assert.deepEqual(GC.credForUrl('APP_PW', 'https://bob@bitbucket.org/team/r.git'), { host: 'bitbucket.org', user: 'bob', token: 'APP_PW' });
+  assert.deepEqual(GC.credForUrl('ann:pw', 'https://bob@git.example.com/r.git'), { host: 'git.example.com', user: 'ann', token: 'pw' });
+  assert.deepEqual(GC.credForUrl('ghp_X', 'https://github.com/me/r.git'), { host: 'github.com', user: 'x-access-token', token: 'ghp_X' });
+});
+
+test('a whole run: GIT_CONFIG_PARAMETERS points every git at a 0600 file - the token is not in the environment', () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gc-')), 'run.git');
+  const cred = GC.credFor('ghp_FILE_7', 'github.com');
+  fs.writeFileSync(file, GC.fileText(cred), { mode: 0o600 });
+  const params = GC.configParams(file);
+  assert.ok(!params.includes('ghp_FILE_7'));
+  const out = execFileSync('sh', ['-c', "printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill"], { env: { ...process.env, GIT_TERMINAL_PROMPT: '0', HOME: '/nonexistent', GIT_CONFIG_PARAMETERS: params } }).toString();
+  assert.match(out, /password=ghp_FILE_7/);
+  assert.throws(() => execFileSync('sh', ['-c', "printf 'protocol=https\\nhost=evil.example.com\\n\\n' | git credential fill"], { env: { ...process.env, GIT_TERMINAL_PROMPT: '0', HOME: '/nonexistent', GIT_CONFIG_PARAMETERS: params }, stdio: 'pipe' }));
+  assert.throws(() => GC.fileHelper('/tmp/x;rm -rf /'), /bad credential file/);
+});

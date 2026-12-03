@@ -2,6 +2,21 @@
 
 ---
 
+## [2.93.121] - 2026-12-03
+
+### Fixed
+- **Every git of a Tasks run gets the access token** - a recipe's task or command step, a Makefile `deploy`, a `deploy.sh`, a plain Tasks run - not only a recipe's Git pull step; also a recipe in a subfolder of the checkout. The run reads it from a 0600 file of its own (`GIT_CONFIG_PARAMETERS` names the file), so it is not in the run's environment.
+- **A user name in the repository URL is kept** (`https://bob@bitbucket.org/...`): Update from Git and the update badge send the saved token with it, and a deploy keeps it in the URL. A token given with an SSH URL is ignored as before (only `http://` with a token is refused).
+- Adopted checkouts fetch through the https / SSH form DockGate chose for their access; with DockGate's token only origin is fetched, so other remotes keep the server's own access. Pull at a path likewise.
+
+### Security
+- **The origin DockGate wrote up to 2.93.116** (`https://<token>@host/...`, the token as the user name) **is now cleaned** at start and on the next update; 2.93.120 left it in `.git/config`.
+- **A kept token never moves to another host**: saving Git > Access again (the token field empty) keeps the host it was saved for; a token saved before hosts were kept is bound on first use only for a project DockGate has a record of. A token still in an older record is used for its record's host only.
+- **Once per database**, a history encrypted by 2.93.118 / 119 is compacted (the older plain `.env` text leaves the free pages) and older rows get the keyed files hash.
+- The webhook marks a delivery as taken when a deploy starts (a Redeliver after a held stack deploys), takes form posts up to 5 MB like JSON; credentials of an `http://` record are not shown on the page; an unreadable token is logged once, not on every check; the update badge reads its cache before anything else and writes nothing to the checkout.
+
+---
+
 ## [2.93.120] - 2026-12-03
 
 ### Fixed

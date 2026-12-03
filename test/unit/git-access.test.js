@@ -57,7 +57,7 @@ test('a token is saved with the host of its repository and given to that host on
 test('a token saved before hosts were kept is bound to the first host it is used for', () => {
   GA.set('srv-h', 'old', { method: 'token', token: 'tok_OLDROW' });
   assert.equal(GA.get('srv-h', 'old').host, '');
-  assert.ok(GA.credFor('srv-h', 'old', 'https://gitlab.example.com/a.git'));
+  assert.ok(GA.credFor('srv-h', 'old', 'https://gitlab.example.com/a.git', { bind: true }));
   assert.equal(GA.get('srv-h', 'old').host, 'gitlab.example.com');
   assert.equal(GA.credFor('srv-h', 'old', 'https://github.com/a.git'), null);
 });
@@ -75,4 +75,33 @@ test('a token that can not be decrypted (the master key changed) is no token - n
   db.prepare("INSERT OR REPLACE INTO git_access (server_id, project, key_id, token, updated_at) VALUES ('srv-h', 'badkey', NULL, 'enc:v1:00:00:00', 1)").run();
   assert.equal(GA.get('srv-h', 'badkey').token, '');
   assert.equal(GA.credFor('srv-h', 'badkey', 'https://github.com/a.git'), null);
+});
+
+// ---------------------------------------------------------------- second review
+test('saving the kept token again never moves it to another host (an origin changed meanwhile)', () => {
+  GA.set('srv-r', 'moved', { method: 'token', token: 'tok_KEEP', host: 'github.com' });
+  GA.set('srv-r', 'moved', { method: 'token', token: '', host: 'evil.example.com' });
+  assert.equal(GA.get('srv-r', 'moved').host, 'github.com');
+  GA.set('srv-r', 'moved', { method: 'token', token: 'tok_KEEP', host: 'evil.example.com' });
+  assert.equal(GA.get('srv-r', 'moved').host, 'github.com', 'the same token, typed again, keeps its host too');
+  GA.set('srv-r', 'moved', { method: 'token', token: 'tok_NEW', host: 'gitlab.com' });
+  assert.equal(GA.get('srv-r', 'moved').host, 'gitlab.com', 'a new token takes the new host');
+});
+
+test('a token without its host is bound on first use only when the caller allows it (the project has a record)', () => {
+  GA.set('srv-r', 'orphan', { method: 'token', token: 'tok_ORPHAN' });
+  assert.equal(GA.credFor('srv-r', 'orphan', 'https://gitea.example.com/a.git', { bind: false }), null);
+  assert.equal(GA.get('srv-r', 'orphan').host, '', 'not bound');
+  assert.ok(GA.credFor('srv-r', 'orphan', 'https://gitea.example.com/a.git', { bind: true }));
+  assert.equal(GA.get('srv-r', 'orphan').host, 'gitea.example.com');
+});
+
+test('a user name in the URL stays the user; an unreadable token is reported once, not on every call', () => {
+  GA.set('srv-r', 'bb', { method: 'token', token: 'APP_PW', host: 'bitbucket.org' });
+  assert.equal(GA.credFor('srv-r', 'bb', 'https://bob@bitbucket.org/t/r.git').user, 'bob');
+  const { db } = require('../../server/db');
+  db.prepare("INSERT OR REPLACE INTO git_access (server_id, project, key_id, token, updated_at) VALUES ('srv-r', 'noisy', NULL, 'enc:v1:00:00:00', 1)").run();
+  const warn = console.warn, err = console.error; let n = 0; console.warn = () => { n++; }; console.error = () => {};
+  try { for (let i = 0; i < 5; i++) GA.get('srv-r', 'noisy'); } finally { console.warn = warn; console.error = err; }
+  assert.equal(n, 1);
 });

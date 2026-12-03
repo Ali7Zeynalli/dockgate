@@ -16,6 +16,7 @@ const shq = remoteExec.shq;
 const fs = require('fs');
 const { spawn } = require('child_process');
 const LOCAL_SH = fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
+const GC = require('./git-cred');
 /** Run a shell line on the server: over SSH, or here for the local server. Resolves { code, stdout, stderr }. */
 function exec(s, cmd, onData) {
   if (!s || !s.local) return remoteExec.execRemote(s, cmd, onData);
@@ -155,17 +156,24 @@ function closeRun(job, status, code) {
  * Run one shell line in the folder, streaming into the job's log. Resolves the exit code (44: no folder).
  * The run's process group can be stopped (cancel); env is passed in a 0600 file the run reads and deletes.
  */
-async function runShell(job, cmd, { runAs = 'user', login = true, env = [], timeoutMin = 60 } = {}) {
+async function runShell(job, cmd, { runAs = 'user', login = true, env = [], timeoutMin = 60, gitCred = null } = {}) {
   const s = job.server; if (s.local) runAs = 'user'; // locally: DockGate's own user
   const home = await homeOf(s);
   const tag = `${job.id}-${crypto.randomBytes(3).toString('hex')}`;
-  const pidf = `${home}/.dockgate/run/${tag}.pid`; const envf = env.length ? `${home}/.dockgate/run/${tag}.env` : '';
-  job.secretValues = [...new Set([...job.secretValues, ...env.filter(e => e.secret).map(e => e.value)])];
+  const pidf = `${home}/.dockgate/run/${tag}.pid`;
+  // gitCred (git-cred): every git of the run - a Makefile, a deploy.sh - gets the access token DockGate keeps for the
+  // folder, from a 0600 file of the run through GIT_CONFIG_PARAMETERS (only the file's path is in the environment, where
+  // docker compose could hand it to a container) - Phase 4 second review I-e
+  const credf = gitCred ? `${home}/.dockgate/run/${tag}.git` : '';
+  if (gitCred) env = [...env, { key: 'GIT_CONFIG_PARAMETERS', value: GC.configParams(credf), secret: false }];
+  const envf = env.length ? `${home}/.dockgate/run/${tag}.env` : '';
+  job.secretValues = [...new Set([...job.secretValues, ...env.filter(e => e.secret).map(e => e.value), ...(gitCred ? [gitCred.token] : [])])];
   await exec(s, 'mkdir -p "$HOME/.dockgate/run" && chmod 700 "$HOME/.dockgate" "$HOME/.dockgate/run"');
-  if (envf && s.local) fs.writeFileSync(envf, envFileText(env), { mode: 0o600 });
-  else if (envf) await require('./ssh-pool').withSftp(s, (sftp) => new Promise((res, rej) => sftp.writeFile(envf, envFileText(env), { mode: 0o600 }, (e) => (e ? rej(e) : res()))));
+  const put = (file, text) => (s.local ? fs.writeFileSync(file, text, { mode: 0o600 }) : require('./ssh-pool').withSftp(s, (sftp) => new Promise((res, rej) => sftp.writeFile(file, text, { mode: 0o600 }, (e) => (e ? rej(e) : res())))));
+  if (envf) await put(envf, envFileText(env));
+  if (credf) await put(credf, GC.fileText(gitCred));
   const script = 'echo $$ > "$1"; if [ -n "$4" ]; then set -a; . "$4"; set +a; rm -f "$4"; fi; cd "$2" 2>/dev/null || { echo "The folder $2 is not there"; exit 44; }; exec bash ' + (login ? '-lc' : '-c') + ' "$3"';
-  const line = `${runAs === 'root' ? 'sudo -n ' : ''}setsid bash -c ${shq(script)} _ ${shq(pidf)} ${shq(job.dir)} ${shq(cmd)} ${shq(envf)} 2>&1; rc=$?; ${runAs === 'root' ? 'sudo -n ' : ''}rm -f ${shq(pidf)} ${envf ? shq(envf) : ''}; exit $rc`;
+  const line = `${runAs === 'root' ? 'sudo -n ' : ''}setsid bash -c ${shq(script)} _ ${shq(pidf)} ${shq(job.dir)} ${shq(cmd)} ${shq(envf)} 2>&1; rc=$?; ${runAs === 'root' ? 'sudo -n ' : ''}rm -f ${shq(pidf)} ${envf ? shq(envf) : ''} ${credf ? shq(credf) : ''}; exit $rc`;
   job.cancel = async () => { job.cancelled = true; await exec(s, `p=$(cat ${shq(pidf)} 2>/dev/null) || exit 0; ${runAs === 'root' ? 'sudo -n ' : ''}kill -TERM -- -$p 2>/dev/null; sleep 5; ${runAs === 'root' ? 'sudo -n ' : ''}kill -KILL -- -$p 2>/dev/null; true`).catch(() => {}); };
   let timer = null;
   if (timeoutMin > 0) timer = setTimeout(() => { append(job, `\n⏱ Over ${timeoutMin} minutes - stopping it\n`); job.timedOut = true; job.cancel(); }, timeoutMin * 60000);
@@ -174,6 +182,20 @@ async function runShell(job, cmd, { runAs = 'user', login = true, env = [], time
     if (r.code === 1 && /sudo: a (terminal|password) is required|a password is required/.test(String(r.stdout) + String(r.stderr))) append(job, '\nsudo asks for a password - running as root needs passwordless sudo\n');
     return r.code;
   } finally { if (timer) clearTimeout(timer); job.cancel = null; }
+}
+
+/**
+ * The access token DockGate keeps for the checkout `dir` is in (git-cred): of the folder connected from Tasks, or of the
+ * project whose checkout / folder it is - looked up at the checkout's top folder and at `dir`; null when none.
+ */
+async function gitCredFor(s, dir) {
+  try {
+    const r = await exec(s, `cd ${shq(dir)} 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null && git config --get remote.origin.url 2>/dev/null`);
+    const [top, origin] = String(r.stdout || '').trim().split('\n');
+    if (r.code !== 0 || !top || !origin) return null;
+    const C = require('./routes/compose');
+    return C._credForDir(s.id, top, origin) || C._credForDir(s.id, dir, origin);
+  } catch (e) { console.warn('[tasks]', `the Git access of ${dir} was not read: ${e.message}`); return null; }
 }
 
 /** Start a task. Returns the run id at once; the run goes on in the background. */
@@ -190,7 +212,7 @@ async function start(serverId, dir, spec, { trigger = 'manual', by = null, req =
   (async () => {
     append(job, `$ ${cmd}\n`);
     let code = null;
-    try { code = await runShell(job, cmd, { runAs: spec.runAs === 'root' ? 'root' : 'user', login: spec.login !== false, env: mergeEnv(await envFileVars(s, d, s.id, job), envValues(s.id, d)), timeoutMin: Math.max(1, Math.min(720, Number(spec.timeoutMin) || 60)) }); }
+    try { code = await runShell(job, cmd, { runAs: spec.runAs === 'root' ? 'root' : 'user', login: spec.login !== false, env: mergeEnv(await envFileVars(s, d, s.id, job), envValues(s.id, d)), timeoutMin: Math.max(1, Math.min(720, Number(spec.timeoutMin) || 60)), gitCred: spec.dry ? null : await gitCredFor(s, d) }); }
     catch (e) { append(job, `\n✗ ${e.message}\n`); }
     if (locks.get(key) === job.id) locks.delete(key);
     const status = job.cancelled ? (job.timedOut ? 'timeout' : 'cancelled') : code === 0 ? 'ok' : 'failed';
@@ -306,5 +328,5 @@ async function addTemplate(serverId, dir, name, { overwrite = false } = {}) {
   return { path };
 }
 
-module.exports = { exec, LOCAL, envFileVars, mergeEnv, projects, addProject, removeProject, discover, envList, envSet, envValues, start, cancel, runs, runLog, addTemplate, kamalVersions, TEMPLATES,
+module.exports = { exec, LOCAL, gitCredFor, envFileVars, mergeEnv, projects, addProject, removeProject, discover, envList, envSet, envValues, start, cancel, runs, runLog, addTemplate, kamalVersions, TEMPLATES,
   openRun, closeRun, append, runShell, server, okDir, jobs, locks };

@@ -334,3 +334,23 @@ test('review: after the history is encrypted, the old plain text is gone from th
   const dir = path.join(process.env.DATA_DIR, 'backups');
   for (const f of fs.readdirSync(dir)) assert.strictEqual(fs.statSync(path.join(dir, f)).mode & 0o777, 0o600, `${f} is readable by its owner only`);
 });
+
+test('second review I-d + minor 13: a history encrypted by 2.93.118 (not compacted) is compacted once; older rows get the keyed hash', () => {
+  const { db, stmts } = require('../../server/db');
+  const S = require('../../server/auth/secrets');
+  db.prepare("DELETE FROM settings WHERE key = 'deploy_history_cleanup_v1'").run();
+  const plain = JSON.stringify({ '.env': 'TOKEN=v118-LEFT-7\n' });
+  const id = stmts.insertComposeDeploy.run({ project: 'hist6', server_id: 'local', kind: 'deploy', source: 'folder', git_commit: null, status: 'done', error: null,
+    files: plain, files_hash: 'plainsha', source_ip: null, started_at: 1, finished_at: 1, details: null }).lastInsertRowid;
+  db.pragma('wal_checkpoint(TRUNCATE)');
+  db.pragma('secure_delete = OFF'); // what 2.93.118 did: encrypted in place, the old text left in free pages
+  db.prepare('UPDATE compose_deploys SET files = ? WHERE id = ?').run(S.encrypt(plain), id);
+  db.pragma('wal_checkpoint(TRUNCATE)');
+  db.pragma('secure_delete = ON');
+  const C = require('../../server/routes/compose');
+  assert.strictEqual(C.historyCleanupOnce(), true);
+  const dbFile = path.join(process.env.DATA_DIR, 'docker-panel.db');
+  for (const f of [dbFile, `${dbFile}-wal`]) if (fs.existsSync(f)) assert.ok(!fs.readFileSync(f).includes('v118-LEFT-7'), `no plain text left in ${path.basename(f)}`);
+  assert.strictEqual(db.prepare('SELECT files_hash FROM compose_deploys WHERE id = ?').get(id).files_hash, S.fingerprint(plain).slice(0, 16));
+  assert.strictEqual(C.historyCleanupOnce(), false, 'once');
+});
