@@ -292,7 +292,11 @@ Router.register('compose', async (content, params = {}) => {
       let last = null;
       try { last = ((await API.get(`/compose/${enc}/deploys`)).deploys || [])[0] || null; } catch (e) { /* none */ }
       if (stale()) return;
-      const gitCard = isGit
+      // the list shows it as Git, the server can not read its checkout: the reason, not empty fields
+      const gitProblem = isGit ? window.GitWindow.gitReadProblem(git) : null;
+      const gitCard = isGit && gitProblem
+        ? card('Git', `<div class="insight-card warning" style="word-break:break-word">${escapeHtml(gitProblem)}</div>`)
+        : isGit
         ? card('Git', `${row('Repository', `<span class="td-mono">${escapeHtml(git.repoUrl || (p.gitInfo && p.gitInfo.repoUrl) || '-')}</span>`)}${row('Branch', escapeHtml(git.branch || '-'))}${row('Commit', `<span class="td-mono">${escapeHtml((git.deployedCommit || '').slice(0, 7) || '-')}</span>`)}
             <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">${UI.btn('Update from Git...', `data-git-update="${n}"`, 'btn-primary')} ${UI.btn('History', `data-cp-gotab="git"`)} ${UI.btn('Access...', `data-git-access="${n}" title="How DockGate reaches the repository: the server's own git setup, an access token or an SSH key"`)}</div>`)
         : card('Git', `<div class="ui-sub">This stack's files are not a Git checkout. Connect it to a repository to pull new code, deploy on every push and keep a history of commits.</div><div style="margin-top:8px">${UI.btn('Connect to Git...', `data-git-connect="${n}"`, 'btn-primary')}</div>`);
@@ -307,6 +311,7 @@ Router.register('compose', async (content, params = {}) => {
       let hist = [], hold = null;
       try { const h = await API.get(`/compose/${enc}/git/history`); hist = h.updates || []; hold = h.hold || null; } catch (e) { /* the table says it is empty */ }
       if (stale()) return;
+      const gitProblem = window.GitWindow.gitReadProblem(git); // its checkout can not be read: said on top of the tab
       const rows = hist.map(r => {
         const t = window.GitWindow.historyRowText(r);
         const files = (r.files || []).length;
@@ -318,7 +323,7 @@ Router.register('compose', async (content, params = {}) => {
           `${t.canUndo ? UI.btn('Undo...', `data-gw-undo="${r.id}"`) : ''} ${t.canGoBack ? UI.btn('Go back...', `data-gw-back="${escapeHtml(r.from_commit)}" title="Preview going back to ${escapeHtml(String(r.from_commit).slice(0, 7))}, the commit before this update"`) : ''}`,
         ] };
       });
-      body.innerHTML = `${card('Git', `${row('Repository', `<span class="td-mono">${escapeHtml(git.repoUrl || '-')}</span>`)}${row('Branch', escapeHtml(git.branch || '(the repository\'s default)'))}${row('Deployed commit', `<span class="td-mono">${escapeHtml(String(git.deployedCommit || '-').slice(0, 12))}</span>`)}
+      body.innerHTML = `${gitProblem ? `<div class="insight-card warning" style="margin-bottom:12px;word-break:break-word">${escapeHtml(gitProblem)}</div>` : ''}${card('Git', `${row('Repository', `<span class="td-mono">${escapeHtml(git.repoUrl || '-')}</span>`)}${row('Branch', escapeHtml(git.branch || '(the repository\'s default)'))}${row('Deployed commit', `<span class="td-mono">${escapeHtml(String(git.deployedCommit || '-').slice(0, 12))}</span>`)}
           <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">${UI.btn('Update from Git...', `data-git-update="${n}"`, 'btn-primary')} ${UI.btn('Change branch...', 'data-gw-branch')} ${UI.btn('Access...', `data-git-access="${n}"`)}</div>`)}
         ${hold ? `<div class="insight-card warning" style="margin-top:12px">Held at <span class="td-mono">${escapeHtml(String(hold.commit).slice(0, 7))}</span> after ${escapeHtml(hold.reason || 'a change by hand')} (${escapeHtml(formatTime(new Date(hold.at).toISOString()))}) - schedules, webhooks, Update all and deploy recipes run by their webhook or schedule leave it here. <b>Update from Git...</b> moves it on.</div>` : ''}
         <div style="margin-top:12px">${card('History', UI.table([{ label: 'When' }, { label: 'Update' }, { label: 'Result' }, { label: 'By' }, { label: '', align: 'right' }], rows, { empty: 'No updates yet - every Pull, Force pull, branch change, go back and undo is listed here.', minWidth: 720 }))}</div>`;

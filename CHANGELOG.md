@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.133] - 2026-12-03
+
+### Fixed
+- **A stack's Git card says why it is empty.** When the list shows a stack as Git but DockGate can not read its checkout, the Overview's Git card showed only "-" for Repository, Branch and Commit. It - and the top of the Git tab - now shows the reason (a folder that is gone, git refusing a folder of another user, a checkout git can not read ...).
+
+---
+
 ## [2.93.132] - 2026-12-03
 
 ### Fixed
