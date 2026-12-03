@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.130] - 2026-12-03
+
+### Fixed
+- **A window no longer closes by a slip of the mouse.** A click on the dark background closed every window - also when a text selection inside it ended outside the box - and what was typed or chosen was gone. Now a background click closes only a window that just shows something, and only when the press started on the background; a window with fields to fill in (Connect to Git, Access, Update from Git ...) closes with × or Cancel only and gives a short nudge instead.
+
+---
+
 ## [2.93.129] - 2026-12-03
 
 ### Added

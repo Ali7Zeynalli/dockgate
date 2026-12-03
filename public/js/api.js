@@ -201,7 +201,20 @@ function showModal(title, bodyHtml, actions = []) {
   // Chrome doesn't warn "inputs should have autocomplete attributes".
   overlay.querySelector('.dg-mform')?.addEventListener('submit', (e) => e.preventDefault());
   overlay.querySelectorAll('.dg-mform input:not([autocomplete]), .dg-mform textarea:not([autocomplete]), .dg-mform select:not([autocomplete])').forEach(el => el.setAttribute('autocomplete', 'off'));
-  overlay.onclick = (e) => { if (e.target === overlay) closeModal(); };
+  // A click on the dark background closes the window only when the press started there too - a text selection that
+  // ends outside the box is no click to close - and never a window with fields to fill in, or one marked
+  // data-keep-open (work going on): those close by × / Cancel only. A slip of the mouse lost what was typed or chosen.
+  let downOnOverlay = false;
+  overlay.addEventListener('mousedown', (e) => { downOnOverlay = e.target === overlay; });
+  overlay.onclick = (e) => {
+    if (e.target !== overlay || !downOnOverlay) return;
+    if (overlay.querySelector('.modal-body input:not([type=hidden]), .modal-body select, .modal-body textarea, [data-keep-open]')) {
+      const box = overlay.querySelector('.modal'); // a short nudge: the window stays on purpose
+      if (box && box.animate) box.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.015)' }, { transform: 'scale(1)' }], { duration: 180 });
+      return;
+    }
+    closeModal();
+  };
 
   function closeModal() { overlay.remove(); }
   root.appendChild(overlay);
