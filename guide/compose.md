@@ -181,6 +181,7 @@ Files outside Git are never deleted or overwritten - not by Pull, not by Force p
 | `The checkout changed since the preview - preview again` | Something changed the copy after the window showed it | Close and open **Update from Git** again |
 | `The repository has no branch "<name>"` | A typo, or the branch was deleted | Check the branch name |
 | `This folder is not the top of its Git checkout ...` | The stack's folder is inside another repository | Connect the stack's own folder to Git, or adopt the right folder |
+| `Git refuses the folder …: it belongs to another user` | The checkout belongs to another user than the one DockGate runs git as | On this host DockGate (root) runs git as the folder's owner by itself. On an SSH server give the SSH user passwordless sudo (DockGate then runs git as the owner), or `chown -R` the folder to that user. DockGate never turns git's ownership check off |
 | `Adopt on this host looks inside /opt/stacks only` | The folder is outside `/opt/stacks` (the host folder DockGate's container sees) | Move it into `/opt/stacks`, or add the machine as an SSH server |
 | `Remote deploy needs a remote SSH server active in the header.` | The server was switched meanwhile | Pick the server again |
 | `Switch to the server this project was deployed to, then update.` | Update from folder on another server | Pick that server |

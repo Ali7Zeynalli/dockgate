@@ -19,6 +19,8 @@ const { EventEmitter } = require('events');
 
 let lastExecutedCmd = null;
 let lastStdin = null;
+let dubious = false; // the next git command (not as the owner) fails with git's ownership check
+const execs = [];
 
 // Mock ssh2 Client
 class MockClient extends EventEmitter {
@@ -27,11 +29,15 @@ class MockClient extends EventEmitter {
     return this;
   }
   exec(cmd, cb) {
-    lastExecutedCmd = cmd; lastStdin = null;
+    lastExecutedCmd = cmd; lastStdin = null; execs.push(cmd);
     const stream = new EventEmitter();
     stream.stderr = new EventEmitter();
     stream.end = (d) => { if (d != null) lastStdin = (lastStdin || '') + d; };
     process.nextTick(() => {
+      if (dubious && / git /.test(cmd) && !cmd.includes('command -v git') && !cmd.includes('sudo -n -H -u')) {
+        stream.stderr.emit('data', "fatal: detected dubious ownership in repository at '/srv/app'\n");
+        stream.emit('close', 128); return;
+      }
       if (cmd.includes('command -v git')) {
         stream.emit('data', '/usr/bin/git\n');
       } else if (cmd.includes('rev-parse HEAD')) {
@@ -135,4 +141,20 @@ test('remote-compose: runGitOnRemote with an access token - it comes on stdin, n
   assert.strictEqual(lastStdin, 'github.com\nx-access-token\nghp_REMOTE_1\n');
   await remoteCompose.runGitOnRemote(mockServer, null, '/root/app', ['status']);
   assert.strictEqual(lastStdin, null, 'nothing on stdin without credentials');
+});
+
+test('remote-compose: git refused for a folder of another user is run again as that user (sudo -u), the token from a 0600 file', async () => {
+  const GC = require('../../server/git-cred');
+  const mockServer = { host: '1.2.3.4', username: 'deploy', port: 22, password: 'pw' };
+  dubious = true; execs.length = 0;
+  try {
+    await remoteCompose.runGitOnRemote(mockServer, null, '/srv/app', ['fetch', 'origin'], null, GC.credFor('ghp_OWNER_1', 'github.com'));
+  } finally { dubious = false; }
+  const retry = execs.find(c => c.includes('sudo -n -H -u'));
+  assert.ok(retry, execs.join('\n'));
+  assert.ok(!retry.includes('ghp_OWNER_1'), 'the token is not in the command');
+  assert.ok(retry.includes('GIT_CONFIG_PARAMETERS='), 'git asks the file helper');
+  assert.match(retry, /chown "\$o"/, 'the file is given to the owner');
+  assert.match(retry, /rm -f/, 'and removed after');
+  assert.strictEqual(lastStdin, 'github.com\nx-access-token\nghp_OWNER_1\n', 'the token came on stdin');
 });

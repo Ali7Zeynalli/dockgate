@@ -425,3 +425,24 @@ test('git refusing a folder of another owner says what to do', () => {
   assert.doesNotMatch(t, /safe\.directory \*/, 'never advises turning the check off for every folder');
   assert.strictEqual(compose._gitProblem('fatal: not a git repository (or any of the parent directories): .git', '/x', { hasGitDir: false }), null, 'a folder without Git is no problem');
 });
+
+test('this host, DockGate as root: git runs as the owner of a checkout that belongs to another user', { skip: typeof process.getuid === 'function' && process.getuid() === 0 ? false : 'needs root - DockGate runs as root in its container' }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-gw-owner-')); fs.chmodSync(root, 0o755);
+  const bare = path.join(root, 'r.git'), src = path.join(root, 'src'), dir = path.join(root, 'app');
+  sh(root, `git init -q --bare ${bare} && git --git-dir=${bare} symbolic-ref HEAD refs/heads/main && git init -q ${src}`);
+  fs.writeFileSync(path.join(src, 'docker-compose.yml'), YAML); fs.writeFileSync(path.join(src, 'app.txt'), 'v1\n');
+  sh(src, `${G} add -A && ${G} commit -qm one && git branch -M main && git push -q ${bare} main`);
+  sh(root, `git clone -q file://${bare} ${dir}`);
+  fs.writeFileSync(path.join(src, 'app.txt'), 'v2\n'); sh(src, `${G} commit -qam two && git push -q ${bare} main`);
+  const c2 = sh(src, 'git rev-parse HEAD');
+  // the checkout belongs to another user (an adopted stack); so does the file:// "remote" here (git reads it as that user)
+  sh(root, `chown -R 1000:1000 ${dir} ${bare}`);
+  fs.mkdirSync(path.join(COMPOSE_DIR, 'gwowner'), { recursive: true });
+  fs.writeFileSync(path.join(COMPOSE_DIR, 'gwowner', '.dockgate-deploy.json'), JSON.stringify({ mode: 'local', serverId: 'local', workingDir: dir, composeFile: 'docker-compose.yml', source: 'adopt' }));
+  const pv = await request(app).post(api('gwowner/git/preview')).send({});
+  assert.ok(pv.body.previewId, `git reads the folder as its owner: ${JSON.stringify(pv.body)}`);
+  await update('gwowner', { previewId: pv.body.previewId, mode: 'pull' });
+  assert.strictEqual(sh(dir, `git -c safe.directory=${dir} rev-parse HEAD`), c2);
+  assert.strictEqual(fs.statSync(path.join(dir, '.git', 'index')).uid, 1000, 'what git wrote belongs to the owner, not root');
+  assert.strictEqual(fs.statSync(path.join(dir, 'app.txt')).uid, 1000);
+});

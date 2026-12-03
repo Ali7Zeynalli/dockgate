@@ -283,13 +283,35 @@ async function gitRun(args, opts = {}) {
 
 // Run a git command using a named SSH key from the store: materialize it to a temp 0600 file, point
 // GIT_SSH_COMMAND at it, run, then shred. No keyId -> ordinary gitRun (token-in-URL / public repo).
-async function gitWithKey(keyId, args, opts) {
+async function gitWithKey(keyId, args, opts = {}) {
   if (!keyId) return gitRun(args, opts);
   const k = sshKeys.materializeToTemp(keyId);
   try {
-    const env = { ...GIT_ENV, GIT_SSH_COMMAND: `ssh -i ${k.path} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new` };
+    // git run as a checkout's owner (asOwner) must be able to read the key: it is that user's for this one run
+    if (opts.uid != null) fs.chownSync(k.path, opts.uid, opts.gid);
+    const env = { ...GIT_ENV, ...(opts.env || {}), GIT_SSH_COMMAND: `ssh -i ${k.path} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new` };
     return await gitRun(args, { ...opts, env });
   } finally { k.cleanup(); }
+}
+
+/**
+ * git in a checkout here as the checkout's owner: DockGate runs as root in its container, and git refuses a folder of
+ * another user ("detected dubious ownership") - DockGate does not turn that check off (a repository of another user
+ * could then run commands as root through its config); it runs git as that user instead, so what git writes stays
+ * theirs too. {} when there is nothing to change (not root, or the checkout is root's). The owner is the one of .git.
+ */
+function asOwner(dir) {
+  if (typeof process.getuid !== 'function' || process.getuid() !== 0) return {};
+  let st;
+  try { st = fs.statSync(path.join(dir, '.git')); } catch (e) { try { st = fs.statSync(dir); } catch (e2) { return {}; } }
+  if (st.uid === 0) return {};
+  // a home of that user's own: git reads $HOME/.gitconfig, and root's home is not readable for it
+  const home = path.join(require('os').tmpdir(), `dg-git-home-${st.uid}`);
+  try { fs.mkdirSync(home, { mode: 0o700 }); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  const h = fs.lstatSync(home);
+  if (!h.isDirectory() || h.isSymbolicLink()) throw new Error(`${home} is not a folder DockGate made - git as uid ${st.uid} is not run`);
+  if (h.uid !== st.uid) fs.chownSync(home, st.uid, st.gid);
+  return { uid: st.uid, gid: st.gid, env: { HOME: home, XDG_CONFIG_HOME: path.join(home, '.config') } };
 }
 
 // DockGate-managed compose projects live here (created/edited from the UI).
@@ -439,7 +461,7 @@ router.get('/', async (req, res) => {
             p.gitExternal = true;
             p.gitInfo = { external: true };
             // the same check Update from Git makes: git must read the checkout, else the row says why
-            try { await execFileAsync('git', ['-C', p.workingDir, 'rev-parse', '--show-toplevel'], { env: GIT_ENV, timeout: 5000 }); }
+            try { await gitInDir(null, p.workingDir, ['rev-parse', '--show-toplevel']); }
             catch (e) { p.gitProblem = gitProblem(e, p.workingDir, { hasGitDir: true }); }
           }
         } catch (e) { }
@@ -2492,10 +2514,11 @@ function isSafeHostPath(p) {
 // cred (git-cred): an access token for DockGate's credential helper - never in args.
 async function gitInDir(server, cwd, args, onData, keyId, cred = null) {
   if (!server) {
+    const own = asOwner(cwd); // a checkout of another user: git runs as that user
     if (keyId) {
-      return (await gitWithKey(keyId, ['-C', cwd, ...args])).stdout;
+      return (await gitWithKey(keyId, ['-C', cwd, ...args], own)).stdout;
     }
-    const { stdout } = await execFileAsync('git', [...GC.args(cred), '-C', cwd, ...args], { env: { ...GIT_ENV, ...GC.env(cred) }, maxBuffer: 16 * 1024 * 1024 });
+    const { stdout } = await execFileAsync('git', [...GC.args(cred), '-C', cwd, ...args], { ...own, env: { ...GIT_ENV, ...GC.env(cred), ...(own.env || {}) }, maxBuffer: 16 * 1024 * 1024 });
     return stdout;
   }
   return await remoteCompose.runGitOnRemote(server, keyId, cwd, args, onData, cred);
@@ -2512,7 +2535,7 @@ async function persistSshConfigForRepo(server, repoRoot, keyId) {
     } else {
       const keyPath = sshKeys.persistDeployKey(keyId).replace(/\\/g, '/');
       const sshCmd = `ssh -i "${keyPath}" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new`;
-      await execFileAsync('git', ['-C', repoRoot, 'config', 'core.sshCommand', sshCmd], { env: GIT_ENV });
+      await gitInDir(null, repoRoot, ['config', 'core.sshCommand', sshCmd]); // as the checkout's owner
     }
   } catch (e) {
     console.warn('[git] Failed to persist SSH config for repo:', e.message);
@@ -2627,7 +2650,10 @@ function gitProblem(e, dir, { hasGitDir = false, server = null } = {}) {
   const msg = require('../git-access').hideUrlAuth(String((e && (e.stderr || e.message)) || e || '')).trim();
   const who = gitUser(server);
   if (/dubious ownership/i.test(msg)) {
-    return `Git refuses the folder ${dir}: it belongs to another user than ${who}, the user DockGate runs git as. Make ${who} its owner (chown -R ${who} ${dir}) or run DockGate as the folder's owner. DockGate does not turn this check of git off: a repository of another user could then run commands as ${who}.`;
+    // DockGate runs git as the owner by itself where it can (here as root; over SSH with passwordless sudo): this is left
+    return server
+      ? `Git refuses the folder ${dir}: it belongs to another user than ${who}, the SSH user DockGate connects as. Give ${who} passwordless sudo (DockGate then runs git as the folder's owner), or make ${who} its owner (chown -R ${who} ${dir}). DockGate does not turn this check of git off: a repository of another user could then run commands as ${who}.`
+      : `Git refuses the folder ${dir}: it belongs to another user than ${who}, the user DockGate runs git as. Make ${who} its owner (chown -R ${who} ${dir}) or run DockGate as root (it then runs git as the folder's owner). DockGate does not turn this check of git off: a repository of another user could then run commands as ${who}.`;
   }
   if (!hasGitDir && /not a git repository/i.test(msg)) return null;
   const first = msg.split('\n').map(s => s.trim()).filter(Boolean).slice(0, 3).join(' ');

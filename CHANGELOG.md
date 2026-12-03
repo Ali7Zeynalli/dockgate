@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.128] - 2026-12-03
+
+### Fixed
+- **Git works in a checkout that belongs to another user.** git refuses such a folder (*detected dubious ownership*), so an adopted stack whose folder is yours, not root's, could not be updated. On this host DockGate (root in its container) now runs git as the folder's owner - what git writes stays the owner's, a deploy key is that user's for the run. On an SSH server, when git refuses, DockGate runs it again as the owner through passwordless sudo (the owner's own home and config; an access token reaches it through a 0600 file only the owner reads, removed after - never the command line); without sudo the reason and what to do are shown. git's ownership check is never turned off.
+
+---
+
 ## [2.93.127] - 2026-12-03
 
 ### Fixed
