@@ -1,6 +1,6 @@
 # Connect to Git
 
-> **Where:** Deploy > Projects -> a project's **⋯ > Connect to Git...**, or Deploy > Tasks -> a folder's **⋯ > Connect to Git...**
+> **Where:** Deploy > Projects -> a project's page (**Overview** or **Settings > Git > Connect to Git...**), or **New project > Connect a stack to Git**; Deploy > Tasks -> a folder's **⋯ > Connect to Git...**
 >
 > **Works on:** the local server and SSH servers. The server needs `git` installed.
 
@@ -20,7 +20,7 @@ Why not just deploy it again from Git? A new clone goes to a new folder. The Com
 
 **Check access** reads the branches of the repository (nothing is downloaded into the folder yet). It also shows the folder, the server and the number of files.
 
-- When the folder is a Git checkout already, it says so. Use **Git pull** / **Git sync** on it.
+- When the folder is a Git checkout already, it says so. Use **Update from Git...** on the project (or a recipe's **Git pull** step in Tasks).
 - When the repository is **empty**, you can make the [first push](#first-push-the-repository-is-empty).
 
 ## 2. Compare
@@ -32,7 +32,7 @@ Pick the branch and press **Compare with the folder**. DockGate reads the reposi
 | List | What happens on Connect |
 |---|---|
 | **Same** | nothing |
-| **Different** | the repository's version is written; the server's version is **backed up first**. **View change** shows the difference (− the server now, + after connecting). Tick a file to **keep the server's version**: it then shows as a local change. Commit it to the repository, or the next **Git sync** may replace it |
+| **Different** | the repository's version is written; the server's version is **backed up first**. **View change** shows the difference (− the server now, + after connecting). Tick a file to **keep the server's version**: it then shows as a local change. Commit it to the repository: until then a Pull that changes this file is refused, and only **Force pull** replaces it (kept as a patch, **Undo...** restores it) |
 | **Only in the repository** | added to the folder (for example `.github/`, `README.md`) |
 | **Only on the server, ignored by the repository** | stays. These are the files the repository's `.gitignore` leaves out: `.env`, data folders |
 | **Only on the server, not in .gitignore** | stays; Git lists it as *untracked* |
@@ -44,17 +44,17 @@ Warnings:
 ## 3. Connect
 
 1. Every file in **Different** is packed into a backup (on that server, under `~/.dockgate/git-connect-backups`; for the local server, in DockGate's data folder).
-2. `git init`, `origin` is set to the repository, the branch is fetched and checked out. The branch follows `origin/<branch>`, so `git pull` works from DockGate and from a terminal.
+2. `git init`, `origin` is set to the repository, the branch is fetched and checked out. The branch follows `origin/<branch>`, so DockGate's updates work; a `git pull` in a terminal works for a public repository or a deploy key - with an access token, DockGate keeps the token, not the checkout.
 3. Files that are ignored or only on the server are not touched. DockGate's own records in the folder (`.dockgate-*`) are kept out of Git.
 
-Containers keep running. Press **Redeploy now** to rebuild from the new files (Git sync), or wait for the next deploy.
+Containers keep running. Press **Redeploy now** to pull and start the stack from the new files (`docker compose up -d --build`), or wait for the next deploy.
 
 From then on:
-- the project's **Git pull** and **Git sync and deploy**;
+- the project's **Update from Git...** (Pull, Force pull, branch, Go back), **Update all from Git** and the update badge;
 - the **Git pull** step and **Back to the commit before** in [Deploy > Tasks](tasks.md) recipes;
 - deploys on every push from **GitHub, GitLab or Bitbucket**, through a recipe's **Webhook / CI...**. On the stack's page: **Automation > Set up auto-deploy**.
 
-The access token is kept in the folder's `.git/config` (in the `origin` URL), as with any clone made with a token, so pulls keep working. A deploy key is saved as `core.sshCommand`.
+The access token is kept encrypted in DockGate (the project's **Git > Access**, or for a Tasks folder under that folder), bound to the repository's host, and given to git for each fetch - never written into `.git/config`. A deploy key is saved as `core.sshCommand`.
 
 ## Undo
 
@@ -84,6 +84,7 @@ If the push fails, `.git` and the new `.gitignore` are removed again.
 | *Reading the repository failed ... check the URL and that the token / deploy key can read this repository* | Wrong URL, private repository without a token, or the deploy key is not added to the repository | Check the URL; give a token with read access; add the key's public part to the repository's deploy keys |
 | *Fetching branch ... failed* | The branch does not exist | Pick one from the list |
 | *The comparison is too old* | More than 30 minutes since Compare | Compare again |
-| *This folder is a Git checkout already* | `.git` exists | Use Git pull / Git sync |
+| *This folder is a Git checkout already* | `.git` exists | Use **Update from Git...** |
+| *This project is kept in DockGate* | The files are kept in DockGate and copied to the server | **Settings > Files live > Move files...** to the server, then Connect to Git |
 | *The push failed ... needs write access* | Read-only token or key | Use a token with write access, or allow write on the deploy key |
 | *These look like secrets and would be pushed* | A `.env` or key file is not in `.gitignore` | Add it to `.gitignore` and check the list again |

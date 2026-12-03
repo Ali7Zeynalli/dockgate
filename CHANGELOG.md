@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.123] - 2026-12-03
+
+### Fixed
+- **Deploy guides and texts match what DockGate does** (Deploy Phase 5): Projects, Update from Git, Access..., the update badge (**NOT STARTED** too), Move files, Files live, the stack webhook, Connect to Git (where it is, the token kept encrypted in DockGate - never in `.git/config`, what a kept file means, **Redeploy now**) and the Git parts of Tasks. The removed "Git sync" / "Pull every stack" wording is gone from the pages and the guide; the Git menu's **Pull and deploy a server path...** is explained.
+
+---
+
 ## [2.93.122] - 2026-12-03
 
 ### Removed

@@ -133,7 +133,7 @@ function splitZ(out) { return out.split('\0').filter(Boolean); }
 async function compare(t, a, branchIn, { composeRel = '' } = {}) {
   await sweep();
   const auth = normAuth(a); const branch = checkBranch(branchIn);
-  if (await gitRoot(t)) throw err('This folder is a Git checkout already - use Pull / Sync on it');
+  if (await gitRoot(t)) throw err('This folder is a Git checkout already - use Update from Git on it');
   if (!(await gitInstalled(t))) throw err('git is not installed on this server');
   const mk = await t.sh('mktemp -d /tmp/dg-gitconnect-XXXXXX');
   if (mk.code !== 0) throw fail(mk, 'Making a temporary folder');
