@@ -8,7 +8,7 @@ function load() {
   const ctx = { console, escapeHtml: (s) => String(s), UI: { pill: (l, t) => `<pill ${l}>${t}</pill>`, btn: (label, attrs = '') => `<button ${attrs}>${label}</button>` } };
   vm.createContext(ctx);
   const src = ['server-security.js', 'fleet-users.js'].map(f => fs.readFileSync(path.join(__dirname, '../../public/js', f), 'utf8')).join('\n;\n');
-  vm.runInContext(src + '\n;this.buildUserMatrix = buildUserMatrix; this.fleetResultText = fleetResultText; this.fleetColumnHead = fleetColumnHead;', ctx);
+  vm.runInContext(src + '\n;this.buildUserMatrix = buildUserMatrix; this.fleetResultText = fleetResultText; this.fleetColumnHead = fleetColumnHead; this.fleetServerRows = fleetServerRows; this.pickFleetServer = pickFleetServer;', ctx);
   return ctx;
 }
 
@@ -67,4 +67,24 @@ test('fleet matrix: a locked server\'s column head opens the server and says why
   assert.match(bad, /unreadable/);
   assert.doesNotMatch(bad, /data-open/);
   assert.equal(fleetColumnHead({ id: 'a', name: 'Alpha', status: 'ok' }), 'Alpha');
+});
+
+test('one server: its users, root first, with role, lock, keys and the DockGate connection', () => {
+  const { fleetServerRows } = load();
+  const rows = fleetServerRows(SERVERS[0]);
+  assert.equal(rows[0].name, 'root');
+  assert.deepEqual(Array.from(rows.map(r => r.name)), ['root', 'deploy', 'zoe']);
+  const deploy = rows.find(r => r.name === 'deploy');
+  assert.equal(deploy.keys, 2); assert.equal(deploy.isConnection, true); assert.equal(deploy.locked, false);
+  assert.equal(rows.find(r => r.name === 'zoe').locked, true);
+  assert.equal(fleetServerRows(SERVERS[2]).length, 0, 'a locked server has no rows to show');
+});
+
+test('which server opens: the one chosen last when it is still there, else the first readable one', () => {
+  const { pickFleetServer } = load();
+  assert.equal(pickFleetServer(SERVERS, 'b'), 'b');
+  assert.equal(pickFleetServer(SERVERS, 'gone'), 'a');
+  assert.equal(pickFleetServer([SERVERS[2], SERVERS[1]], null), 'b', 'a readable server before a locked one');
+  assert.equal(pickFleetServer([SERVERS[2]], null), 'c', 'only a locked one: that one (it says what to do)');
+  assert.equal(pickFleetServer([], null), null);
 });

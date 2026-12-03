@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.135] - 2026-12-03
+
+### Changed
+- **Servers > Users shows one server at a time.** Choose the server above the table (remembered in this browser) and see its users - role, locked, SSH keys, the user DockGate connects as. The table of every server side by side is still there behind **Compare all servers**; with many servers it had become hard to read.
+
+---
+
 ## [2.93.134] - 2026-12-03
 
 ### Added
