@@ -61,7 +61,7 @@ window.GitConnect = (() => {
     function showCheck() {
       const c = st.check; const res = box.querySelector('[data-res]');
       const head = `<div class="ui-sub">Folder <span class="td-mono">${esc(c.dir)}</span> on <b>${esc(c.server)}</b>, ${c.files} file(s)</div>`;
-      if (c.isGit) { res.innerHTML = `${head}<div class="insight-card"><div>This folder is a Git checkout already (${esc(c.gitRoot)}). Use <b>Git pull</b> / <b>Git sync</b> on it.</div></div>${backupsHtml(c)}`; wireUndo(res); return; }
+      if (c.isGit) { res.innerHTML = `${head}<div class="insight-card"><div>This folder is a Git checkout already (${esc(c.gitRoot)}). Use <b>Update from Git...</b> on the project (or a recipe's <b>Git pull</b> step in Tasks).</div></div>${backupsHtml(c)}`; wireUndo(res); return; }
       if (c.empty) {
         res.innerHTML = `${head}<div class="insight-card"><div><b>The repository is empty.</b> DockGate can make the first commit from this folder's files and push it - then the folder is connected.</div></div>${backupsHtml(c)}<div style="display:flex;justify-content:flex-end"><button class="btn btn-primary" data-first>Set up the first push...</button></div>`;
         res.querySelector('[data-first]').onclick = () => firstPush();
@@ -90,7 +90,7 @@ window.GitConnect = (() => {
           ${card(k.onlyServer + k.ignored, 'Only on the server', 'stay as they are', 'var(--success)')}
         </div>
         ${c.composeInRepo === false ? `<div class="insight-card danger"><div>The repository has no <span class="td-mono">${esc(c.composeRel)}</span> where the project uses it. Pick another <b>top folder</b> (Back), or the project will not find its compose file after a pull.</div></div>` : ''}
-        ${k.differs ? `<div><b>Different files</b> <span class="ui-sub">- tick one to keep the server's version (it then shows as a local change; commit it to the repository, or the next Sync may replace it)</span>
+        ${k.differs ? `<div><b>Different files</b> <span class="ui-sub">- tick one to keep the server's version (it then shows as a local change; commit it to the repository: until then a Pull that changes this file is refused, and only Force pull replaces it - kept as a patch, Undo restores it)</span>
           <div style="max-height:220px;overflow:auto;margin-top:6px">${c.differs.map(f => `<div style="display:flex;gap:8px;align-items:center;padding:3px 0"><input type="checkbox" data-keep="${esc(f)}"><span class="td-mono text-xs" style="flex:1;word-break:break-all">${esc(f)}</span>${UI.btn('View change', `data-view="${esc(f)}"`, 'btn-xs')}</div>`).join('')}${k.differs > c.differs.length ? `<div class="ui-sub">... and ${k.differs - c.differs.length} more</div>` : ''}</div></div>` : ''}
         <details><summary><b>Only in the repository</b> (${k.onlyRepo})</summary>${list(c.onlyRepo, k.onlyRepo)}</details>
         <details><summary><b>Only on the server, ignored by the repository</b> (${k.ignored}) - <span class="ui-sub">.env, data folders... they stay</span></summary>${list(c.ignored, k.ignored)}</details>
@@ -119,7 +119,7 @@ window.GitConnect = (() => {
     function done(r, pushed) {
       box.innerHTML = `<div class="insight-card success"><div><b>${pushed ? 'Pushed and connected' : 'Connected'}.</b> <span class="td-mono">${esc(r.dir)}</span> is a checkout of ${esc(r.repoUrl)}, ${esc(r.branch)} at <span class="td-mono">${esc(pushed ? r.commit : r.commit.hash)}</span>${pushed ? '' : ` ${esc(r.commit.subject)}`}.</div></div>
         <div class="ui-sub">${pushed ? `${r.files} file(s) in the first commit${r.wroteGitignore ? ', with a new .gitignore' : ''}.` : `${r.replaced} file(s) replaced, ${r.added} added${r.kept.length ? `, ${r.kept.length} kept as local changes` : ''}. Backup: ${esc(r.backup)}.`}</div>
-        <div class="ui-sub">Now: ${where.project ? '<b>Git pull</b> and <b>Git sync</b> on the project, ' : ''}the <b>Git pull</b> step of Deploy > Tasks recipes, and auto-deploy from GitHub / GitLab / Bitbucket pushes through a recipe's <b>Webhook / CI...</b>.</div>
+        <div class="ui-sub">Now: ${where.project ? '<b>Update from Git...</b> on the project, ' : ''}the <b>Git pull</b> step of Deploy > Tasks recipes, and auto-deploy from GitHub / GitLab / Bitbucket pushes through a recipe's <b>Webhook / CI...</b>.</div>
         <div style="display:flex;gap:8px;justify-content:flex-end">${UI.btn('Undo...', `data-undo="${esc(r.backup)}"`)}${where.project ? UI.btn('Redeploy now', 'data-redeploy') : ''}<button class="btn btn-primary" data-close>Done</button></div>`;
       wireUndo(box);
       box.querySelector('[data-close]').onclick = () => { m.close(); onDone && onDone(); };

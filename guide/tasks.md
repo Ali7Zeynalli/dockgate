@@ -100,7 +100,7 @@ A recipe is the steps of a deploy, in order; the first step that fails stops it.
 
 - **If it fails - recovery steps** run after a failed step: go back to the commit before, then `docker compose up --build` or your own `make rollback`.
 - Each step can run as **root** (sudo -n). Each has the recipe's time limit.
-- **Start from the usual recipe** fills in: Git pull -> your `make deploy` / `just deploy` / `deploy.sh` (or docker compose up) -> check a URL -> if it fails, back to the commit before.
+- **Start from the usual recipe** fills in: Git pull -> your `make deploy` / `just deploy` / `deploy.sh` (or docker compose up) -> on an SSH server, check a URL (add one yourself on the local server) -> if it fails, back to the commit before.
 - **Servers:** tick several SSH servers and the recipe runs on each, one after another, in the same folder; it stops at the first server that fails unless you choose to go on. The folder's **Env & secrets** set on the recipe's server are given on every server; values set for that folder on another server win there.
 - **Schedule:** a time of day, days of the week... (server time of DockGate's Settings timezone).
 - **Alerts:** when a deploy fails (on by default) and when it works - through the channels of Settings > Notifications.
@@ -171,7 +171,7 @@ Starting files for a folder that has none: a **Makefile** (help, pull, build, up
 
 ## Compose Git webhook
 
-The **Auto-deploy webhook** of a Compose project deployed from Git (the stack's page > Automation) now works: it was behind DockGate's login and answered 401 to GitHub. It is checked by its own key, as before.
+The stack's **simple webhook** of a Compose project deployed from Git (the stack's page > Automation) is checked like a recipe's: the secret in the provider's secret field (signed), only pushes to the stack's branch, a redelivery deploys once, **New secret...** replaces it. An old `?key=` URL still works but is deprecated.
 
 ## Troubleshooting
 
@@ -183,7 +183,7 @@ The **Auto-deploy webhook** of a Compose project deployed from Git (the stack's 
 | *sudo: a password is required* | Run as root needs sudo without a password | Add a sudoers rule for the SSH user, or run as the user |
 | *make: command not found* | The tool is not installed for the SSH user | Install it (Server > Software > Setup or the package manager) |
 | *There is no tracking information for the current branch* (Git pull) | The clone has no upstream | Set a branch in the Git pull step, or `git branch -u origin/main` |
-| Webhook: GitHub shows a red ✗ / 401 | Wrong secret, or the content type is form | Copy the secret again; content type **application/json** |
+| Webhook: GitHub shows a red ✗ / 401 | Wrong secret | Copy the secret again (content type JSON or form both work) |
 | Webhook: nothing arrives | DockGate is not reachable from the internet | Use its public HTTPS address |
 | Webhook: *skipped - branch dev* | Branch filter | Change **Only these branches** |
 | Webhook: *commit ... was deployed less than 2 minutes ago* | The same commit came again | Wait, deploy by hand, or from CI send `"force": true` |

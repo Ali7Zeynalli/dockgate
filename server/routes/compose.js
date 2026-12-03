@@ -722,7 +722,7 @@ router.post('/:project/mirror', async (req, res) => {
 });
 
 // A project that runs on Swarm must not be started by Compose too (two copies on the same ports and volumes).
-const SWARM_BLOCKED = new Set(['up', 'restart', 'update-service', 'rebuild', 'redeploy', 'redeploy-prepare', 'git-sync', 'adopt-redeploy']);
+const SWARM_BLOCKED = new Set(['up', 'restart', 'rebuild', 'redeploy', 'git-sync']);
 // ---- Scaling & health (replicas without Swarm; server/compose-scale.js) ----
 router.get('/:project/scaling', async (req, res) => {
   try {
@@ -869,34 +869,6 @@ router.post('/:project/up', (req, res) => {
   if (svc !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(String(svc))) return res.status(400).json({ error: 'Invalid service name' });
   const args = svc ? ['up', '-d', '--force-recreate', '--no-deps', String(svc)] : req.query.orphans === '1' ? ['up', '-d', '--remove-orphans'] : ['up', '-d'];
   return startComposeActionJob(req, res, args, svc ? `recreate ${svc}` : 'up');
-});
-// Newer image for one service: pull it, then recreate only that service. Recorded in the deploy history.
-router.post('/:project/update-service', async (req, res) => {
-  const svc = String((req.body || {}).service || '');
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(svc)) return res.status(400).json({ error: 'Invalid service name' });
-  if (!validateProjectName(req.params.project)) return res.status(400).json({ error: 'Invalid project name' });
-  const choice = (req.body || {}).mirror;
-  try { await mirrorPrecheck(req.params.project, choice); } catch (err) { return res.status(err.statusCode || 500).json(errorBody(err)); }
-  gcDeployJobs();
-  const project = req.params.project;
-  const job = { id: crypto.randomBytes(8).toString('hex'), project, kind: 'image update', status: 'running', phase: 'starting', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null };
-  job.steps = [{ id: 'pull', label: `Pull the newer image for ${svc}`, status: 'pending' }, { id: 'up', label: `Recreate ${svc}`, status: 'pending' }];
-  deployJobs.set(job.id, job);
-  (async () => {
-    const stream = (c) => jobStream(job, c);
-    try {
-      setStep(job, 'pull', 'running'); jobLog(job, `$ docker compose pull ${svc}`);
-      await execComposeAction(project, ['pull', svc], stream, { mirror: choice });
-      setStep(job, 'pull', 'done'); setStep(job, 'up', 'running'); jobLog(job, `$ docker compose up -d ${svc}`);
-      await execComposeAction(project, ['up', '-d', svc], stream, { mirror: choice });
-      setStep(job, 'up', 'done'); job.status = 'done'; job.phase = 'done'; jobLog(job, '✓ Done'); job.finishedAt = Date.now();
-    } catch (err) {
-      (job.steps || []).forEach(st => { if (st.status === 'running') st.status = 'failed'; });
-      job.status = 'error'; job.phase = 'error'; job.error = (err.stderr || err.message || 'update failed').toString(); jobLog(job, '✗ ' + job.error); job.finishedAt = Date.now();
-    }
-  })();
-  logAction({ req, server: dockerService.getActiveServerId(), resourceId: project, resourceType: 'compose', resourceName: project, action: 'update_service', details: { service: svc } });
-  res.json({ jobId: job.id, project });
 });
 router.post('/:project/down', async (req, res) => {
   // a Down from DockGate means "stop it": Keep running must not make it again
@@ -1577,103 +1549,6 @@ async function runDeployJob(job, u, composeFile, up, reqIp) {
   }
 }
 
-// Background worker for Git deploy - native git clone on host/remote -> docker compose up, with live status.
-async function runGitDeployJob(job, p) {
-  const stream = (c) => jobStream(job, c);
-  let current = null;
-  const server = remoteCompose.getActiveRemoteServer();
-  if (!p.keyId) keepToken(server ? server.id : 'local', p.project, p.token, p.repoUrl); // Phase 4: the record keeps no token
-  const isRemote = !!server;
-  const serverId = isRemote ? dockerService.getActiveServerId() : 'local';
-
-  job.steps = [{ id: 'clone', label: isRemote ? 'git clone (on server)' : 'git clone', status: 'pending' }];
-  if (p.up) job.steps.push({ id: 'up', label: 'docker compose up -d', status: 'pending' });
-
-  try {
-    const relSub = safeRelPath(p.subdir);
-    let composeFile = '';
-    let deployedCommit = '';
-    let remotePath = '';
-
-    if (isRemote) {
-      remotePath = await remoteCompose.resolveRemotePath(server, p.remotePath || `~/.dockgate/projects/${p.project}`);
-      current = 'clone'; setStep(job, 'clone', 'running'); job.phase = 'clone';
-      jobLog(job, `[${server.host}] $ git clone ${p.branch ? '-b ' + p.branch + ' ' : ''}${redactToken(p.repoUrl, p.token)} ${remotePath}\n`);
-
-      // Clone only into a missing or empty folder - never rm -rf what is there (Deploy Phase 0)
-      await assertRemoteFolderFree(server, remotePath);
-      await remoteCompose.execRemote(server, `mkdir -p ${remoteCompose.shq(path.posix.dirname(remotePath))}`);
-
-      const cloneArgs = ['clone', '--depth', '1', '--progress'];
-      if (p.branch) cloneArgs.push('--branch', p.branch);
-      cloneArgs.push(p.repoUrl, remotePath); // a plain URL: the token comes from the credential helper (origin stays plain)
-
-      await remoteCompose.runGitOnRemote(server, p.keyId, null, cloneArgs, stream, p.keyId ? null : credOfToken(p.token, p.repoUrl));
-      await persistSshConfigForRepo(server, remotePath, p.keyId);
-      setStep(job, 'clone', 'done'); current = null;
-
-      const projectDir = relSub ? path.posix.join(remotePath, relSub) : remotePath;
-      const { files } = await remoteScanComposeFiles(server, projectDir, { maxdepth: 4 });
-      const foundCompose = files.find(f => COMPOSE_FILENAMES.includes(f.path)) || files[0];
-      if (!foundCompose) throw Object.assign(new Error(`No compose file (docker-compose.yml or *.yml with "services:") in the repo${relSub ? ' subdir "' + relSub + '"' : ''}`), { statusCode: 400 });
-      composeFile = foundCompose.path;
-
-      try {
-        deployedCommit = (await remoteCompose.runGitOnRemote(server, null, remotePath, ['rev-parse', 'HEAD'])).trim();
-      } catch (e) { }
-
-      fs.mkdirSync(managedDir(p.project), { recursive: true });
-      fs.writeFileSync(gitMetaPath(p.project), JSON.stringify({ repoUrl: p.repoUrl, branch: p.branch, token: '', keyId: p.keyId || '', subdir: relSub, composeFile, secret: p.secret, deployedCommit, serverId, deployMode: 'remote', remotePath }, null, 2), { mode: 0o600 });
-      writeDeployMeta(p.project, { mode: 'remote', serverId, remotePath, composeFile, source: 'git' });
-
-      if (p.up) {
-        current = 'up'; setStep(job, 'up', 'running'); job.phase = 'up';
-        jobLog(job, `\n[${server.host}] $ docker compose -f ${composeFile} up -d\n`);
-        await remoteCompose.runComposeInRemoteDir(server, projectDir, p.project, ['-f', path.posix.basename(composeFile), 'up', '-d'], stream);
-        setStep(job, 'up', 'done');
-      }
-    } else {
-      const dir = managedDir(p.project);
-      fs.rmSync(dir, { recursive: true, force: true });
-      current = 'clone'; setStep(job, 'clone', 'running'); job.phase = 'clone';
-      jobLog(job, `$ git clone ${p.branch ? '-b ' + p.branch + ' ' : ''}${redactToken(p.repoUrl, p.token)}\n`);
-      const cloneArgs = ['clone', '--depth', '1', '--progress'];
-      if (p.branch) cloneArgs.push('--branch', p.branch);
-      cloneArgs.push(p.repoUrl, dir); // a plain URL: the token comes from the credential helper (origin stays plain)
-      await gitCred(p.keyId, credOfToken(p.token, p.repoUrl), cloneArgs, { onData: stream });
-      await persistSshConfigForRepo(null, dir, p.keyId);
-      setStep(job, 'clone', 'done'); current = null;
-
-      const projectDir = relSub ? path.join(dir, relSub) : dir;
-      composeFile = findComposeFile(projectDir);
-      if (!composeFile) { const found = findComposeFiles(projectDir); if (found.length) composeFile = found[0]; }
-      if (!composeFile) throw Object.assign(new Error(`No compose file (docker-compose.yml or any *.yml with "services:") in the repo${relSub ? ' subdir "' + relSub + '"' : ''}`), { statusCode: 400 });
-
-      try { deployedCommit = (await gitRun(['-C', dir, 'rev-parse', 'HEAD'])).stdout.trim(); } catch (e) { }
-      fs.writeFileSync(gitMetaPath(p.project), JSON.stringify({ repoUrl: p.repoUrl, branch: p.branch, token: '', keyId: p.keyId || '', subdir: relSub, composeFile, secret: p.secret, deployedCommit, serverId: 'local', deployMode: 'local' }, null, 2), { mode: 0o600 });
-      try { await execFileAsync('docker', ['compose', '-f', composeFile, 'config', '-q'], { cwd: projectDir }); }
-      catch (e) { throw Object.assign(new Error('Invalid compose file: ' + (e.stderr || e.message)), { statusCode: 400 }); }
-
-      writeDeployMeta(p.project, { mode: 'local', serverId: 'local', workingDir: projectDir, composeFile, source: 'git' });
-      if (p.up) {
-        current = 'up'; setStep(job, 'up', 'running'); job.phase = 'up';
-        jobLog(job, '\n$ docker compose -f ' + composeFile + ' up -d\n');
-        await runCompose(p.project, ['-f', composeFile, 'up', '-d'], projectDir, stream);
-        setStep(job, 'up', 'done');
-      }
-    }
-
-    job.result = { composeFile, webhookSecret: p.secret };
-    job.phase = 'done'; job.status = 'done'; jobLog(job, '✓ Done'); job.finishedAt = Date.now();
-    logAction({ sourceIp: p.reqIp, server: serverId, resourceId: p.project, resourceType: 'compose', resourceName: p.project, action: 'deploy-git', details: { repoUrl: p.repoUrl, branch: p.branch || 'default', auth: p.keyId ? 'ssh-key' : (p.token ? 'token' : 'public') } });
-  } catch (err) {
-    if (current) setStep(job, current, 'failed');
-    job.status = 'error'; job.phase = 'error';
-    job.error = redactToken((err.stderr || err.message || 'deploy failed').toString(), p.token);
-    jobLog(job, '✗ ' + job.error); job.finishedAt = Date.now();
-  }
-}
-
 // Poll a deploy job's live status + log.
 router.get('/deploy-job/:id', (req, res) => {
   const job = deployJobs.get(req.params.id);
@@ -2096,35 +1971,6 @@ async function runAdoptJob(job, p) {
   }
 }
 
-// Deploy from a Git repo (#2-B): clone -> managed project -> up. Stores repo/branch/token + a webhook
-// secret for later re-deploys. Private repos: supply a token (embedded into the https URL; not logged).
-// Scan a git repo for compose files BEFORE deploying - ephemeral shallow clone -> list every compose file
-// (with services), so the UI can let the user PICK which folder/compose instead of typing a subdir blind.
-router.post('/deploy-git-scan', async (req, res) => {
-  const { keyId = '', branch = '' } = req.body || {};
-  let token = String((req.body || {}).token || '');
-  try {
-    let repoUrl; ({ repoUrl, token } = gitInput({ repoUrl: (req.body || {}).repoUrl, token, keyId }));
-    const isSsh = /^(ssh:\/\/|[\w.-]+@[\w.-]+:)/.test(repoUrl || '');
-    const isHttp = /^https?:\/\//i.test(repoUrl || '');
-    if (!repoUrl || !(isHttp || isSsh)) return res.status(400).json({ error: 'A git URL is required' });
-    if (keyId && !isSsh) return res.status(400).json({ error: 'With an SSH key, use the SSH clone URL (git@host:owner/repo.git)' });
-    const tmp = path.join(STAGING_DIR, 'gitscan-' + crypto.randomBytes(10).toString('hex'));
-    fs.mkdirSync(tmp, { recursive: true });
-    try {
-      const cloneArgs = ['clone', '--depth', '1'];
-      if (branch) cloneArgs.push('--branch', branch);
-      cloneArgs.push(repoUrl, tmp);
-      try { await gitCred(keyId, credOfToken(token, repoUrl), cloneArgs); }
-      catch (e) { return res.status(400).json({ error: 'git clone failed: ' + redactToken(e.stderr || e.message, token) }); }
-      const files = findComposeFiles(tmp);
-      const scanned = [];
-      for (const f of files) scanned.push(await scanComposeFile(tmp, f));
-      res.json({ files: scanned });
-    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
-  } catch (err) { res.status(500).json({ error: redactToken(err.message, token) }); }
-});
-
 // Step 1 of the unified Git deploy (same pipeline as folder deploy): clone the repo into a staging
 // session, scan it for ALL compose files, and return them so the UI can show the "Choose what to deploy"
 // picker (multi-stack). Step 2 is the shared POST /deploy-folder-finish with the chosen plan.
@@ -2244,69 +2090,6 @@ async function cloneToStaging(project, uploadId, { repoUrl, branch, keyId, token
   return { dir, scanned, deployedCommit };
 }
 
-router.post('/deploy-git', async (req, res) => {
-  let token = String((req.body || {}).token || '');
-  try {
-    gcDeployJobs();
-    const { project, branch = '', subdir = '', up = true, keyId = '', remotePath = '' } = req.body || {};
-    let repoUrl; ({ repoUrl, token } = gitInput({ repoUrl: (req.body || {}).repoUrl, token, keyId }));
-    if (!validateProjectName(project || '')) return res.status(400).json({ error: 'Invalid project name (a-z, 0-9, _, -)' });
-    const isHttp = /^https?:\/\//i.test(repoUrl || '');
-    const isSsh = /^(ssh:\/\/|[\w.-]+@[\w.-]+:)/.test(repoUrl || '');
-    if (!repoUrl || !(isHttp || isSsh)) return res.status(400).json({ error: 'A git URL is required (https://... or git@host:owner/repo.git for an SSH key)' });
-    if (keyId && !isSsh) return res.status(400).json({ error: 'With an SSH key, use the SSH clone URL (git@host:owner/repo.git)' });
-    if (await dockerService.getComposeProject(project).then(p => p.total > 0).catch(() => false)) {
-      return res.status(409).json({ error: `A project named "${project}" already exists` });
-    }
-    const taken = existingProject(project);
-    if (taken) { const e = existingProjectError(project, taken); return res.status(409).json({ error: e.message, projectExists: true }); }
-    // Hand off to a background job (clone -> transfer -> up) with live per-step status, like folder deploy.
-    const secret = crypto.randomBytes(18).toString('hex');
-    const job = { id: crypto.randomBytes(8).toString('hex'), project, status: 'running', phase: 'starting', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null };
-    deployJobs.set(job.id, job);
-    runGitDeployJob(job, { project, repoUrl, branch, subdir, up, keyId, token, remotePath, secret, reqIp: req.ip });
-    res.json({ jobId: job.id, project, webhookSecret: secret });
-  } catch (err) { res.status(err.statusCode || 500).json({ error: redactToken(err.message, token) }); }
-});
-
-// Re-deploy a git project: fetch latest -> hard reset -> up --build (rebuild from new source).
-// onData (optional) streams the git/compose output for a live console.
-async function gitRedeploy(project, onData) {
-  const meta = readGitMeta(project);
-  if (!meta) { const e = new Error('Not a Git-managed project'); e.statusCode = 400; throw e; }
-  const dm = readDeployMeta(project);
-  const targetServerId = meta.serverId || (dm && dm.serverId);
-  const wantRemote = (targetServerId && targetServerId !== 'local') || meta.deployMode === 'remote' || (dm && dm.mode === 'remote');
-  let server = null;
-  if (wantRemote) {
-    if (targetServerId && targetServerId !== 'local') {
-      const { stmts } = require('../db');
-      server = stmts.getServer.get(targetServerId);
-    }
-    if (!server) server = remoteCompose.getActiveRemoteServer();
-  }
-
-  if (wantRemote && server) {
-    const remotePath = meta.remotePath || (dm && dm.remotePath);
-    const composeFile = meta.composeFile || 'docker-compose.yml';
-    if (onData) onData(`[${server.host}] Fetching latest code on server...\n`);
-    await persistSshConfigForRepo(server, remotePath, meta.keyId);
-    await remoteCompose.runGitOnRemote(server, meta.keyId, remotePath, ['fetch', '--depth', '1', 'origin', meta.branch || 'HEAD'], onData, meta.keyId ? null : projectCred(server.id, project, meta.repoUrl, meta));
-    await remoteCompose.runGitOnRemote(server, meta.keyId, remotePath, ['reset', '--hard', 'FETCH_HEAD'], onData);
-    const output = await remoteCompose.runComposeInRemoteDir(server, remotePath, project, ['up', '-d', '--build'], onData);
-    return { output, composeFile };
-  }
-
-  const dir = managedDir(project);
-  const projectDir = meta.subdir ? path.join(dir, meta.subdir) : dir;
-  await persistSshConfigForRepo(null, dir, meta.keyId);
-  await gitCred(meta.keyId, meta.keyId ? null : projectCred('local', project, meta.repoUrl, meta), ['-C', dir, 'fetch', '--depth', '1', '--progress', 'origin', meta.branch || 'HEAD'], { onData });
-  await gitWithKey(meta.keyId, ['-C', dir, 'reset', '--hard', 'FETCH_HEAD'], { onData });
-  const composeFile = meta.composeFile || findComposeFile(projectDir);
-  const output = await runCompose(project, ['up', '-d', '--build'], projectDir, onData);
-  return { output, composeFile };
-}
-
 // Git info for a project (used by the UI to show redeploy + webhook). No token returned.
 router.get('/:project/git', async (req, res) => {
   try {
@@ -2362,34 +2145,6 @@ router.get('/:project/git-status', async (req, res) => {
 });
 
 // Re-deploy a Git project: re-clone fresh -> re-apply the stored plan/compose (re-transfer for remote) via
-// Stream "what changed since the last deploy" into a job's console: the file list (added/modified/deleted)
-// + line stat, computed from the freshly-cloned repo (`dir`) vs the commit we last deployed (meta.deployedCommit).
-// Best-effort - never throws (the deploy must proceed regardless).
-async function streamGitChanges(job, dir, meta, project) {
-  let newSHA = '';
-  try { newSHA = (await gitRun(['-C', dir, 'rev-parse', 'HEAD'])).stdout.trim(); } catch (e) { return; }
-  const oldSHA = (meta.deployedCommit || '').trim();
-  if (!oldSHA) { jobLog(job, `\nℹ️  First tracked deploy - baseline ${newSHA.slice(0, 7)} recorded; changed files will show from the next redeploy.`); return; }
-  if (oldSHA === newSHA) { jobLog(job, `\n✓ Already at the latest commit ${newSHA.slice(0, 7)} - nothing new pulled.`); return; }
-  // The shallow clone only has HEAD; bring in the old commit's tree so we can diff against it.
-  const cred = meta.keyId ? null : projectCred(meta.serverId, project, meta.repoUrl, meta);
-  try { await gitCred(meta.keyId, cred, ['-C', dir, 'fetch', '--depth', '1', meta.repoUrl, oldSHA]); } catch (e) { /* the diff below says it could not */ }
-  let names = '', stat = '';
-  try { names = (await gitRun(['-C', dir, 'diff', '--name-status', oldSHA, newSHA])).stdout.trim(); } catch (e) { }
-  try { stat = (await gitRun(['-C', dir, 'diff', '--shortstat', oldSHA, newSHA])).stdout.trim(); } catch (e) { }
-  jobLog(job, `\n📦 Changes pulled (${oldSHA.slice(0, 7)} -> ${newSHA.slice(0, 7)}):`);
-  if (names) {
-    const icon = s => s.startsWith('A') ? '✚' : s.startsWith('D') ? '🗑' : s.startsWith('R') ? '➟' : '✎';
-    for (const line of names.split('\n')) {
-      const parts = line.split('\t');
-      jobLog(job, `   ${icon(parts[0])} ${parts.slice(1).join(' -> ')}`);
-    }
-    if (stat) jobLog(job, `  ${stat}`);
-  } else {
-    jobLog(job, `   (couldn't compute a file diff - the old commit may be gone after a force-push/rebase)`);
-  }
-}
-
 // the shared runDeployJob -> live console. Works for single AND multi-stack git deploys.
 /**
  * Sync a DockGate-managed Git project: bring its EXISTING checkout to the newest commit of its branch (engineUpdate -
@@ -2503,82 +2258,6 @@ async function logGitChanges(job, server, root, before, after, keyId) {
   for (const line of names.split('\n').filter(Boolean)) { const parts = line.split('\t'); jobLog(job, `   ${icon(parts[0])} ${parts.slice(1).join(' -> ')}\n`); }
   if (stat) jobLog(job, `  ${stat}\n`);
 }
-
-// Redeploy step 1 (change-aware): clone the latest with the project's STORED git creds, scan its compose
-// files, and diff against the commit we last deployed -> which stacks changed. The UI then shows the SAME
-// "Choose what to deploy" picker (only changed stacks pre-selected) and finishes via /deploy-folder-finish.
-router.post('/:project/redeploy-prepare', async (req, res) => {
-  const project = req.params.project;
-  try {
-    if (!validateProjectName(project)) return res.status(400).json({ error: 'Invalid project name' });
-    const meta = readGitMeta(project);
-    if (!meta) return res.status(400).json({ error: 'Not a Git-managed project' });
-    // kept in DockGate: a re-clone on the server would bypass DockGate's checkout - Update from Git does it
-    if (mirrorOf(project)) return res.status(400).json({ error: 'This project is kept in DockGate - use Update from Git' });
-    gcFolderUploads();
-    const dm = readDeployMeta(project);
-    const targetServerId = meta.serverId || (dm && dm.serverId);
-    const wantRemote = (targetServerId && targetServerId !== 'local') || meta.deployMode === 'remote' || (dm && dm.mode === 'remote');
-
-    let deploy = { mode: 'local', source: 'git' };
-    if (wantRemote) {
-      let server = null;
-      if (targetServerId && targetServerId !== 'local') {
-        const { stmts } = require('../db');
-        server = stmts.getServer.get(targetServerId);
-      }
-      if (!server) server = remoteCompose.getActiveRemoteServer();
-      if (!server) return res.status(400).json({ error: `Target server ("${targetServerId || 'unknown'}") was not found in database.` });
-      const remotePath = await remoteCompose.resolveRemotePath(server, meta.remotePath || (dm && dm.remotePath) || `~/.dockgate/projects/${project}`);
-      deploy = { mode: 'remote', server, remotePath, source: 'git' };
-    }
-
-    const uploadId = crypto.randomBytes(16).toString('hex');
-    const dir = path.join(STAGING_DIR, `${project}-${uploadId}`);
-    fs.mkdirSync(dir, { recursive: true });
-    const url = meta.repoUrl; // plain: the token comes from the credential helper, for the repository's own host
-    const cred = meta.keyId ? null : projectCred(meta.serverId, project, url, meta);
-    const cloneArgs = ['clone', '--depth', '1'];
-    if (meta.branch) cloneArgs.push('--branch', meta.branch);
-    cloneArgs.push(url, dir);
-    try { await gitCred(meta.keyId, cred, cloneArgs); }
-    catch (e) { fs.rmSync(dir, { recursive: true, force: true }); return res.status(400).json({ error: 'git clone failed: ' + redactToken(e.stderr || e.message, tokenOf(meta.serverId, project, meta)) }); }
-    const files = findComposeFiles(dir);
-    const scanned = [];
-    for (const f of files) scanned.push(await scanComposeFile(dir, f));
-    // Diff vs the last-deployed commit -> changed files -> affected stacks (a compose whose folder has a change).
-    const fromSHA = (meta.deployedCommit || '').trim();
-    let toSHA = '', changedFiles = [], commits = [];
-    try { toSHA = (await gitRun(['-C', dir, 'rev-parse', 'HEAD'])).stdout.trim(); } catch (e) { }
-    if (fromSHA && toSHA && fromSHA !== toSHA) {
-      try { await gitCred(meta.keyId, cred, ['-C', dir, 'fetch', '--depth', '1', url, fromSHA]); } catch (e) { }
-      try { const o = (await gitRun(['-C', dir, 'diff', '--name-only', fromSHA, toSHA])).stdout.trim(); changedFiles = o ? o.split('\n').map(s => s.trim()).filter(Boolean) : []; } catch (e) { }
-      // The actual commits pulled (the "what/how") - deepen the branch so fromSHA..toSHA is walkable, then log. Best-effort.
-      try { await gitCred(meta.keyId, cred, ['-C', dir, 'fetch', '--depth', '200', url, meta.branch || toSHA]); } catch (e) { }
-      try {
-        const lo = (await gitRun(['-C', dir, 'log', '--pretty=format:%h\x1f%an\x1f%ad\x1f%s', '--date=short', `${fromSHA}..${toSHA}`])).stdout.trim();
-        commits = lo ? lo.split('\n').map(l => { const p = l.split('\x1f'); return { hash: p[0], author: p[1], date: p[2], subject: p[3] }; }) : [];
-      } catch (e) { }
-    }
-    // No baseline yet (project deployed before commit-tracking, or externally) > PERSIST the current
-    // commit as the baseline so the NEXT pull can actually diff. (Pull never touches running containers;
-    // this only sets the reference point. Without this, every pull was stuck on "first pull".)
-    let baselineRecorded = false;
-    if (!fromSHA && toSHA) {
-      try { fs.writeFileSync(gitMetaPath(project), JSON.stringify({ ...meta, serverId: meta.serverId || (wantRemote ? targetServerId : 'local'), deployedCommit: toSHA }, null, 2), { mode: 0o600 }); baselineRecorded = true; } catch (e) { }
-    }
-    const affectedStacks = scanned.filter(s => {
-      const d = s.dir === '.' ? '' : s.dir.replace(/\/+$/, '') + '/';
-      return d === '' ? changedFiles.length > 0 : changedFiles.some(cf => cf.startsWith(d));
-    }).map(s => s.path);
-    const secret = meta.secret || crypto.randomBytes(18).toString('hex');
-    folderUploads.set(uploadId, { project, dir, total: 0, files: 1, created: Date.now(), deploy, git: { repoUrl: meta.repoUrl, branch: meta.branch, keyId: meta.keyId || '', token: meta.keyId ? '' : tokenOf(meta.serverId, project, meta), secret, serverId: meta.serverId || (wantRemote ? targetServerId : 'local') }, redeploy: true });
-    res.json({
-      uploadId, files: scanned, target: deploy.mode, remotePath: deploy.remotePath,
-      diff: { fromSHA, toSHA, changedFiles, commits, affectedStacks, hasBaseline: !!fromSHA, baselineRecorded, upToDate: !!(fromSHA && toSHA && fromSHA === toSHA) }
-    });
-  } catch (err) { res.status(err.statusCode || 500).json({ error: (err.message || 'redeploy prepare failed').toString() }); }
-});
 
 // GET /api/compose/:project/deploys - the stack's deploy history on the active server (newest first).
 router.get('/:project/deploys', (req, res) => {
@@ -2909,6 +2588,17 @@ function credForDir(serverId, dir, url) {
   return null;
 }
 router._credForDir = credForDir;
+/**
+ * The hold of the stack whose folder `dir` is (Go back / Undo put it back by hand): { project, message }, or null. A
+ * recipe run by its webhook, CI or a schedule leaves a held stack where it is, like the stack's own webhook does.
+ */
+router._holdForDir = (serverId, dir) => {
+  for (const name of accessOwners(serverId || 'local', [String(dir || '').replace(/\/+$/, '')])) {
+    const h = gitHoldOf(serverId || 'local', name);
+    if (h) return { project: name, message: heldMessage(h) };
+  }
+  return null;
+};
 /** The credentials of a project context for fetching `url` (see resolveProjectGitContext); null with a key. */
 function ctxCred(ctx, url) {
   if (!ctx || ctx.keyId || !ctx.token) return null;
@@ -3079,53 +2769,11 @@ async function resolveProjectGitContextRaw(project) {
   return { isGit: false, project };
 }
 
-// Probe whether `project` is a git checkout (managed, adopted, or external).
-async function detectExternalGit(project) {
-  const ctx = await resolveProjectGitContext(project);
-  if (!ctx || !ctx.isGit) return { isGit: false, reason: 'Not a git checkout or working directory not found' };
-  if (ctx.type === 'managed') return { managed: true, isGit: true };
-
-  const server = ctx.server;
-  const root = ctx.repoRoot;
-  const out = {
-    isGit: true,
-    managed: false,
-    remote: ctx.isRemote,
-    repoRoot: root,
-    workingDir: ctx.workingDir,
-    configFiles: ctx.composeFile || '',
-    branch: ctx.branch || '',
-    remoteUrl: ctx.repoUrl || ''
-  };
-  out.detached = !out.branch || out.branch === 'HEAD';
-  try { await gitInDir(server, root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']); out.hasUpstream = true; } catch (e) { out.hasUpstream = false; }
-  let dirty = ''; try { dirty = (await gitInDir(server, root, ['status', '--porcelain'])).trim(); } catch (e) { }
-  out.dirty = !!dirty;
-  out.dirtyFiles = dirty ? dirty.split('\n').filter(Boolean).slice(0, 30) : [];
-  out.canPull = !out.detached && !out.dirty;
-  out.reason = out.detached ? 'Detached HEAD - pull unavailable'
-    : out.dirty ? 'Uncommitted changes on the server - pull would not be safe (resolve them on the host first)'
-      : '';
-  return out;
-}
 
 // 90s cache keyed by active server + project
 const externalGitCache = new Map();
 function invalidateExternalGit(project) { externalGitCache.delete(dockerService.getActiveServerId() + ':' + project); }
 router._invalidateGit = (project) => { for (const k of externalGitCache.keys()) if (k.endsWith(':' + project)) externalGitCache.delete(k); }; // Connect to Git (routes/git-connect.js)
-
-router.get('/:project/git-detect', async (req, res) => {
-  try {
-    const project = req.params.project;
-    if (!validateProjectName(project)) return res.status(400).json({ error: 'Invalid project name' });
-    const key = dockerService.getActiveServerId() + ':' + project;
-    const cached = externalGitCache.get(key);
-    if (cached && Date.now() - cached.at < 90000) return res.json(cached.result);
-    const result = await detectExternalGit(project);
-    externalGitCache.set(key, { at: Date.now(), result });
-    res.json(result);
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
 
 // Unified Git Pull (files-only - does NOT restart or redeploy containers)
 router.post('/:project/git-pull', async (req, res) => {
@@ -3467,9 +3115,12 @@ router.post('/:project/git/preview', async (req, res) => {
       p.reason = conflict.length ? `Changed here and on ${branch}: ${conflict.slice(0, 10).join(', ')}` : (p.untrackedInTheWay.length ? `${branch} has files that exist here outside Git: ${p.untrackedInTheWay.slice(0, 10).join(', ')}` : '');
       p.canPull = !p.reason; p.upToDate = false;
     }
+    // Update all (bulk): a stack put back by hand (Go back / Undo) is held - it waits for Update from Git of its own
+    const bulk = !!b.bulk;
+    if (bulk && !p.upToDate) { const h = gitHoldOf(ctx.serverId, project); if (h) Object.assign(p, { canPull: false, held: true, reason: heldMessage(h) }); }
     const previewId = crypto.randomBytes(12).toString('hex');
     for (const [id, v] of gitPreviews) if (Date.now() - v.at > GIT_PREVIEW_TTL_MS) gitPreviews.delete(id);
-    gitPreviews.set(previewId, { project, serverId: ctx.serverId, head: p.head, fetched, branch, switching, target, files: p.files, at: Date.now() });
+    gitPreviews.set(previewId, { project, serverId: ctx.serverId, head: p.head, fetched, branch, switching, target, files: p.files, bulk, at: Date.now() });
     // files the user kept from the server when the folder was connected (Connect to Git) - still changed here on purpose
     const keptFromServer = require('../git-connect').keptFiles(ctx.serverId || 'local', [ctx.repoRoot, ctx.workingDir]).filter(f => (p.changedHere || []).includes(f));
     res.json({ previewId, branch, currentBranch, switching, target, repoUrl: redactRemoteUrl(ctx.repoUrl || ''), managed: ctx.type === 'managed', ...p, keptFromServer });
@@ -3491,6 +3142,7 @@ router.post('/:project/git/update', async (req, res) => {
     const w = await gitWindowContext(req); ctx = w.ctx;
     const { git, project } = w;
     if (pv.serverId !== ctx.serverId) { release(); return res.status(400).json({ error: 'That preview is for another project' }); }
+    if (pv.bulk) { const h = gitHoldOf(ctx.serverId, project); if (h) { release(); return res.status(409).json({ error: heldMessage(h), held: true }); } }
     const mode = b.mode === 'force' ? 'force' : 'pull';
     if (projectBusy(project)) { release(); return res.status(409).json({ error: `A job for ${project} is running - wait for it to finish` }); }
     if ((await git(['rev-parse', 'HEAD'])).trim() !== pv.head) { release(); return res.status(409).json({ error: 'The checkout changed since the preview - preview again' }); }
@@ -3513,7 +3165,7 @@ router.post('/:project/git/update', async (req, res) => {
         if (ctx.type === 'managed') writeManagedGitMeta(project, { checkoutCommit: r.after, ...(pv.switching ? { branch: pv.branch } : {}) });
         if (kind === 'back') setGitHold(ctx, project, r.after, 'Go back'); else clearGitHold(ctx, project);
         setStep(job, 'update', 'done');
-        hid = gitHistoryAdd(ctx, project, { mode: kind, branch: pv.branch, from: r.before, to: r.after, files: pv.files, result: 'done', backup: r.backup, deploy: redeploy ? 'running' : null, ip: req.ip, user: req.userId });
+        hid = gitHistoryAdd(ctx, project, { mode: kind, source: pv.bulk ? 'update-all' : 'button', branch: pv.branch, from: r.before, to: r.after, files: pv.files, result: 'done', backup: r.backup, deploy: redeploy ? 'running' : null, ip: req.ip, user: req.userId });
         logAction({ req, resourceId: project, resourceType: 'compose', resourceName: project, action: `git-${kind}`, details: { from: r.before, to: r.after, backup: r.backup ? r.backup.branch : undefined } });
         if (redeploy) {
           setStep(job, 'up', 'running'); job.phase = 'up';
@@ -3683,167 +3335,6 @@ router.post('/:project/git-sync', async (req, res) => {
   }
 });
 
-// Helper to collect all Git-connected projects (running + stopped/staged)
-async function getAllGitProjects(activeId, server) {
-  const seenNames = new Set();
-  const candidates = [];
-
-  // 1. Running projects from Docker daemon
-  try {
-    const running = await dockerService.listComposeProjects();
-    for (const p of running) {
-      if (validateProjectName(p.name)) {
-        seenNames.add(p.name);
-        candidates.push(p.name);
-      }
-    }
-  } catch (e) { }
-
-  // 2. Stopped / down projects in COMPOSE_DIR - only those recorded for THIS server (the folder holds every
-  //    server's projects; Sync all / Pull all must not reach into another server's - Deploy Phase 0).
-  if (fs.existsSync(COMPOSE_DIR)) {
-    for (const name of fs.readdirSync(COMPOSE_DIR)) {
-      if (!validateProjectName(name) || seenNames.has(name)) continue;
-      const gm = readGitMeta(name), dm = readDeployMeta(name);
-      const remoteMode = (gm && gm.deployMode === 'remote') || (dm && dm.mode === 'remote');
-      // an old remote record without a serverId belongs to the active server (as resolveProjectGitContext reads it)
-      const recorded = (gm && gm.serverId) || (dm && dm.serverId) || (remoteMode ? activeId : 'local');
-      if (recorded !== (activeId || 'local')) continue;
-      seenNames.add(name);
-      candidates.push(name);
-    }
-  }
-
-  const gitProjects = [];
-  for (const name of candidates) {
-    const ctx = await resolveProjectGitContext(name);
-    if (ctx && ctx.isGit) {
-      gitProjects.push({ name, ctx });
-    }
-  }
-  return gitProjects;
-}
-
-// Global Git Pull All (files-only across all git-connected projects)
-router.post('/git-pull-all', async (req, res) => {
-  try {
-    const activeId = dockerService.getActiveServerId();
-    const server = remoteCompose.getActiveRemoteServer();
-    const gitProjects = await getAllGitProjects(activeId, server);
-    const results = [];
-
-    for (const gp of gitProjects) {
-      const ctx = gp.ctx;
-      try {
-        const root = ctx.repoRoot;
-        const keyId = ctx.keyId || null;
-        // Pull all never forces: a project that can not move forward is reported (and recorded as skipped)
-        const { before, after } = await engineUpdate(gp.name, ctx, { force: false, source: 'pull-all', ip: req.ip, user: req.userId });
-        invalidateExternalGit(gp.name);
-
-        // Collect changed files and commits (like single-project pull)
-        let changedFiles = [], commits = [];
-        if (before !== after) {
-          try {
-            const diffOut = (await gitInDir(ctx.server, root, ['diff', '--name-status', before + '..' + after], null, keyId)).trim();
-            changedFiles = diffOut ? diffOut.split('\n').filter(Boolean).slice(0, 100) : [];
-          } catch (e) {}
-          try {
-            const logOut = (await gitInDir(ctx.server, root, ['log', '--pretty=%h%x09%ad%x09%s', '--date=short', before + '..' + after], null, keyId)).trim();
-            commits = logOut ? logOut.split('\n').filter(Boolean).slice(0, 50).map(l => {
-              const parts = l.split('\t');
-              return { hash: parts[0], date: parts[1], subject: parts.slice(2).join('\t') };
-            }) : [];
-          } catch (e) {}
-        }
-
-        results.push({ project: gp.name, path: root, fromSHA: before, toSHA: after, upToDate: before === after, success: true, changedFiles, commits });
-      } catch (e) {
-        results.push({ project: gp.name, path: ctx.repoRoot, error: e.message, success: false });
-      }
-    }
-    res.json({ results, total: results.length });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
-// Global Git Sync All (sequentially pulls & redeploys all git projects with live streaming console)
-router.post('/git-sync-all', async (req, res) => {
-  try {
-    const activeId = dockerService.getActiveServerId();
-    const server = remoteCompose.getActiveRemoteServer();
-    const gitProjects = await getAllGitProjects(activeId, server);
-
-    if (!gitProjects.length) return res.status(400).json({ error: 'No Git-connected compose projects found on this server.' });
-
-    const job = {
-      id: crypto.randomBytes(8).toString('hex'),
-      project: 'all-git-projects',
-      status: 'running',
-      phase: 'starting',
-      log: '',
-      error: null,
-      result: null,
-      startedAt: Date.now(),
-      finishedAt: null,
-      steps: gitProjects.map(g => ({ id: 'proj:' + g.name, label: `Sync ${g.name}`, status: 'pending' }))
-    };
-    deployJobs.set(job.id, job);
-
-    (async () => {
-      jobLog(job, `🚀 Starting Global Git Sync for ${gitProjects.length} project(s)...\n`);
-      for (const gp of gitProjects) {
-        const ctx = gp.ctx;
-        setStep(job, 'proj:' + gp.name, 'running');
-        jobLog(job, `\n========================================\n[${gp.name}] Starting Git Sync...\n========================================\n`);
-        let upd = null;
-        try {
-          // The same update every Sync uses: fast-forward only - Sync all never resets a checkout (Deploy Phase 0).
-          try {
-            // kept in DockGate: a change made by hand on the server is answered before DockGate's checkout moves
-            if (ctx.mirror) await mirrorPrecheck(gp.name);
-            upd = await engineUpdate(gp.name, ctx, { force: false, source: 'sync-all', ip: req.ip, user: req.userId, log: (m) => jobLog(job, m) });
-          }
-          catch (e) {
-            if (!e.diverged && !e.skipped && !e.mirrorDrift) throw e;
-            setStep(job, 'proj:' + gp.name, 'skipped');
-            jobLog(job, `∅ [${gp.name}] skipped: ${e.message}\n`);
-            continue;
-          }
-          await logGitChanges(job, ctx.server, ctx.repoRoot, upd.before, upd.after, ctx.keyId);
-          const meta = readGitMeta(gp.name);
-          if (ctx.type === 'managed') {
-            // the way it was deployed: every stack of its plan, or its compose file (same as a single Sync)
-            await upAfterGitUpdate(gp.name, ctx, meta, (c) => jobStream(job, c), (m) => jobLog(job, m));
-          } else {
-            const r = await resolveComposeFiles(gp.name);
-            const fileArgs = r.files && r.files.length ? r.files.flatMap(f => ['-f', f]) : ['-f', ctx.server ? path.posix.basename(ctx.composeFile || 'docker-compose.yml') : (ctx.composeFile || 'docker-compose.yml')];
-            const workingDir = r.cwd || ctx.workingDir;
-            jobLog(job, `Running docker compose up -d --build in ${workingDir}...\n`);
-            if (ctx.server) await remoteCompose.runComposeInRemoteDir(ctx.server, workingDir, gp.name, [...fileArgs, 'up', '-d', '--build', '--force-recreate'], (c) => jobStream(job, c));
-            else await dockerService.withServer('local', () => runCompose(gp.name, [...fileArgs, 'up', '-d', '--build', '--force-recreate'], workingDir, (c) => jobStream(job, c)));
-          }
-          // recorded as deployed only after Compose started it
-          if (meta && upd.after) fs.writeFileSync(gitMetaPath(gp.name), JSON.stringify({ ...readGitMeta(gp.name), deployedCommit: upd.after }, null, 2), { mode: 0o600 });
-          setHistoryDeploy(upd.historyId, 'done');
-          setStep(job, 'proj:' + gp.name, 'done');
-          jobLog(job, `✓ [${gp.name}] Sync succeeded\n`);
-        } catch (err) {
-          if (upd) setHistoryDeploy(upd.historyId, 'failed');
-          setStep(job, 'proj:' + gp.name, 'failed');
-          jobLog(job, `✗ [${gp.name}] Failed: ${err.message}\n`);
-        }
-      }
-      job.phase = 'done';
-      job.status = 'done';
-      const skipped = job.steps.filter(st => st.status === 'skipped').map(st => st.id.slice(5));
-      jobLog(job, `\n✓ Global Git Sync finished.${skipped.length ? ` Skipped (the server copy has its own changes - open each and Sync / Force sync): ${skipped.join(', ')}` : ''}\n`);
-      job.finishedAt = Date.now();
-    })();
-
-    res.json({ jobId: job.id, totalProjects: gitProjects.length });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
-
 // Pull & deploy any custom directory path on server where a git repo is located
 router.post('/git-pull-path', async (req, res) => {
   try {
@@ -3884,8 +3375,13 @@ router.post('/git-pull-path', async (req, res) => {
           const targetRef = branch ? `origin/${branch}` : '@{u}';
           // with DockGate's token only origin is fetched: the helper replaces the server's own for that git run (minor 7)
           await gitInDir(server, root, cred ? ['fetch', '--quiet', 'origin'] : ['fetch', '--all', '--quiet'], stream, null, cred);
-          jobLog(job, `$ git -C ${root} reset --hard ${targetRef}\n`);
-          await gitInDir(server, root, ['reset', '--hard', targetRef], stream);
+          // like Force pull in Update from Git: a backup branch and the uncommitted changes first, then the reset; a file
+          // outside Git the reset would write over stops it (Deploy Phase 5)
+          const git = (args) => gitInDir(server, root, args, null, null, cred).then(String);
+          const targetSha = (await git(['rev-parse', `${targetRef}^{commit}`])).trim();
+          jobLog(job, `$ force reset ${root} to ${targetRef} (${targetSha.slice(0, 7)}) - backup first\n`);
+          const r = await GE.forcePull(git, { target: targetSha });
+          if (r.backup) jobLog(job, `Backup: branch ${r.backup.branch}${r.backup.patch ? `, uncommitted changes in ${r.backup.patch}` : ''}\n`);
         } else {
           jobLog(job, `$ git -C ${root} pull\n`);
           await gitInDir(server, root, ['pull'], stream, null, cred);
@@ -3921,103 +3417,6 @@ router.post('/git-pull-path', async (req, res) => {
     res.json({ jobId: job.id, root });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
-
-router.post('/:project/adopt-pull', async (req, res) => {
-  try {
-    const project = req.params.project;
-    if (!validateProjectName(project)) return res.status(400).json({ error: 'Invalid project name' });
-    const ctx = await resolveProjectGitContext(project);
-    if (!ctx || !ctx.isGit) return res.status(400).json({ error: 'Not an external or adopted git checkout' });
-    const server = ctx.server;
-    const root = ctx.repoRoot;
-    const keyId = ctx.keyId || null;
-    const before = (await gitInDir(server, root, ['rev-parse', 'HEAD'], null, keyId)).trim();
-    const src = await gitSourceFor(ctx, engineGitFor(ctx)); // ctx.cred: the token DockGate keeps, for origin's host (Phase 4 review I4)
-    await gitInDir(server, root, adoptFetchArgs(src, ctx.cred), null, keyId, ctx.cred);
-    const targetRef = ctx.branch && ctx.branch !== 'HEAD' ? `origin/${ctx.branch}` : '@{u}';
-    try { await gitInDir(server, root, ['merge', '--ff-only', targetRef], null, keyId); }
-    catch (e) { return res.status(409).json({ error: 'Not a fast-forward - your server checkout has diverged from the remote. Resolve it on the host or use Force Pull.' }); }
-    const after = (await gitInDir(server, root, ['rev-parse', 'HEAD'], null, keyId)).trim();
-    invalidateExternalGit(project);
-    let changed = [], commits = [];
-    if (before !== after) {
-      try { changed = (await gitInDir(server, root, ['diff', '--name-status', before + '..' + after], null, keyId)).trim().split('\n').filter(Boolean).slice(0, 200); } catch (e) { }
-      try {
-        commits = (await gitInDir(server, root, ['log', '--pretty=%h%x09%ad%x09%s', '--date=short', before + '..' + after], null, keyId)).trim().split('\n').filter(Boolean).slice(0, 100)
-          .map(l => { const parts = l.split('\t'); return { hash: parts[0], date: parts[1], subject: parts.slice(2).join('\t') }; });
-      } catch (e) { }
-    }
-    logAction({ req, server: server ? dockerService.getActiveServerId() : 'local', resourceId: project, resourceType: 'compose', resourceName: project, action: 'adopt-pull', details: { fromSHA: before, toSHA: after, files: changed.length } });
-    res.json({ success: true, repoRoot: root, fromSHA: before, toSHA: after, upToDate: before === after, changed, commits });
-  } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
-});
-
-router.post('/:project/adopt-redeploy', async (req, res) => {
-  try {
-    const project = req.params.project;
-    if (!validateProjectName(project)) return res.status(400).json({ error: 'Invalid project name' });
-    const force = !!(req.body && (req.body.force === true || req.body.force === '1'));
-    const ctx = await resolveProjectGitContext(project);
-    if (!ctx || !ctx.isGit) return res.status(400).json({ error: 'Not an external or adopted git checkout' });
-    const r = await resolveComposeFiles(project);
-    const server = ctx.server;
-    const fileArgs = (r.files && r.files.length) ? r.files.flatMap(f => ['-f', f]) : ['-f', ctx.composeFile || 'docker-compose.yml'];
-    const job = {
-      id: crypto.randomBytes(8).toString('hex'), project, status: 'running', phase: 'pull', log: '', error: null, result: null,
-      startedAt: Date.now(), finishedAt: null,
-      steps: [{ id: 'pull', label: force ? 'git reset --hard' : 'git pull --ff-only', status: 'pending' }, { id: 'up', label: 'docker compose up -d --build --force-recreate', status: 'pending' }],
-    };
-    deployJobs.set(job.id, job);
-    runAdoptRedeployJob(job, { server, serverId: dockerService.getActiveServerId(), project, ctx, fileArgs, workingDir: r.cwd || ctx.workingDir, force, reqIp: req.ip });
-    res.json({ jobId: job.id, project });
-  } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
-});
-
-/**
- * The fetch of an adopted checkout: every remote as before, unless DockGate gives the access - then origin (through
- * the https / SSH form gitSourceFor chose), into origin's own refs; the helper never replaces other remotes' (minor 6, 7).
- */
-function adoptFetchArgs(src, cred) {
-  if (src === 'origin' && !cred) return ['fetch', '--all', '--quiet'];
-  return ['fetch', '--quiet', src, '+refs/heads/*:refs/remotes/origin/*'];
-}
-
-async function runAdoptRedeployJob(job, p) {
-  const stream = (c) => jobStream(job, c);
-  try {
-    setStep(job, 'pull', 'running'); job.phase = 'pull';
-    const root = p.ctx.repoRoot;
-    const branch = p.ctx.branch || 'main';
-    const targetRef = branch && branch !== 'HEAD' ? `origin/${branch}` : '@{u}';
-    const src = await gitSourceFor(p.ctx, engineGitFor(p.ctx)); // p.ctx.cred: the token DockGate keeps, for origin's host (Phase 4 review I4)
-    if (p.force) {
-      jobLog(job, '$ git -C ' + root + ' fetch && git reset --hard ' + targetRef);
-      await gitInDir(p.server, root, adoptFetchArgs(src, p.ctx.cred), stream, p.ctx.keyId, p.ctx.cred);
-      await gitInDir(p.server, root, ['reset', '--hard', targetRef], stream, p.ctx.keyId);
-    } else {
-      jobLog(job, '$ git -C ' + root + ' fetch && git merge --ff-only ' + targetRef);
-      await gitInDir(p.server, root, adoptFetchArgs(src, p.ctx.cred), stream, p.ctx.keyId, p.ctx.cred);
-      try { await gitInDir(p.server, root, ['merge', '--ff-only', targetRef], stream, p.ctx.keyId); }
-      catch (e) { throw Object.assign(new Error('Not a fast-forward - the server checkout has diverged. Use ⚠️ Force Pull to reset.'), { statusCode: 409 }); }
-    }
-    setStep(job, 'pull', 'done');
-
-    setStep(job, 'up', 'running'); job.phase = 'up';
-    const upArgs = [...p.fileArgs, 'up', '-d', '--build', '--force-recreate'];
-    jobLog(job, '\n$ docker compose -p ' + p.project + ' ' + upArgs.join(' ') + '\n');
-    if (p.server) await remoteCompose.runComposeInRemoteDir(p.server, p.workingDir, p.project, upArgs, stream);
-    else await runCompose(p.project, upArgs, p.workingDir, stream);
-    setStep(job, 'up', 'done');
-
-    invalidateExternalGit(p.project);
-    job.phase = 'done'; job.status = 'done'; jobLog(job, '\n✓ Done'); job.finishedAt = Date.now();
-    logAction({ sourceIp: p.reqIp, server: p.server ? p.serverId : 'local', resourceId: p.project, resourceType: 'compose', resourceName: p.project, action: 'adopt-redeploy', details: { force: p.force } });
-  } catch (err) {
-    job.status = 'error'; job.phase = 'error'; job.error = (err.message || 'redeploy failed').toString();
-    const r = (job.steps || []).find(s => s.status === 'running'); if (r) r.status = 'failed';
-    jobLog(job, '\n✗ ' + job.error); job.finishedAt = Date.now();
-  }
-}
 
 // Scheduled Git sync (Tools > Schedules): for each DockGate-managed Git stack of one server, ask the remote
 // for the branch head (git ls-remote, with the stack's stored token or key) and redeploy only when it moved

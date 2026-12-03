@@ -16,7 +16,7 @@ A Compose **stack** (project) is a group of containers started from one `docker-
 | **State** | `2/2 running`, `not deployed`, or **Runs on Swarm** for a project moved to Swarm |
 | **Services** | The services in the compose file |
 
-The buttons above the list: **This server / All servers** - *All servers* also lists the projects DockGate keeps on your other servers (from its records, with **Switch to <server>** to work with one), **↻** reloads it, **Git ▾** (shown when there are Git stacks) has **Update all from Git...**: every Git stack of the server is previewed and the ones that can move forward are pulled (the others say why - open them to decide), and **New project** adds a new one.
+The buttons above the list: **This server / All servers** - *All servers* also lists the projects DockGate keeps on your other servers (from its records, with **Switch to <server>** to work with one), **↻** reloads it, **Git ▾** has **Update all from Git...** (every Git stack of the server is previewed; the ones that can move forward are ticked and pulled when you press **Pull selected**, the others say why - open them to decide) and **Pull and deploy a server path...** (a Git checkout in any folder of the server: `git pull`, or `git fetch` + `git reset --hard` with *Force reset* and no backup, then `docker compose up -d --build` if ticked), and **New project** adds a new one.
 
 Click a stack's **name** (or **⋯ > Open the stack**) to open its page. The row's **⋯** keeps only the everyday actions: Up, Restart, Rebuild, Update from Git, Down, Delete.
 
@@ -28,17 +28,17 @@ Click a stack's **name** (or **⋯ > Open the stack**) to open its page. The row
 
 ![Deploys](images/compose-project-deploys.png)
 
-The top bar of the page: **Up**, **Restart**, **Rebuild...**, **Update from Git...** (Git stacks), **Down** and **↻**. **← Stacks** goes back to the list.
+The top bar of the page: **Up**, **Restart**, **Rebuild...**, **Update from Git...** (Git stacks), **Down** and **↻**. **← Projects** goes back to the list.
 
 | Tab | What is there |
 |---|---|
 | **Overview** | Where the stack comes from (Git cloned by DockGate, a Git checkout on the server, an uploaded folder, adopted, written in the editor, or started outside DockGate), its state, folder, compose files and server; the **Git** card (repository, branch, commit, **Update from Git...**, **History**, **Access...**) or **Connect to Git...**; the last deploy; the services |
 | **Services** | Each service: container, image, state, published ports, and **Logs**, **Terminal**, **Open** for its container |
 | **Files** | The project's files (Dockerfile, .env, configs) to open, edit, add and delete, plus **Edit YAML**, **Open folder in Files** and **Terminal in this folder** |
-| **Git** | Git stacks: repository, branch, the deployed commit, **Update from Git...**, **Change branch...**, **Access...**, and the **history** of every update - by hand, by a schedule, a webhook or Update all - with its result, **Undo...** for a Force pull and **Go back...** to the commit before an update. See [Update from Git](#update-from-git) |
+| **Git** | Git stacks: repository, branch, the deployed commit, **Update from Git...**, **Change branch...**, **Access...**, and the **history** of every update - by hand, by Update all, a schedule or a webhook - with its result, **Undo...** for a Force pull and **Go back...** to the commit before an update. See [Update from Git](#update-from-git) |
 | **Deploys** | The Compose deploy history (what changed, **Redeploy this...**) - a deploy recipe that ran `docker compose up` here is in it too, as *deploy recipe* with its name, how it started and its run - and, below it, the **recipe and task runs** of the stack's folder with their logs |
 | **Automation** | **Deploy recipe:** the recipe of the stack's folder, with **Deploy**; when there is none, **Set up auto-deploy** makes one in a click (Git pull -> `docker compose up --build` -> if it fails, back to the commit before) and turns on its webhook. **Deploy on every push:** the recipe's webhook URL and secret for GitHub / GitLab / Bitbucket / CI (or the older simple webhook of a stack cloned by DockGate). **On a schedule:** recipe schedules and Git sync schedules. **Scaling & health**. Works on the local server and on SSH servers |
-| **Settings** | Edit YAML, Update from folder (uploaded stacks), Git (Connect to Git... or Update from Git...), Scaling & health, Move to Swarm, Terminal, Delete the stack |
+| **Settings** | Edit YAML, Files live (Copy to the server now, Move files...), Update from folder (uploaded stacks), Git (Connect to Git... or Update from Git...), Environment, Scaling & health, Move to Swarm, Terminal, Delete the stack |
 
 ## New project
 
@@ -69,7 +69,7 @@ Every new project asks where its files live:
 
 Written in the editor or from a template on an SSH server, the compose file is written into the server's folder and started there - any SSH login works (before 2.93.84 such projects needed a key without a passphrase). **Delete... with files** removes the project folder DockGate made; an adopted folder or `/opt/stacks` itself is never removed.
 
-**Kept in DockGate, copied to the server.** Up, Restart, Rebuild, Pull and an image update first copy what changed (Down, logs and status copy nothing); Git updates pull in DockGate and then copy. Files the server made itself - data, a `.env` created there - are never touched. When a copied file was **changed by hand on the server** (a drift), the action stops and asks: **Overwrite** puts DockGate's version there, **Keep the server's version** copies those files into DockGate first, Cancel changes nothing. A webhook or a schedule never chooses: the run is skipped with the reason until you decide. Edit such a project in its **Files** tab; *Settings > Files live > Copy to the server now* copies without starting anything.
+**Kept in DockGate, copied to the server.** Up, Restart, Rebuild, Pull and an image update first copy what changed (Down, logs and status copy nothing); Git updates pull in DockGate; the files are copied to the server when the update starts the stack again (a files-only update leaves the server copy as it was until the next Up or *Copy to the server now*). Files the server made itself - data, a `.env` created there - are never touched. When a copied file was **changed by hand on the server** (a drift), the action stops and asks: **Overwrite** puts DockGate's version there, **Keep the server's version** copies those files into DockGate first, Cancel changes nothing. A webhook or a schedule never chooses: the run is skipped with the reason until you decide. Edit such a project in its **Files** tab; *Settings > Files live > Copy to the server now* copies without starting anything.
 
 ### Move files
 
@@ -77,11 +77,11 @@ Written in the editor or from a template on an SSH server, the compose file is w
 
 | From | To | What happens |
 |---|---|---|
-| In DockGate (this host) | `/opt/stacks/<name>` | Stops the project, copies its files (with `.git`), copies the data its relative bind mounts left on the host (a throwaway `alpine` container, nothing overwritten), removes the old containers and starts it in the new folder. This repairs a `./data` mount that pointed at an empty folder |
+| In DockGate (this host) | `/opt/stacks/<name>` | Stops the project, copies its files (with `.git`), copies the data its relative bind mounts left on the host (a throwaway `alpine` container, nothing overwritten), removes the old containers and starts it in the new folder if it was running. This repairs a `./data` mount that pointed at an empty folder |
 | On the server (SSH) | In DockGate, copied to the server | Copies the server folder's files (with `.git`) into DockGate, except the folders its bind mounts use - that data stays on the server. At most 5000 files / 200 MB. Nothing restarts |
 | In DockGate, copied to the server | On the server | Copies DockGate's files and `.git` to the server folder (asking first about a drift); Git runs on the server from then on. Nothing restarts |
 
-The old copy is kept aside in DockGate's folder (`.dockgate-moved-<time>`) until the project is deleted. If a move fails before DockGate switches folders, the new folder is removed and the project runs from the old one again. Adopted projects and multi-stack deploys do not move.
+The old copy is kept aside in DockGate's folder (`.dockgate-moved-<time>`) until the project is deleted. If a move fails before DockGate switches folders, the new folder is removed and the project runs from the old one again. Adopted projects, multi-stack deploys, a folder connected with Connect to Git and a folder mounted whole into a container stay where they are.
 
 When a deploy finishes, **Open the project** in its log window opens the project's page.
 
@@ -100,7 +100,7 @@ When a deploy or **Rebuild...** builds images, you can tick:
 
 ## Actions
 
-On the stack's page (and Up / Restart / Rebuild / Git sync / Down / Delete also in the row's ⋯):
+On the stack's page (and Up / Restart / Rebuild / Update from Git / Down / Delete also in the row's ⋯):
 
 | Action | What it does |
 |---|---|
@@ -115,13 +115,13 @@ On the stack's page (and Up / Restart / Rebuild / Git sync / Down / Delete also 
 | **Update from folder...** | Upload a new version of a folder-deployed stack |
 | **Connect to Git...** | A stack uploaded as files becomes a Git checkout in the same folder, with a compare first and a backup - see [Connect to Git](git-connect.md) |
 | **Update from Git...** | Preview what is new in Git, then Pull or Force pull, change the branch, and start the stack again if you choose - see [Update from Git](#update-from-git) |
-| **Git access...** | How DockGate reaches the repository of a stack it did not clone (adopted, or found by its containers): **the server's own git setup** (the SSH user's key or credential helper - the default), an **access token** (HTTPS; stored encrypted, never written into the repository) or an **SSH key** from Servers > SSH keys (add its public key to the repository's Deploy keys). **Test** asks the repository for its branches. Pull, Sync and Pull every stack use it; an SSH remote is reached over HTTPS for a token, an HTTPS one over SSH for a key |
+| **Access...** (Git card, Git tab) | How DockGate reaches the repository of a stack it did not clone (adopted, or found by its containers): **the server's own git setup** (the SSH user's key or credential helper - the default), an **access token** (HTTPS; stored encrypted, never written into the repository) or an **SSH key** from Servers > SSH keys (add its public key to the repository's Deploy keys). **Test** asks the repository for its branches. Update from Git, Update all from Git, the update badge, the stack's webhook and Git sync schedules use it; an SSH remote is reached over HTTPS for a token, an HTTPS one over SSH for a key |
 | **Move to Swarm...** / **Move back to Compose...** | See [Swarm > Stacks and Migrate](swarm-stacks-and-migrate.md) |
 | **Delete stack...** | Stops and removes the containers and untracks the project. Optionally also removes the project files. For an adopted project the folder is never deleted |
 
-A Git stack with new commits on the remote shows a blue **UPDATE** badge: click it to see them in **Update from Git**.
+A Git stack with new commits on the remote shows a blue **UPDATE** badge: click it to see them in **Update from Git**. After an update without a start the badge reads **NOT STARTED**: the newest commit is in the folder, the stack still runs the old one - **Up** or **Rebuild** starts it.
 
-**Auto-deploy webhook**: the page of a Git stack cloned by DockGate shows a webhook **URL and secret** under **Automation**. Put the secret in the provider's secret field - GitHub / Gitea sign the push with it (content type JSON or form), GitLab sends it as its token, Bitbucket signs, CI sends `Authorization: Bearer <secret>` - so the secret never travels in the URL. Only a push to the stack's branch deploys - the branch it was deployed from, or the repository's default branch the checkout is on; pings, other events and other branches are answered and ignored, a wrong signature is refused, and a delivery the provider sends again (a redelivery) deploys once. **New secret...** makes another secret: the old one stops working at once, the repository's webhook needs the new one. An older setup with `?key=<secret>` in the URL still works for now but is deprecated (the URL with the secret lands in logs) - change it to the signed setup. When the stack's folder has a **deploy recipe**, this webhook and the **Git sync schedules** run the recipe (with its checks and going back on failure) instead of the simple redeploy. It only works when DockGate has a public address the Git host can reach.
+**Auto-deploy webhook**: the page of a Git stack cloned by DockGate shows a webhook **URL and secret** under **Automation**. Put the secret in the provider's secret field - GitHub / Gitea sign the push with it (content type JSON or form), GitLab sends it as its token, Bitbucket signs, CI sends `Authorization: Bearer <secret>` - so the secret never travels in the URL. Only a push to the stack's branch deploys - the branch it was deployed from, or the repository's default branch the checkout is on; pings, other events and other branches are answered and ignored, a wrong signature is refused, and a delivery the provider sends again (a redelivery) deploys once. **New secret...** makes another secret: the old one stops working at once, the repository's webhook needs the new one. An older setup with `?key=<secret>` in the URL still works for now but is deprecated (the URL with the secret lands in logs) - change it to the signed setup. When the stack's folder has a **deploy recipe**, this webhook and the **Git sync schedules** run the recipe (with its checks and going back on failure) instead of the simple redeploy - not for a project kept in DockGate and copied to the server: it always gets the simple redeploy. It only works when DockGate has a public address the Git host can reach.
 
 **Access tokens** of private repositories are kept encrypted in DockGate's database (Git > Access) and given to git by DockGate's credential helper for each fetch - never written into a project's record, a checkout's `.git/config` (where a login on the server or the project's containers could read them) or a command line (which every user of a server sees in `ps`; on an SSH server the token reaches git on the command's input). A token is used for the host of its repository only: a project deleted and deployed again under its name from another Git host never gets it, and deleting a project removes its token. A token typed into the repository URL (`https://user:token@host/...`) is taken out of it the same way; a token is sent over `https://` only. Update from Git, the update badge, the stacks of a plan, **Pull at a path** and every git of a **Tasks** run or recipe (a Git pull step, `make deploy`, a `deploy.sh`) all get it - a run reads it from a file of its own, not from its environment; a folder connected to Git from Tasks keeps its token under that folder. A user name in the repository URL (`https://bob@bitbucket.org/...`) is kept and sent with the token. A script of **Server Console > Scripts** runs on the server by itself and uses the server's own access: give the server an SSH deploy key, or deploy with a recipe. Tokens of projects deployed by older versions are moved there on the first start; a checkout on an SSH server is cleaned on its next update (credentials in a checkout that are not the saved token are left where they are). The saved files of the deploy history (the `.env` included) are encrypted too; the copy of the database made before that, `data/backups/docker-panel-before-history-encryption.db`, still holds them in plain text - delete it once the new version runs well.
 
@@ -142,15 +142,15 @@ Then you choose:
 | **Pull** | Moves the copy forward to the new commit. Nothing is lost. Greyed out, with the reason, when it is not possible: the copy has commits of its own, or a file changed here is also changed by the update |
 | **Force pull...** | Makes the copy exactly the repository's commit. Before that DockGate keeps a backup: a branch `dockgate-backup-<date>-<time>` at the old commit, and the uncommitted changes as a patch inside `.git`. The confirmation lists what is replaced. **Undo...** in the **Git** tab brings it all back |
 | **Branch** + **Preview this branch** | Shows what changing to another branch would do; **Change branch** (or **Force change branch...**) then switches the copy and DockGate remembers the branch |
-| **Start the stack again after the update** | Runs `docker compose up -d --build` after the files changed. The commit counts as *deployed* only when that start worked; without it the files are updated and the containers keep running the old code |
+| **Start the stack again after the update** | Runs `docker compose up -d --build --force-recreate` after the files changed. The commit counts as *deployed* only when that start worked; without it the files are updated and the containers keep running the old code |
 
-**Go back...** in the history previews going back to the commit before an update and does it as a force (with a backup). After a Go back or an **Undo...** the stack is **held** there: schedules, webhooks and Update all leave it (the Git tab says so) until you update it in **Update from Git**.
+**Go back...** in the history previews going back to the commit before an update and does it as a force (with a backup). After a Go back or an **Undo...** the stack is **held** there: schedules, webhooks, Update all and a deploy recipe run by its webhook, CI or schedule leave it (the Git tab says so) until you update it in **Update from Git**. A recipe you run by hand (**Deploy**) still runs.
 
 A `git pull` or commit made by hand over SSH shows in the history as **Changed outside DockGate** (from -> to), noted before the next update. A file you kept from the server when the folder was connected (*Connect to Git*) reads **kept from the server when it was connected** in the window, so a refused Pull is never a surprise.
 
 Files outside Git are never deleted or overwritten - not by Pull, not by Force pull. An update that would write over such a file is refused until you move it away.
 
-**Schedules, webhooks and Update all never force.** When a copy has its own changes they skip it, write it to the history as *skipped* with the reason, and a scheduled Git sync reports it as needing attention. Open the stack and decide in **Update from Git**.
+**Schedules, webhooks and Update all never force.** When a copy has its own changes a schedule or a webhook skips it, writes it to the history as *skipped* with the reason, and a scheduled Git sync reports it as needing attention; Update all shows it (and a held stack) as *blocked* with the reason. Open the stack and decide in **Update from Git**.
 
 ## Good to know
 
@@ -165,9 +165,9 @@ Files outside Git are never deleted or overwritten - not by Pull, not by Force p
 | You see | Why | What to do |
 |---|---|---|
 | `Invalid project name (only a-z, 0-9, _, -)` | Uppercase letters, spaces or dots in the name | e.g. `my-app` |
-| Pull / Sync: `could not read Username for 'https://github.com'` | A private repository over HTTPS, and git has no access token | **Git > Access...** on the stack's page: paste an access token (or choose an SSH key) and **Test** |
-| Pull / Sync: `Permission denied (publickey)` | The server's SSH key is not accepted for the repository | **Git > Access...**: choose an SSH key and add its public key to the repository's Deploy keys - or use an access token |
-| Pull / Sync: `The repository refused the access token` | The token is wrong, expired, or can not read this repository | Paste a new token in **Git > Access...** |
+| Update from Git: `could not read Username for 'https://github.com'` | A private repository over HTTPS, and git has no access token | **Git > Access...** on the stack's page: paste an access token (or choose an SSH key) and **Test** |
+| Update from Git: `Permission denied (publickey)` | The server's SSH key is not accepted for the repository | **Git > Access...**: choose an SSH key and add its public key to the repository's Deploy keys - or use an access token |
+| Update from Git: `The repository refused the access token` | The token is wrong, expired, or can not read this repository | Paste a new token in **Git > Access...** |
 | `A different project named "<name>" already exists - rename this one.` | The name is taken on this server | Choose another name |
 | `Invalid compose file: ...` | The YAML does not parse, or Compose refuses it | Fix the line shown in the message |
 | `No docker-compose.yml (or compose.yaml) found in the folder` | Upload a folder without a compose file | Add one at the top of the folder |
@@ -181,7 +181,7 @@ Files outside Git are never deleted or overwritten - not by Pull, not by Force p
 | `The checkout changed since the preview - preview again` | Something changed the copy after the window showed it | Close and open **Update from Git** again |
 | `The repository has no branch "<name>"` | A typo, or the branch was deleted | Check the branch name |
 | `This folder is not the top of its Git checkout ...` | The stack's folder is inside another repository | Connect the stack's own folder to Git, or adopt the right folder |
-| `Adopt-from-server needs a remote SSH server active (the compose files live on the server).` | Adopt on *Local* | Pick a remote server in **SERVERS ▾** |
+| `Adopt on this host looks inside /opt/stacks only` | The folder is outside `/opt/stacks` (the host folder DockGate's container sees) | Move it into `/opt/stacks`, or add the machine as an SSH server |
 | `Remote deploy needs a remote SSH server active in the header.` | The server was switched meanwhile | Pick the server again |
 | `Switch to the server this project was deployed to, then update.` | Update from folder on another server | Pick that server |
 | `This project was adopted in place - DockGate never re-uploads or cleans an adopted folder. ...` | Update from folder on an adopted project | Edit the files on the server, then **Up** |

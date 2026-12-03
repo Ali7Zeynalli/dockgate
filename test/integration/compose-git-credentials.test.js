@@ -310,3 +310,35 @@ test('minor 4 + 10: credentials of an http record are not shown; an ssh URL with
   await deployGit('puser', { repoUrl: `https://bob@${host}/r.git` });
   assert.strictEqual(origin(path.join(STACKS, 'puser')), `https://bob@${host}/r.git`, 'the user name is kept');
 });
+
+test('a held stack: a recipe run by its webhook or schedule does not pull it; a run by hand does', async () => {
+  const { stmts } = require('../../server/db');
+  const R = require('../../server/task-recipes'), TK = require('../../server/tasks');
+  const dir = path.join(STACKS, 'pctl');
+  const before = head(dir);
+  stmts.setGitHold.run('local', 'pctl', before, 'Go back', Date.now());
+  push('v-held\n');
+  const rec = R.save('local', dir, { name: 'Held', steps: [{ type: 'git_pull' }], settings: { notify: { fail: false } } });
+  const out = await R.run(rec.id, { trigger: 'webhook:github' });
+  assert.strictEqual(out.held, true, JSON.stringify(out));
+  assert.match(out.message, /Held at/);
+  assert.strictEqual(head(dir), before);
+  const { id } = await R.run(rec.id, { trigger: 'manual' });
+  let r; for (let i = 0; i < 300; i++) { r = TK.runLog(id); if (r.status !== 'running') break; await new Promise(x => setTimeout(x, 50)); }
+  assert.strictEqual(r.status, 'ok', r.text);
+  assert.notStrictEqual(head(dir), before);
+  stmts.clearGitHold.run('local', 'pctl');
+});
+
+test('Pull and deploy a server path with Force reset keeps a backup first (branch + the uncommitted changes)', async () => {
+  const dir = path.join(STACKS, 'pctl');
+  push('v-path\n');
+  fs.writeFileSync(path.join(dir, 'app.txt'), 'changed by hand on the server\n');
+  const r = await request(app).post(api('git-pull-path')).send({ targetPath: dir, force: true, up: false });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  const job = await waitJob(r.body.jobId);
+  assert.strictEqual(job.status, 'done', job.log);
+  assert.match(job.log, /Backup: branch dockgate-backup-/);
+  assert.ok(sh(dir, "git branch --list 'dockgate-backup-*'"), 'a backup branch was made');
+  assert.match(job.log, /uncommitted changes in /, 'the change made by hand was saved');
+});

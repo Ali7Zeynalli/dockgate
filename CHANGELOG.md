@@ -2,6 +2,30 @@
 
 ---
 
+## [2.93.124] - 2026-12-03
+
+### Fixed
+- **A held stack stays where it was put back.** After a Go back or an Undo, **Update all from Git** shows the stack as blocked (*Held at …*) instead of pulling it and ending the hold, and a deploy recipe run by its webhook, CI or a schedule leaves it too (the webhook answers `held`; a Redeliver after the hold ends deploys). A recipe run by hand still runs; **Update from Git** of the stack moves it on as before.
+- **Update all is written as Update all** in a stack's Git history (it read "by hand").
+- **Undo of a Connect to Git also removes the access token** the connect kept in DockGate.
+- **Pull and deploy a server path with Force reset keeps a backup first**, like Force pull: a `dockgate-backup-…` branch and the uncommitted changes as a patch; a file outside Git the reset would write over stops it.
+
+---
+
+## [2.93.123] - 2026-12-03
+
+### Fixed
+- **Deploy guides and texts match what DockGate does** (Deploy Phase 5): Projects, Update from Git, Access..., the update badge (**NOT STARTED** too), Move files, Files live, the stack webhook, Connect to Git (where it is, the token kept encrypted in DockGate - never in `.git/config`, what a kept file means, **Redeploy now**) and the Git parts of Tasks. The removed "Git sync" / "Pull every stack" wording is gone from the pages and the guide; the Git menu's **Pull and deploy a server path...** is explained.
+
+---
+
+## [2.93.122] - 2026-12-03
+
+### Removed
+- **Older Git and Compose API routes nothing in DockGate calls any more** (Deploy Phase 5): `POST /api/compose/deploy-git` and `/deploy-git-scan` (replaced by `/deploy-git-prepare`), `/:project/redeploy-prepare`, `/:project/adopt-pull` and `/:project/adopt-redeploy` (replaced by Update from Git), `GET /:project/git-detect`, `POST /git-pull-all` and `/git-sync-all` (replaced by **Update all from Git...**), and `POST /:project/update-service` (replaced by the image **Update** with its rollback). A script that called one of them gets 404. The code only they used goes too.
+
+---
+
 ## [2.93.121] - 2026-12-03
 
 ### Fixed

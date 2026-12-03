@@ -59,7 +59,7 @@ Router.register('compose', async (content, params = {}) => {
     if (cur.managed && (cur.ownKey || cur.ownToken)) return showModal(`Git access - ${escapeHtml(project)}`, `<p class="text-sm">DockGate cloned this stack and uses the ${cur.ownKey ? 'SSH key' : 'access token'} it was cloned with.</p>`, [{ label: 'Close', className: 'btn btn-secondary' }]);
     const opt = (v, l, d) => `<label class="ui-choice-opt" style="display:flex;gap:8px;align-items:flex-start;margin-bottom:6px"><input type="radio" name="ga-m" value="${v}" ${cur.method === v ? 'checked' : ''}> <span><b>${l}</b><div class="ui-sub">${d}</div></span></label>`;
     UI.dialog({ title: `Git access - ${escapeHtml(project)}`, saveLabel: 'Save', wide: true,
-      body: `<div class="ui-sub" style="margin-bottom:8px">Repository <span class="td-mono">${escapeHtml(cur.repoUrl || '-')}</span>${cur.branch ? `, branch <span class="td-mono">${escapeHtml(cur.branch)}</span>` : ''}. Used by Pull, Sync and Pull every stack.</div>
+      body: `<div class="ui-sub" style="margin-bottom:8px">Repository <span class="td-mono">${escapeHtml(cur.repoUrl || '-')}</span>${cur.branch ? `, branch <span class="td-mono">${escapeHtml(cur.branch)}</span>` : ''}. Used by Update from Git, Update all, the update badge, the webhook and schedules.</div>
         ${opt('server', "The server's own git setup", "The SSH user's key or credential helper on the server - what you set up there yourself. Works for public repositories.")}
         ${opt('token', 'Access token (HTTPS)', 'A GitHub / GitLab / Bitbucket token with read access to the repository. Stored encrypted in DockGate; never written into the repository.')}
         <div data-ga="token" style="margin:0 0 10px 26px"><input class="input" type="password" id="ga-token" autocomplete="off" placeholder="${cur.hasToken ? '•••••••• saved - type to replace' : 'ghp_... / glpat-...'}"></div>
@@ -82,7 +82,7 @@ Router.register('compose', async (content, params = {}) => {
       onSave: async (ov) => {
         const m = (ov.querySelector('input[name=ga-m]:checked') || {}).value;
         await API.put(`/compose/${encodeURIComponent(project)}/git-access`, { method: m, token: (ov.querySelector('#ga-token') || {}).value || '', keyId: (ov.querySelector('#ga-key') || {}).value || '' });
-        showToast(m === 'server' ? "Saved - the server's own git setup is used" : 'Saved - Pull and Sync use it from now on', 'success');
+        showToast(m === 'server' ? "Saved - the server's own git setup is used" : 'Saved - Git updates use it from now on', 'success');
       } });
   }
 
@@ -316,7 +316,7 @@ Router.register('compose', async (content, params = {}) => {
       });
       body.innerHTML = `${card('Git', `${row('Repository', `<span class="td-mono">${escapeHtml(git.repoUrl || '-')}</span>`)}${row('Branch', escapeHtml(git.branch || '(the repository\'s default)'))}${row('Deployed commit', `<span class="td-mono">${escapeHtml(String(git.deployedCommit || '-').slice(0, 12))}</span>`)}
           <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">${UI.btn('Update from Git...', `data-git-update="${n}"`, 'btn-primary')} ${UI.btn('Change branch...', 'data-gw-branch')} ${UI.btn('Access...', `data-git-access="${n}"`)}</div>`)}
-        ${hold ? `<div class="insight-card warning" style="margin-top:12px">Held at <span class="td-mono">${escapeHtml(String(hold.commit).slice(0, 7))}</span> after ${escapeHtml(hold.reason || 'a change by hand')} (${escapeHtml(formatTime(new Date(hold.at).toISOString()))}) - schedules, webhooks and Update all leave it here. <b>Update from Git...</b> moves it on.</div>` : ''}
+        ${hold ? `<div class="insight-card warning" style="margin-top:12px">Held at <span class="td-mono">${escapeHtml(String(hold.commit).slice(0, 7))}</span> after ${escapeHtml(hold.reason || 'a change by hand')} (${escapeHtml(formatTime(new Date(hold.at).toISOString()))}) - schedules, webhooks, Update all and deploy recipes run by their webhook or schedule leave it here. <b>Update from Git...</b> moves it on.</div>` : ''}
         <div style="margin-top:12px">${card('History', UI.table([{ label: 'When' }, { label: 'Update' }, { label: 'Result' }, { label: 'By' }, { label: '', align: 'right' }], rows, { empty: 'No updates yet - every Pull, Force pull, branch change, go back and undo is listed here.', minWidth: 720 }))}</div>`;
       const opts = { openLog: openDeployLog, onDone: render };
       body.querySelector('[data-gw-branch]').onclick = () => window.GitWindow.open(name, { ...opts, focusBranch: true });
@@ -379,7 +379,7 @@ Router.register('compose', async (content, params = {}) => {
         ${card('Deploy recipe', rec == null ? '<div class="ui-sub">The folder of this stack is not known.</div>'
           : rec.length ? `${rec.map(r => `<div style="display:flex;gap:8px;align-items:center;padding:4px 0"><b style="flex:1">${escapeHtml(r.name)}</b><span class="ui-sub">${(r.steps || []).length} step(s)${r.hook ? ', webhook' : ''}${r.schedule ? ', scheduled' : ''}</span>${UI.btn('Deploy', `data-cp-rrun="${r.id}"`, 'btn-xs btn-primary')}</div>`).join('')}<div class="ui-sub" style="margin-top:6px">Steps, checks, going back when a deploy fails, a webhook for GitHub / GitLab / Bitbucket, a schedule.</div><div style="margin-top:8px">${UI.btn('Edit in Tasks', 'data-cp-tasks')}</div>`
           : `<div class="ui-sub">One way to deploy this stack, by hand, on every push or on a schedule: ${isGit ? 'Git pull -> ' : ''}docker compose up --build${isGit ? ' -> if it fails, back to the commit before' : ''}. Add a URL check and more steps in Tasks.</div><div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${UI.btn(isGit ? 'Set up auto-deploy' : 'Set up a deploy recipe', 'data-cp-quick', 'btn-primary')} ${UI.btn('Open Tasks', 'data-cp-tasks')}</div>`)}
-        ${card('Deploy on every push', hooked ? `<div class="ui-sub">The recipe <b>${escapeHtml(hooked.name)}</b> deploys on every push${hooked.hookBranch ? ` to <b>${escapeHtml(hooked.hookBranch)}</b>` : ''} - with its checks and going back on failure.</div><div style="margin-top:8px">${UI.btn('Webhook URL and secret...', `data-cp-hookinfo="${hooked.id}"`)}</div>${hook ? '<div class="ui-sub" style="margin-top:8px">The older stack webhook below still works; use one of them in the repository, not both.</div>' : ''}`
+        ${card('Deploy on every push', hooked ? `<div class="ui-sub">The recipe <b>${escapeHtml(hooked.name)}</b> deploys on every push${hooked.hookBranch ? ` to <b>${escapeHtml(hooked.hookBranch)}</b>` : ''} - with its checks and going back on failure.</div><div style="margin-top:8px">${UI.btn('Webhook URL and secret...', `data-cp-hookinfo="${hooked.id}"`)}</div>${hook ? '<div class="ui-sub" style="margin-top:8px">The older stack webhook also still works, if the repository uses it; use one of them, not both.</div>' : ''}`
           : hook ? `<div class="ui-sub"><b>Simple webhook</b> of a stack cloned by DockGate: a push to <b>${escapeHtml(git.branch || 'the branch')}</b> pulls and redeploys, with no checks. For checks and going back on failure, set up a recipe (left) and use its webhook instead.</div>
             <div class="ui-sub" style="margin-top:6px"><b>GitHub / Gitea:</b> the secret below, event <i>push</i> (content type JSON or form). <b>GitLab:</b> the secret as token. <b>Bitbucket:</b> the secret. <b>CI:</b> <span class="td-mono">Authorization: Bearer &lt;secret&gt;</span>. Only pushes to <b>${escapeHtml(git.branch || 'the branch')}</b> deploy.</div>
             <label class="ui-field" style="margin-top:6px"><span class="ui-label">URL</span><input class="input td-mono" readonly data-cp-ro value="${escapeHtml(hook)}"></label>
@@ -475,7 +475,7 @@ Router.register('compose', async (content, params = {}) => {
       const hereProjects = (projects || []).filter(p => !p.otherServer); // the header counts this server's stacks only
       const gitProjects = hereProjects.filter(p => p.isGit || p.deploySource === 'git');
       content.innerHTML = `
-        ${UI.header('Projects', `${hereProjects.length} Compose project${hereProjects.length === 1 ? '' : 's'} on this server${gitProjects.length ? `, ${gitProjects.length} from Git` : ''}. Open a stack's ⋯ menu for its files, YAML, terminal and Git actions.`,
+        ${UI.header('Projects', `${hereProjects.length} Compose project${hereProjects.length === 1 ? '' : 's'} on this server${gitProjects.length ? `, ${gitProjects.length} from Git` : ''}. Click a stack to open its files, YAML, terminal and Git; its ⋯ menu has Up, Restart, Rebuild, Update from Git, Down and Delete.`,
           `<select class="input input-sm" id="compose-server-filter" aria-label="Server" title="Which server's projects" style="width:auto"><option value="this"${serverFilter === 'this' ? ' selected' : ''}>This server</option><option value="all"${serverFilter === 'all' ? ' selected' : ''}>All servers</option></select>
            <button class="btn btn-secondary btn-sm" id="compose-refresh" title="Refresh">${Icons.refresh}</button>
            <button class="btn btn-secondary btn-sm" id="compose-bulk-delete" style="display:none;color:var(--danger)">${Icons.trash} Delete <span id="bulk-count">0</span>...</button>
@@ -776,7 +776,7 @@ Router.register('compose', async (content, params = {}) => {
         render();
       } catch (e) {
         if (e.data?.projectExists || /already exists/i.test(e.message)) {
-          showConfirm('Project Already Exists', `Project "<strong>${escapeHtml(project)}</strong>" is already registered in DockGate.<br><br>Would you like to <strong>Sync &amp; Deploy</strong> the latest code from Git now?`, async () => {
+          showConfirm('Project Already Exists', `Project "<strong>${escapeHtml(project)}</strong>" is already registered in DockGate.<br><br>Pull the newest commit of this project and start it again now?`, async () => {
             m.close();
             try {
               const r = await API.post(`/compose/${project}/git-sync`, {});

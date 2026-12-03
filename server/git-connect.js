@@ -133,7 +133,7 @@ function splitZ(out) { return out.split('\0').filter(Boolean); }
 async function compare(t, a, branchIn, { composeRel = '' } = {}) {
   await sweep();
   const auth = normAuth(a); const branch = checkBranch(branchIn);
-  if (await gitRoot(t)) throw err('This folder is a Git checkout already - use Pull / Sync on it');
+  if (await gitRoot(t)) throw err('This folder is a Git checkout already - use Update from Git on it');
   if (!(await gitInstalled(t))) throw err('git is not installed on this server');
   const mk = await t.sh('mktemp -d /tmp/dg-gitconnect-XXXXXX');
   if (mk.code !== 0) throw fail(mk, 'Making a temporary folder');
@@ -319,6 +319,9 @@ async function undo(backupId) {
     if (entry.kind === 'connect') await rollbackConnect(t, entry);
     else { await t.sh('rm -rf .git'); if (entry.createdGitignore) await t.sh('rm -f .gitignore'); }
     markUndone(entry.id);
+    // the access token the connect kept (keepAccess) goes too: the folder is no checkout of that repository any more
+    try { require('./git-access').remove(entry.serverId, entry.project || `dir:${entry.dir}`); }
+    catch (e) { console.warn('[git-connect]', `the access token of ${entry.project || entry.dir} was not removed: ${e.message}`); }
     return { undone: true, dir: t.dir, server: t.serverId, restored: entry.overwritten.length, removed: entry.added.length };
   });
 }

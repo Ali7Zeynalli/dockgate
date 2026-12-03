@@ -216,40 +216,7 @@ test('sync, connected project: a diverged checkout stops Sync - no automatic res
   assert.strictEqual(fs.readFileSync(path.join(p.dir, '.env'), 'utf8'), 'SECRET=keep-me\n', '.env kept');
 });
 
-test('sync all: a clean project is updated, a diverged one is skipped with the reason and left as it is', async () => {
-  const clean = managedGitProject('all1');
-  const c2 = clean.push('v2\n');
-  const div = connectedGitProject('all2');
-  div.push('v2\n');
-  fs.writeFileSync(path.join(div.dir, 'local.txt'), 'x'); sh(div.dir, `${G} add local.txt && ${G} commit -qm 'made on the server'`);
-  const mine = div.head();
-  const r = await request(app).post('/api/compose/git-sync-all').send({});
-  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
-  const job = await waitJob(r.body.jobId);
-  assert.strictEqual(clean.head(), c2, 'the clean one moved');
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(clean.dir, '.dockgate-git.json'), 'utf8')).deployedCommit, clean.c1, 'compose failed here: not recorded as deployed');
-  assert.strictEqual(div.head(), mine, 'the diverged one did not');
-  assert.doesNotMatch(job.log, /reset --hard/);
-  const step = job.steps.find(s => s.id === 'proj:all2');
-  assert.strictEqual(step.status, 'skipped', JSON.stringify(job.steps));
-  assert.match(job.log, /\[all2\] skipped: .*commit the repository does not have/);
-});
-
 // ---------------------------------------------------------------- task 4: Sync all / Pull all only on their server
-test('sync all / pull all with another server in the header do not touch this host\'s projects', async () => {
-  const p = managedGitProject('scope1');
-  p.push('v2\n');
-  dockerService.setActiveServer('srvb');
-  remoteActive = true;
-  try {
-    for (const route of ['/git-sync-all', '/git-pull-all']) {
-      const r = await request(app).post('/api/compose' + route).send({});
-      if (r.status === 200 && r.body.jobId) await waitJob(r.body.jobId);
-      assert.strictEqual(p.head(), p.c1, `${route}: the local project was not updated from server B's list (${r.status} ${JSON.stringify(r.body).slice(0, 200)})`);
-    }
-  } finally { dockerService.setActiveServer('local'); }
-});
-
 // ---------------------------------------------------------------- task 5: the two suspected bugs
 test('remote Git deploy: the plan\'s absolute compose path (what the scan returns) runs Compose in the clone folder', async () => {
   remoteActive = true;
@@ -315,7 +282,7 @@ test('first deploy, several stacks: a stack named like an existing project is re
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(other, '.dockgate-deploy.json'), 'utf8')).workingDir, '/x', 'its record is not rewritten');
 });
 
-test('sync and sync all, remote Git project with several stacks: every stack is started in its own folder', async () => {
+test('sync, remote Git project with several stacks: every stack is started in its own folder', async () => {
   const root = '/home/deploy/.dockgate/projects/rp1';
   project('rp1', {
     '.dockgate-git.json': JSON.stringify({ repoUrl: 'https://example.invalid/r.git', branch: 'main', serverId: 'srvb', deployMode: 'remote', remotePath: root, composeFile: 'deploy/docker-compose.yml', deployedCommit: '', plan: { createNets: [], stacks: [{ name: 'rp1', composeFile: 'deploy/docker-compose.yml', services: [] }, { name: 'rp1-worker', composeFile: 'worker/compose.yml', services: [] }] } }),
@@ -329,9 +296,5 @@ test('sync and sync all, remote Git project with several stacks: every stack is 
   try {
     await syncJob('rp1');
     assert.deepStrictEqual(calls, [`rp1@${root}/deploy -f docker-compose.yml`, `rp1-worker@${root}/worker -f compose.yml`], 'Sync');
-    calls.length = 0;
-    const r = await request(app).post('/api/compose/git-sync-all').send({});
-    await waitJob(r.body.jobId);
-    assert.deepStrictEqual(calls.filter(c => c.startsWith('rp1')), [`rp1@${root}/deploy -f docker-compose.yml`, `rp1-worker@${root}/worker -f compose.yml`], 'Sync all');
   } finally { remoteCompose.runComposeInRemoteDir = orig; dockerService.setActiveServer('local'); }
 });
