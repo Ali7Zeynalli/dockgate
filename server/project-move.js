@@ -43,9 +43,11 @@ function setAside(dir, stamp = Date.now()) {
 }
 
 /**
- * The bind-mount sources of a compose config (`compose config --format json`, warnings before the JSON allowed)
- * that lie inside `root`, relative to it, sorted. Named volumes, paths outside and `root` itself are left out.
- * Throws 400 when the config can not be read (a move must not guess which folders hold data).
+ * The live data of a project folder by its compose config (`compose config --format json`, warnings before the JSON
+ * allowed): { data, rootMounted }. data = the writable bind-mount sources inside `root`, relative to it, sorted -
+ * folders and single files alike (an acme.json or app.db a container writes); a read-only mount is config and not
+ * listed. rootMounted = the whole folder is mounted writable (its files are what a container writes).
+ * Throws 400 when the config can not be read (a move must not guess which files hold data).
  */
 function bindSourcesUnder(configJson, root) {
   let cfg = configJson;
@@ -55,14 +57,16 @@ function bindSourcesUnder(configJson, root) {
   }
   const base = String(root).replace(/\/+$/, '');
   const out = new Set();
+  let rootMounted = false;
   for (const svc of Object.values((cfg && cfg.services) || {})) {
     for (const v of (svc && svc.volumes) || []) {
-      if (!v || v.type !== 'bind' || typeof v.source !== 'string') continue;
+      if (!v || v.type !== 'bind' || typeof v.source !== 'string' || v.read_only) continue;
       const src = v.source.replace(/\/+$/, '');
-      if (src.startsWith(base + '/')) out.add(src.slice(base.length + 1));
+      if (src === base) rootMounted = true;
+      else if (src.startsWith(base + '/')) out.add(src.slice(base.length + 1));
     }
   }
-  return [...out].sort();
+  return { data: [...out].sort(), rootMounted };
 }
 
 module.exports = { hostDataCopyArgs, movableEntries, copyEntries, setAside, bindSourcesUnder };

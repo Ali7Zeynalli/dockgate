@@ -35,6 +35,7 @@ composeRoutes.mirrorAdapterFor = (server, root) => M.fsAdapter(serverDir(root));
 const app = express();
 app.use(express.json());
 app.use('/api/compose', composeRoutes);
+app.use('/api/git-connect', require('../../server/routes/git-connect'));
 
 async function waitJob(id) {
   for (let i = 0; i < 200; i++) {
@@ -263,20 +264,30 @@ composeRoutes.moveRemoteList = async (server, root) => {
   return out;
 };
 
-test('bindSourcesUnder: only bind mounts inside the project folder, relative to it', () => {
+test('bindSourcesUnder: the writable bind mounts inside the project folder are its data (folders and single files); read-only ones are config; the whole folder mounted is flagged', () => {
   const cfg = { services: { db: { volumes: [{ type: 'bind', source: '/srv/p/data', target: '/x' }, { type: 'volume', source: 'pg', target: '/y' }] },
-    web: { volumes: [{ type: 'bind', source: '/srv/p/nginx.conf', target: '/z' }, { type: 'bind', source: '/etc/hosts', target: '/h' }, { type: 'bind', source: '/srv/p', target: '/app' }] } } };
-  assert.deepStrictEqual(PM.bindSourcesUnder(JSON.stringify(cfg), '/srv/p'), ['data', 'nginx.conf']);
+    web: { volumes: [{ type: 'bind', source: '/srv/p/acme.json', target: '/z' }, { type: 'bind', source: '/etc/hosts', target: '/h' }, { type: 'bind', source: '/srv/p/conf.d', target: '/c', read_only: true }] } } };
+  assert.deepStrictEqual({ ...PM.bindSourcesUnder(JSON.stringify(cfg), '/srv/p') }, { data: ['acme.json', 'data'], rootMounted: false });
+  cfg.services.app = { volumes: [{ type: 'bind', source: '/srv/p', target: '/var/www' }] };
+  assert.strictEqual(PM.bindSourcesUnder(cfg, '/srv/p').rootMounted, true);
 });
 
-test('move: an SSH server project to DockGate - code and .git come over, the data folder of a bind mount stays on the server', async () => {
+/** Files on the fake server folder `remote`. */
+function serverFiles(remote, files) {
+  const there = serverDir(remote);
+  for (const [rel, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(there, rel)), { recursive: true }); fs.writeFileSync(path.join(there, rel), text); }
+  return there;
+}
+
+test('move: an SSH server project to DockGate - code, .git and read-only config come over; writable bind-mount data (folders, single files) stays on the server', async () => {
   dockerService.setActiveServer('srvm');
   const remote = '/srv/onsrv';
-  const there = serverDir(remote);
-  for (const [rel, text] of Object.entries({ 'docker-compose.yml': 'services: {}\n', 'run.sh': '#!/bin/sh\n', '.git/HEAD': 'ref: refs/heads/main\n', 'data/db.sqlite': 'DATA' })) { fs.mkdirSync(path.dirname(path.join(there, rel)), { recursive: true }); fs.writeFileSync(path.join(there, rel), text); }
+  const there = serverFiles(remote, { 'docker-compose.yml': 'services: {}\n', 'run.sh': '#!/bin/sh\n', '.git/HEAD': 'ref: refs/heads/main\n', 'data/db.sqlite': 'DATA', 'acme.json': '{"certs":1}', 'conf.d/site.conf': 'server {}' });
   fs.chmodSync(path.join(there, 'run.sh'), 0o755);
-  configFor[remote] = { services: { db: { volumes: [{ type: 'bind', source: `${remote}/data`, target: '/data' }] } } };
-  writeDeployMeta('onsrv', { mode: 'remote', serverId: 'srvm', remotePath: remote, composeFile: 'docker-compose.yml', source: 'folder' });
+  configFor[remote] = { services: { db: { volumes: [{ type: 'bind', source: `${remote}/data`, target: '/data' }] },
+    proxy: { volumes: [{ type: 'bind', source: `${remote}/acme.json`, target: '/acme.json' }, { type: 'bind', source: `${remote}/conf.d`, target: '/etc/nginx/conf.d', read_only: true }] } } };
+  writeDeployMeta('onsrv', { mode: 'remote', serverId: 'srvm', remotePath: remote, composeFile: 'docker-compose.yml', source: 'git' });
+  fs.writeFileSync(path.join(managedDir('onsrv'), '.dockgate-git.json'), JSON.stringify({ repoUrl: 'https://example.invalid/r.git', serverId: 'srvm', deployMode: 'remote', remotePath: remote }));
   const r = await request(app).post('/api/compose/onsrv/move').send({ to: 'dockgate' });
   assert.strictEqual(r.status, 200, JSON.stringify(r.body));
   const job = await waitJob(r.body.jobId);
@@ -285,11 +296,62 @@ test('move: an SSH server project to DockGate - code and .git come over, the dat
   assert.ok(fs.existsSync(path.join(dir, 'docker-compose.yml')) && fs.existsSync(path.join(dir, '.git', 'HEAD')));
   assert.strictEqual(fs.statSync(path.join(dir, 'run.sh')).mode & 0o777, 0o755);
   assert.ok(!fs.existsSync(path.join(dir, 'data')), 'the data stays on the server');
+  assert.ok(!fs.existsSync(path.join(dir, 'acme.json')), 'a writable single-file mount is live data too');
+  assert.ok(fs.existsSync(path.join(dir, 'conf.d', 'site.conf')), 'a read-only config folder comes into DockGate');
   const meta = JSON.parse(fs.readFileSync(path.join(dir, '.dockgate-deploy.json'), 'utf8'));
   assert.deepStrictEqual([meta.primary, meta.mirrorRoot, meta.localDir], ['dockgate', remote, dir]);
   const st = await request(app).get('/api/compose/onsrv/mirror');
   assert.deepStrictEqual([st.body.upload.length, st.body.remove.length, st.body.drift.length], [0, 0, 0], 'in step: nothing to copy, no drift');
   assert.strictEqual(fs.readFileSync(path.join(there, 'data/db.sqlite'), 'utf8'), 'DATA');
+});
+
+test('move: a Git project whose compose file is in a subfolder - the whole repository moves, the stack keeps its subfolder both ways', async () => {
+  dockerService.setActiveServer('srvm');
+  const root = '/srv/subrepo', cwd = `${root}/deploy`;
+  serverFiles(root, { '.git/HEAD': 'ref: refs/heads/main\n', 'deploy/docker-compose.yml': 'services: {}\n', 'README.md': 'x' });
+  writeDeployMeta('subrepo', { mode: 'remote', serverId: 'srvm', remotePath: cwd, composeFile: 'docker-compose.yml', source: 'git' });
+  fs.writeFileSync(path.join(managedDir('subrepo'), '.dockgate-git.json'), JSON.stringify({ repoUrl: 'https://example.invalid/r.git', serverId: 'srvm', deployMode: 'remote', remotePath: root, composeFile: 'deploy/docker-compose.yml' }));
+  const job = await waitJob((await request(app).post('/api/compose/subrepo/move').send({ to: 'dockgate' })).body.jobId);
+  assert.strictEqual(job.status, 'done', job.log);
+  const dir = managedDir('subrepo');
+  assert.ok(fs.existsSync(path.join(dir, '.git', 'HEAD')) && fs.existsSync(path.join(dir, 'deploy', 'docker-compose.yml')), 'the repository root came over');
+  let meta = JSON.parse(fs.readFileSync(path.join(dir, '.dockgate-deploy.json'), 'utf8'));
+  assert.deepStrictEqual([meta.mirrorRoot, meta.remotePath], [root, cwd]);
+  const back = await waitJob((await request(app).post('/api/compose/subrepo/move').send({ to: 'server' })).body.jobId);
+  assert.strictEqual(back.status, 'done', back.log);
+  meta = JSON.parse(fs.readFileSync(path.join(dir, '.dockgate-deploy.json'), 'utf8'));
+  assert.strictEqual(meta.remotePath, cwd, 'Up still finds the compose file in its subfolder');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, '.dockgate-git.json'), 'utf8')).remotePath, root);
+});
+
+test('move: refused when the server folder is a Git checkout DockGate does not keep (Connect to Git), or its whole folder is mounted writable', async () => {
+  dockerService.setActiveServer('srvm');
+  serverFiles('/srv/connected', { '.git/HEAD': 'ref\n', 'docker-compose.yml': 'services: {}\n' });
+  writeDeployMeta('connected', { mode: 'remote', serverId: 'srvm', remotePath: '/srv/connected', composeFile: 'docker-compose.yml', source: 'folder' });
+  const j1 = await waitJob((await request(app).post('/api/compose/connected/move').send({ to: 'dockgate' })).body.jobId);
+  assert.strictEqual(j1.status, 'error'); assert.match(j1.error, /Git/);
+  assert.deepStrictEqual(fs.readdirSync(managedDir('connected')).filter(n => !n.startsWith('.dockgate-')), [], 'nothing came down');
+  serverFiles('/srv/webroot', { 'index.php': '<?php', 'docker-compose.yml': 'services: {}\n' });
+  configFor['/srv/webroot'] = { services: { php: { volumes: [{ type: 'bind', source: '/srv/webroot', target: '/var/www' }] } } };
+  writeDeployMeta('webroot', { mode: 'remote', serverId: 'srvm', remotePath: '/srv/webroot', composeFile: 'docker-compose.yml', source: 'folder' });
+  const j2 = await waitJob((await request(app).post('/api/compose/webroot/move').send({ to: 'dockgate' })).body.jobId);
+  assert.strictEqual(j2.status, 'error'); assert.match(j2.error, /whole folder/);
+});
+
+test('kept in DockGate: no Git on the server copy is used - Connect to Git is refused, a webhook recipe of the server folder is not run', async () => {
+  dockerService.setActiveServer('srvm');
+  mirrored('mnogit');
+  const c = await request(app).post('/api/git-connect/check').send({ project: 'mnogit' });
+  assert.strictEqual(c.status, 400, JSON.stringify(c.body)); assert.match(c.body.error, /kept in DockGate/);
+  const TR = require('../../server/task-recipes');
+  const origList = TR.list, origRun = TR.run; let ran = 0;
+  TR.list = () => [{ id: 'r1', name: 'server recipe' }]; TR.run = async () => { ran++; return { id: 'x' }; };
+  try {
+    fs.writeFileSync(path.join(managedDir('mnogit'), '.dockgate-git.json'), JSON.stringify({ repoUrl: 'https://example.invalid/r.git', serverId: 'srvm', deployMode: 'remote', secret: 'k1' }));
+    const w = await request(app).post('/api/compose/webhook/mnogit?key=k1').send({});
+    assert.strictEqual(ran, 0, 'the recipe of the server folder did not run');
+    assert.ok(w.body.jobId, JSON.stringify(w.body));
+  } finally { TR.list = origList; TR.run = origRun; }
 });
 
 test('move: a project kept in DockGate back to its SSH server - files and .git uploaded, the records point at the server', async () => {
@@ -307,4 +369,15 @@ test('move: a project kept in DockGate back to its SSH server - files and .git u
   assert.deepStrictEqual([meta.mode, meta.remotePath, meta.primary, meta.localDir, meta.mirrorRoot], ['remote', p.remote, undefined, undefined, undefined]);
   assert.ok(!fs.existsSync(path.join(p.dir, 'docker-compose.yml')), 'DockGate\'s copy is set aside');
   assert.strictEqual((await request(app).get('/api/compose/backsrv/mirror')).body.mirrored, false);
+});
+
+test('kept in DockGate: Delete with "keep the files" keeps DockGate\'s copy (it is the primary one) in a kept folder', async () => {
+  dockerService.setActiveServer('srvm');
+  const p = mirrored('mdel', { 'docker-compose.yml': 'services: {}\n', 'edited.txt': 'not copied yet\n', '.git/HEAD': 'ref\n' });
+  const r = await request(app).delete('/api/compose/mdel?files=0');
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.ok(r.body.keptCopy, JSON.stringify(r.body));
+  assert.strictEqual(fs.readFileSync(path.join(r.body.keptCopy, 'edited.txt'), 'utf8'), 'not copied yet\n');
+  assert.ok(fs.existsSync(path.join(r.body.keptCopy, '.git', 'HEAD')));
+  assert.ok(!fs.existsSync(p.dir), 'the name is free again');
 });

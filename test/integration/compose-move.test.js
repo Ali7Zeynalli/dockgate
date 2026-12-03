@@ -127,3 +127,15 @@ test('the projects list says where each project\'s files live and where they can
   const sh = r.body.find(p => p.name === 'shop').filesLive; // moved by the test above
   assert.deepStrictEqual({ ...sh }, { place: 'server', remote: false, folder: path.join(STACKS, 'shop'), move: null });
 });
+
+test('move to the server: a stopped project (containers there, none running) stays stopped', async () => {
+  const orig = dockerService.getComposeProject;
+  dockerService.getComposeProject = async () => ({ total: 2, running: 0 });
+  try {
+    inDockGate('stopped1', { git: false });
+    clearCalls();
+    const job = await waitJob((await request(app).post('/api/compose/stopped1/move').send({ to: 'server' })).body.jobId);
+    assert.strictEqual(job.status, 'done', job.log);
+    assert.ok(!calls().some(l => /compose -p stopped1 .*up -d/.test(l)), calls().join('\n'));
+  } finally { dockerService.getComposeProject = orig; }
+});

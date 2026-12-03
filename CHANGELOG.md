@@ -2,6 +2,17 @@
 
 ---
 
+## [2.93.104] - 2026-12-03
+
+### Fixed
+- **Move files (server -> DockGate) took live data and left config behind.** A writable single-file mount (`acme.json`, `app.db`) was copied into DockGate and then offered for overwrite on every Up; a read-only config folder (`./conf.d:...:ro`) stayed on the server. Now every writable bind mount - folder or file - stays on the server, read-only mounts come into DockGate, and a project whose whole folder is mounted writable is not moved.
+- **Move files broke a Git project whose compose file is in a subfolder.** The whole repository (with `.git`) now moves, and the stack keeps running from its subfolder after a move either way.
+- A project kept in DockGate no longer uses Git on its server copy: *Connect to Git* asks to move the files to the server first, a folder connected with Connect to Git is not moved into DockGate, and a deploy recipe of the server folder is not run by its webhook or schedule.
+- **Delete with the files kept removed DockGate's copy of a project kept in DockGate** (its `.git` and edits not copied yet). It is now kept in `data/compose-kept/<name>-<time>`.
+- Move files started a project that was stopped before the move; it stays stopped now.
+
+---
+
 ## [2.93.103] - 2026-12-03
 
 ### Security
