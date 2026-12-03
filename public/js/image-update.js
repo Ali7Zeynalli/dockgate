@@ -42,7 +42,7 @@ const ImageUpdate = (() => {
     const close = () => { m.close(); if (afterClose && endedJob && onDone) onDone(endedJob); };
     closeBtn.className = 'btn btn-secondary'; closeBtn.textContent = 'Close'; closeBtn.onclick = close;
     m.overlay.querySelector('.modal-close').onclick = close;
-    m.overlay.onclick = (e) => { if (e.target === m.overlay) close(); };
+    backdropClose(m.overlay, close);
     footer.appendChild(closeBtn);
     const viewer = LogViewer.mount(m.overlay.querySelector('#iu-log'), { key: 'image-update', fileName: `image-update-${jobId}`, live: true, limits: null, compact: true, height: '300px', empty: 'Starting...' });
     let sent = 0, finished = false, sawRunning = false, timer = null;

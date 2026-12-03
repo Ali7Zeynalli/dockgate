@@ -321,7 +321,7 @@ const DataEditor = (() => {
       ov.innerHTML = `<div class="modal ui-modal-wide" style="max-width:860px;width:min(860px,96vw)"><div class="modal-header"><div class="modal-title" data-ct></div><span style="flex:1"></span>${UI.btn('‹', 'data-cprev title="Previous row"')} ${UI.btn('›', 'data-cnext title="Next row"')} <button class="btn-icon modal-close" data-cclose>✕</button></div><div class="modal-body" data-cb style="max-height:70vh;overflow:auto"></div><div class="modal-footer" data-cf></div></div>`;
       document.getElementById('modal-root').appendChild(ov);
       const close = () => ov.remove();
-      ov.querySelector('[data-cclose]').onclick = close; ov.onclick = (e) => { if (e.target === ov) close(); };
+      ov.querySelector('[data-cclose]').onclick = close; backdropClose(ov, close);
       const render = async () => {
         const r = rows[pos]; const isNew = r[0] === 'n';
         const can = editable() && !(r[0] === 'e' && st.dels.has(Number(r.slice(1))));
@@ -558,7 +558,7 @@ const DataEditor = (() => {
       ov.innerHTML = `<div class="modal ui-modal-wide" style="max-width:980px;width:min(980px,96vw)"><div class="modal-header"><div class="modal-title">Changes of ${esc(ctx.schema)}.${esc(ctx.table)}</div><span style="flex:1"></span><button class="btn-icon modal-close" data-hclose>✕</button></div><div class="modal-body" data-hb style="max-height:72vh;overflow:auto"><div class="skeleton" style="height:120px"></div></div></div>`;
       document.getElementById('modal-root').appendChild(ov);
       const close = () => ov.remove();
-      ov.querySelector('[data-hclose]').onclick = close; ov.onclick = (e) => { if (e.target === ov) close(); };
+      ov.querySelector('[data-hclose]').onclick = close; backdropClose(ov, close);
       const body = ov.querySelector('[data-hb]');
       const render = async () => {
         let x; try { x = await API.post(`${H()}/log`, { schema: ctx.schema, table: ctx.table, ...f }); } catch (e) { body.innerHTML = `<div class="text-danger">${esc(e.message)}</div>`; return; }

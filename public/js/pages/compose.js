@@ -1152,7 +1152,7 @@ Router.register('compose', async (content, params = {}) => {
       const m = showModal(`${verb || 'Rebuild'} services`, body, [{ label: 'Cancel', className: 'btn btn-secondary', onClick: () => settle(null) }]);
       const r = m.overlay;
       r.querySelector('.modal-close').onclick = () => { settle(null); m.close(); };
-      r.onclick = (e) => { if (e.target === r) { settle(null); m.close(); } };
+      backdropClose(r, () => { settle(null); m.close(); });
       const go = document.createElement('button');
       go.className = 'btn btn-primary'; go.textContent = verb || 'Rebuild';
       r.querySelector('#modal-footer').appendChild(go);
@@ -1197,7 +1197,7 @@ Router.register('compose', async (content, params = {}) => {
       const m = showModal(`Rebuild - ${escapeHtml(project)}`, body, [{ label: 'Cancel', className: 'btn btn-secondary', onClick: () => resolve(null) }]);
       const root = m.overlay;
       root.querySelector('.modal-close').onclick = () => { resolve(null); m.close(); };
-      root.onclick = (e) => { if (e.target === root) { resolve(null); m.close(); } };
+      backdropClose(root, () => { resolve(null); m.close(); });
       const collect = () => {
         const force = root.querySelector('#rb-force').checked, noCache = root.querySelector('#rb-nocache').checked;
         return scan.files.map((f, i) => {
@@ -1348,7 +1348,7 @@ Router.register('compose', async (content, params = {}) => {
       r2.querySelectorAll('.fd-up').forEach(b => b.onclick = () => reorder(b.closest('.fd-card'), -1));
       r2.querySelectorAll('.fd-down').forEach(b => b.onclick = () => reorder(b.closest('.fd-card'), 1));
       r2.querySelector('.modal-close').onclick = () => { settle(null); m2.close(); };
-      r2.onclick = (e) => { if (e.target === r2) { settle(null); m2.close(); } };
+      backdropClose(r2, () => { settle(null); m2.close(); });
       const buildPlan = () => {
         const stacks = [];
         r2.querySelectorAll('.fd-stack').forEach(cb => {

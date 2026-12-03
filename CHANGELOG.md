@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.137] - 2026-12-03
+
+### Fixed
+- **Every window keeps to the background-click rule of 2.93.130.** Six windows set their own background click and still closed on a slip of the mouse - among them **Choose what to deploy** (with its stack names), the image update window and the data editor's windows. They now use the same rule: a background click closes only a window with nothing to fill in, and only when the press started on the background.
+
+---
+
 ## [2.93.136] - 2026-12-03
 
 ### Added
