@@ -49,7 +49,7 @@ The top bar of the page: **Up**, **Restart**, **Rebuild...**, **Update from Git.
 |---|---|---|
 | **From a Git repository** | The code is on GitHub, GitLab, Bitbucket or your own Git server | DockGate clones the repo (HTTPS with an optional access token, or SSH with a key from **Servers > SSH keys**), then lets you pick which compose files and services to deploy. **Clone only (Stage)** places the files without starting them |
 | **Upload a folder** | The project is on your computer | Upload a folder with a compose file and its build context (up to 1 GB). For a remote server the files are copied there over SSH. You can connect it to Git later |
-| **Already on the server** | The compose folder is on an SSH server already (copied, cloned by hand, running) | *Adopt*: pick a folder, DockGate scans it for compose files, then deploys them in place. DockGate never moves or deletes an adopted folder. On the local server, stacks started with `docker compose` show in the list by themselves |
+| **Already on the server** | The compose folder is on an SSH server already, or in `/opt/stacks` on DockGate's own host (copied, cloned by hand, running) | *Adopt*: pick a folder, DockGate scans it for compose files, then deploys them in place. DockGate never moves or deletes an adopted folder. On DockGate's own host only folders inside `/opt/stacks` can be adopted (the host folder DockGate's container sees); stacks started elsewhere with `docker compose` show in the list by themselves |
 | **Write a compose file** | A small stack: an image or two, ports, volumes | Paste or write `docker-compose.yml` in the editor, give it a name, deploy |
 | **App template** | A ready-made app (databases, CMS, monitoring, tools) | Opens **Deploy > App templates** |
 | **Connect a stack to Git** | A stack you uploaded as files should now come from a repository | Pick the stack, then [Connect to Git](git-connect.md) |
@@ -142,6 +142,8 @@ Then you choose:
 | **Start the stack again after the update** | Runs `docker compose up -d --build` after the files changed. The commit counts as *deployed* only when that start worked; without it the files are updated and the containers keep running the old code |
 
 **Go back...** in the history previews going back to the commit before an update and does it as a force (with a backup). After a Go back or an **Undo...** the stack is **held** there: schedules, webhooks and Update all leave it (the Git tab says so) until you update it in **Update from Git**.
+
+A `git pull` or commit made by hand over SSH shows in the history as **Changed outside DockGate** (from -> to), noted before the next update. A file you kept from the server when the folder was connected (*Connect to Git*) reads **kept from the server when it was connected** in the window, so a refused Pull is never a surprise.
 
 Files outside Git are never deleted or overwritten - not by Pull, not by Force pull. An update that would write over such a file is refused until you move it away.
 

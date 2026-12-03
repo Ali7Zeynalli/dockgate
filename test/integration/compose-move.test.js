@@ -184,3 +184,29 @@ test('move to the server: while a move runs, a Git update of that project (Sync,
     await waitJob(m.body.jobId);
   } finally { fs.rmSync(path.join(BIN, 'slow'), { force: true }); }
 });
+
+// ---------------------------------------------------------------- Deploy Phase 3: Adopt on this host
+test('Adopt on this host: a compose project already in /opt/stacks is found, adopted in place and started there; Delete keeps its folder', async () => {
+  running = false;
+  dockerService.listComposeProjects = async () => [];
+  const dir = path.join(STACKS, 'existing-app');
+  fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docker-compose.yml'), 'services:\n  web:\n    image: nginx\n'); fs.writeFileSync(path.join(dir, 'data', 'x'), 'mine');
+  const s = await request(app).post('/api/compose/adopt-scan').send({ root: STACKS });
+  assert.strictEqual(s.status, 200, JSON.stringify(s.body));
+  const f = s.body.files.find(x => x.dir === dir);
+  assert.ok(f, JSON.stringify(s.body.files));
+  assert.strictEqual(f.suggestedName, 'existing-app');
+  assert.strictEqual((await request(app).post('/api/compose/adopt-scan').send({ root: '/etc' })).status, 400, 'only inside the host folder DockGate sees');
+  clearCalls();
+  const fin = await request(app).post('/api/compose/adopt-finish').send({ up: true, stacks: [{ name: 'existing-app', composeFile: path.join(dir, 'docker-compose.yml') }] });
+  assert.strictEqual(fin.status, 200, JSON.stringify(fin.body));
+  const job = await waitJob(fin.body.jobId);
+  assert.strictEqual(job.status, 'done', job.log);
+  const meta = JSON.parse(fs.readFileSync(path.join(managedDir('existing-app'), '.dockgate-deploy.json'), 'utf8'));
+  assert.deepStrictEqual([meta.mode, meta.workingDir, meta.source], ['local', dir, 'adopt']);
+  assert.ok(calls().some(l => l.startsWith(dir + '|') && /compose -p existing-app -f docker-compose.yml up -d/.test(l)), calls().join('\n'));
+  const d = await request(app).delete('/api/compose/existing-app');
+  assert.strictEqual(d.status, 200, JSON.stringify(d.body));
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'data', 'x'), 'utf8'), 'mine', 'an adopted folder is never removed');
+});

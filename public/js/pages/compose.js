@@ -14,7 +14,7 @@ Router.register('compose', async (content, params = {}) => {
     const opts = [
       ['git', 'From a Git repository', 'The code is on GitHub, GitLab, Bitbucket or your own Git server. DockGate clones it; later a push can deploy it.', true],
       ['folder', 'Upload a folder', 'The project is on your computer: a folder with a compose file (and its Dockerfile). You can connect it to Git later.', true],
-      ['adopt', 'Already on the server', remote ? 'The compose folder is on this server already (copied with scp, cloned by hand, running). DockGate takes it over where it is - nothing is copied.' : 'On the local server, stacks started with docker compose show in the list by themselves; open one to manage it.', remote],
+      ['adopt', 'Already on the server', remote ? 'The compose folder is on this server already (copied with scp, cloned by hand, running). DockGate takes it over where it is - nothing is copied.' : 'The compose folder is in /opt/stacks on this host already. DockGate takes it over where it is - nothing is copied. (Stacks started elsewhere with docker compose show in the list by themselves.)', true],
       ['editor', 'Write a compose file', 'A small stack you write or paste here: an image or two, ports, volumes.', true],
       ['template', 'App template', '500+ ready-made apps - databases, CMS, monitoring, tools - with their settings filled in.', true],
       ['connect', 'Connect a stack to Git', 'A stack you uploaded as files should now come from a repository. Its folder becomes a Git checkout in place.', true],
@@ -801,9 +801,14 @@ Router.register('compose', async (content, params = {}) => {
   // multi-select chooseDeployPlan picker > POST /adopt-finish -> live deploy log. Adopted projects are
   // delete-safe (the server-side guard never removes the user's folder).
   async function openAdoptFromServer() {
-    if (!isRemoteActive()) { showToast('Switch to a remote SSH server first - adopt reads compose files that live on the server.', 'warning', 6000); return; }
     let cwd = '/', host = 'the server';
-    try { const ctx = await API.get('/files/context'); cwd = ctx.home || '/'; host = ctx.host || ctx.serverId || 'the server'; } catch (e) {}
+    if (isRemoteActive()) {
+      try { const ctx = await API.get('/files/context'); cwd = ctx.home || '/'; host = ctx.host || ctx.serverId || 'the server'; } catch (e) { /* start at / */ }
+    } else {
+      // this host: only inside its stacks folder (the host folder DockGate's container sees - Deploy Phase 3)
+      host = 'this host';
+      try { const pl = await API.get('/compose/places'); if (!pl.server.available) { showToast(pl.server.reason, 'warning', 9000); return; } cwd = pl.server.folder; } catch (e) { showToast(e.message, 'error'); return; }
+    }
     const m = showModal('Adopt from server - pick a folder to scan', `
       <div class="text-xs text-muted mb-2">Browse to a folder on <strong>${escapeHtml(host)}</strong>, then <strong>Scan</strong> it - DockGate finds every existing <code>docker-compose</code> file under it (subfolders included) so you can adopt several at once. The files stay exactly where they are.</div>
       <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px">

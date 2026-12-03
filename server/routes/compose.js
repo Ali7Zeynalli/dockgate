@@ -1729,23 +1729,45 @@ async function remoteScanComposeFiles(server, root, opts = {}) {
 // POST /adopt-scan { root, maxdepth?, cap? } -> find compose files under an on-server folder, each annotated
 // with a suggested unique project name, whether DockGate already manages that folder, and whether a compose
 // project is already RUNNING there (so the UI can reuse its exact -p name and avoid a duplicate stack).
+/** Adopt on this host (Deploy Phase 3): the folder to scan, inside STACKS_DIR (the only host folder DockGate sees). */
+function localAdoptRoot(want) {
+  if (!stacksAvailable()) throw Object.assign(new Error(STACKS_MISSING), { statusCode: 400 });
+  const root = path.resolve(String(want || STACKS_DIR));
+  const real = fs.existsSync(root) ? fs.realpathSync(root) : '';
+  const realStacks = fs.realpathSync(STACKS_DIR);
+  if (!real || (real !== realStacks && !real.startsWith(realStacks + path.sep))) throw Object.assign(new Error(`Adopt on this host looks inside ${STACKS_DIR} only (the host folder DockGate's container sees)`), { statusCode: 400 });
+  return root;
+}
+
 router.post('/adopt-scan', async (req, res) => {
   try {
     const server = remoteCompose.getActiveRemoteServer();
-    if (!server) return res.status(400).json({ error: 'Adopt-from-server needs a remote SSH server active (the compose files live on the server).' });
-    const root = String((req.body && req.body.root) || '').trim();
-    if (!isSafeHostPath(root)) return res.status(400).json({ error: 'Invalid or unsafe folder path.' });
-    if (!(await remoteCompose.checkComposeAvailable(server))) return res.status(400).json({ error: 'docker compose (v2) is not available on the remote host.' });
-    const { files, truncated } = await remoteScanComposeFiles(server, root, req.body || {});
-
     const activeId = dockerService.getActiveServerId();
-    const managedByDir = new Map();          // remote folder (normalized) -> managing project name (on this server)
+    let root, files, truncated = false;
+    if (server) {
+      root = String((req.body && req.body.root) || '').trim();
+      if (!isSafeHostPath(root)) return res.status(400).json({ error: 'Invalid or unsafe folder path.' });
+      if (!(await remoteCompose.checkComposeAvailable(server))) return res.status(400).json({ error: 'docker compose (v2) is not available on the remote host.' });
+      ({ files, truncated } = await remoteScanComposeFiles(server, root, req.body || {}));
+    } else {
+      // this host: the compose files of a folder inside STACKS_DIR, the same shape as the remote scan
+      root = localAdoptRoot(req.body && req.body.root);
+      files = [];
+      for (const rel of findComposeFiles(root)) {
+        const info = await scanComposeFile(root, rel);
+        info.absFile = path.join(root, rel); info.dir = path.dirname(info.absFile);
+        files.push(info);
+      }
+    }
+
+    const managedByDir = new Map();          // project folder (normalized) -> managing project name (on this server)
     const reserved = new Set();              // names already taken: managed-here + EVERY running project
     if (fs.existsSync(COMPOSE_DIR)) for (const name of fs.readdirSync(COMPOSE_DIR)) {
       if (!validateProjectName(name)) continue;
       reserved.add(name); // COMPOSE_DIR is a GLOBAL namespace - a managed project of ANY mode/server takes the name
       const meta = readDeployMeta(name);
-      if (meta && meta.mode === 'remote' && meta.serverId === activeId && meta.remotePath) managedByDir.set(String(meta.remotePath).replace(/\/+$/, ''), name);
+      if (server && meta && meta.mode === 'remote' && meta.serverId === activeId && meta.remotePath) managedByDir.set(String(meta.remotePath).replace(/\/+$/, ''), name);
+      if (!server && meta && meta.mode === 'local' && meta.workingDir) managedByDir.set(path.resolve(meta.workingDir), name);
     }
     let running = [];
     try { running = await dockerService.listComposeProjects(); } catch (e) { /* daemon list is best-effort for badges */ }
@@ -1764,7 +1786,7 @@ router.post('/adopt-scan', async (req, res) => {
       f.suggestedName = f.alreadyManaged || f.runningProject || uniq(sanitize(path.posix.basename(dirNorm)));
     }
     res.json({ root, files, truncated });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
 });
 
 // POST /adopt-finish { up, createNets, stacks:[{ name, composeFile(ABSOLUTE), services, build, noCache, pull, noDeps }] }
@@ -1773,9 +1795,8 @@ router.post('/adopt-scan', async (req, res) => {
 router.post('/adopt-finish', async (req, res) => {
   try {
     gcDeployJobs();
-    const server = remoteCompose.getActiveRemoteServer();
-    if (!server) return res.status(400).json({ error: 'Adopt-from-server needs a remote SSH server active.' });
-    const serverId = dockerService.getActiveServerId();
+    const server = remoteCompose.getActiveRemoteServer(); // none: Adopt on this host, inside STACKS_DIR (Phase 3)
+    const serverId = server ? dockerService.getActiveServerId() : 'local';
     const up = !!(req.body && req.body.up);
     const createNets = (Array.isArray(req.body && req.body.createNets) ? req.body.createNets : []).filter(n => /^[a-zA-Z0-9._-]+$/.test(n));
     const rawStacks = (req.body && Array.isArray(req.body.stacks)) ? req.body.stacks : [];
@@ -1791,7 +1812,15 @@ router.post('/adopt-finish', async (req, res) => {
       // Re-validate uniqueness vs an EXISTING project - allow only an idempotent re-adopt of the SAME folder.
       const existing = readDeployMeta(name);
       const wantDir = path.posix.dirname(s.composeFile).replace(/\/+$/, '');
-      if (existing && !(existing.mode === 'remote' && existing.serverId === serverId && String(existing.remotePath).replace(/\/+$/, '') === wantDir)) {
+      if (!server) {
+        // this host: the folder must be inside STACKS_DIR and hold that compose file
+        try { localAdoptRoot(wantDir); } catch (e) { return res.status(e.statusCode || 400).json({ error: e.message }); }
+        if (!fs.existsSync(s.composeFile)) return res.status(400).json({ error: `${s.composeFile} is not there` });
+      }
+      const same = existing && (server
+        ? existing.mode === 'remote' && existing.serverId === serverId && String(existing.remotePath).replace(/\/+$/, '') === wantDir
+        : existing.mode === 'local' && path.resolve(existing.workingDir || '') === path.resolve(wantDir));
+      if (existing && !same) {
         return res.status(409).json({ error: `A different project named "${name}" already exists - rename this one.` });
       }
       stacks.push({ name, composeFile: s.composeFile, services: parseServices(s.services), build: !!s.build, noCache: !!s.noCache, pull: !!s.pull, noDeps: !!s.noDeps });
@@ -1802,7 +1831,8 @@ router.post('/adopt-finish', async (req, res) => {
     for (const n of createNets) job.steps.push({ id: 'net:' + n, label: 'Ensure network ' + n, status: 'pending' });
     for (const s of stacks) job.steps.push({ id: 'stack:' + s.name, label: (up ? 'Adopt & deploy ' : 'Track ') + s.name, status: 'pending' });
     deployJobs.set(job.id, job);
-    runAdoptJob(job, { server, serverId, up, createNets, stacks, reqIp: req.ip });
+    const p = { server, serverId, up, createNets, stacks, reqIp: req.ip };
+    if (server) runAdoptJob(job, p); else dockerService.withServer('local', () => runAdoptJob(job, p));
     res.json({ jobId: job.id });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -1812,7 +1842,9 @@ router.post('/adopt-finish', async (req, res) => {
 // runRebuildPlanJob's remote path. A stack whose `up` fails still keeps its pointer, so it lists as DOWN.
 async function runAdoptJob(job, p) {
   const stream = (c) => jobStream(job, c);
-  const deploy = { mode: 'remote', server: p.server };
+  const deploy = p.server ? { mode: 'remote', server: p.server } : { mode: 'local' };
+  // Compose in the stack's own folder: over SSH, or on this host's daemon (Adopt on this host, Phase 3)
+  const compose = (cwd, name, args) => (p.server ? remoteCompose.runComposeInRemoteDir(p.server, cwd, name, args, stream) : runCompose(name, args, cwd, stream));
   try {
     for (const netName of p.createNets) {
       setStep(job, 'net:' + netName, 'running'); job.phase = 'network'; jobLog(job, `\n$ ensure network ${netName}`);
@@ -1826,7 +1858,9 @@ async function runAdoptJob(job, p) {
       setStep(job, 'stack:' + s.name, 'running');
       try {
         // In-place pointer. source:'adopt' -> the DELETE guard refuses to remove the user's own folder.
-        writeDeployMeta(s.name, { mode: 'remote', serverId: p.serverId, remotePath: cwd, composeFile: fileBase, source: 'adopt' });
+        writeDeployMeta(s.name, p.server
+          ? { mode: 'remote', serverId: p.serverId, remotePath: cwd, composeFile: fileBase, source: 'adopt' }
+          : { mode: 'local', serverId: 'local', workingDir: cwd, composeFile: fileBase, source: 'adopt' });
         tracked.push(s.name);
         if (p.up) {
           job.phase = 'up';
@@ -1836,8 +1870,8 @@ async function runAdoptJob(job, p) {
           if (s.noDeps) upArgs.push('--no-deps');
           if (s.services.length) upArgs.push(...s.services);
           jobLog(job, `\n$ [${s.name}] docker compose ${upArgs.join(' ')}`);
-          if (s.build && s.noCache) await remoteCompose.runComposeInRemoteDir(p.server, cwd, s.name, ['-f', fileBase, 'build', '--no-cache', ...s.services], stream);
-          await remoteCompose.runComposeInRemoteDir(p.server, cwd, s.name, upArgs, stream);
+          if (s.build && s.noCache) await compose(cwd, s.name, ['-f', fileBase, 'build', '--no-cache', ...s.services]);
+          await compose(cwd, s.name, upArgs);
           deployed.push(s.name);
         }
         setStep(job, 'stack:' + s.name, 'done');

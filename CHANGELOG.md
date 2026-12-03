@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.109] - 2026-12-03
+
+### Added
+- **Adopt on DockGate's own host.** *+ New project > Already on the server* now also works without an SSH server: it scans a folder inside `/opt/stacks`, and the picked compose files are taken over where they are (never moved, never deleted with the project) and can be started there. Folders outside `/opt/stacks` are refused - DockGate's container does not see them.
+
+---
+
 ## [2.93.108] - 2026-12-03
 
 ### Added
