@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.131] - 2026-12-03
+
+### Security
+- **Connect to Git never turns a home folder into a Git checkout.** A wrong "top of the repository" choice (*Two folders up* from a stack in `/home/deploy/<project>/infra`) pointed it at `/home/deploy` - the user's whole home with its dotfiles. The server user's home folder, and any folder with a `.ssh` folder, are refused with what to pick instead.
+
+---
+
 ## [2.93.130] - 2026-12-03
 
 ### Fixed

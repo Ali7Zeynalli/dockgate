@@ -84,6 +84,7 @@ If the push fails, `.git` and the new `.gitignore` are removed again.
 | *Reading the repository failed ... check the URL and that the token / deploy key can read this repository* | Wrong URL, private repository without a token, or the deploy key is not added to the repository | Check the URL; give a token with read access; add the key's public part to the repository's deploy keys |
 | *Fetching branch ... failed* | The branch does not exist | Pick one from the list |
 | *The comparison is too old* | More than 30 minutes since Compare | Compare again |
+| *… is the home folder of the server's user* / *… has a .ssh folder* | The folder chosen as the top of the repository is a home folder (often *Two folders up* chosen instead of *One folder up*) | Pick the project's own folder |
 | *This folder is a Git checkout already* | `.git` exists | Use **Update from Git...** |
 | *This project is kept in DockGate* | The files are kept in DockGate and copied to the server | **Settings > Files live > Move files...** to the server, then Connect to Git |
 | *The push failed ... needs write access* | Read-only token or key | Use a token with write access, or allow write on the deploy key |

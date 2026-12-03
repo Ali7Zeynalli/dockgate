@@ -163,3 +163,17 @@ test('Undo of a Connect to Git also removes the access token that connect kept',
     assert.strictEqual(GA.get('local', key).token, '', `${key}: the token went with the undo`);
   }
 });
+
+test('Connect to Git never makes a home folder (or a folder with .ssh) a checkout', async () => {
+  const home = fs.mkdtempSync(path.join(root, 'home-'));
+  const withSsh = fs.mkdtempSync(path.join(root, 'withssh-')); fs.mkdirSync(path.join(withSsh, '.ssh'));
+  const ok = fs.mkdtempSync(path.join(root, 'project-'));
+  const old = process.env.HOME; process.env.HOME = home;
+  try {
+    const a = { repoUrl: 'https://git.example.invalid/r.git' };
+    await assert.rejects(G.check(await G.target('local', home), a), /home folder/);
+    await assert.rejects(G.check(await G.target('local', withSsh), a), /\.ssh/);
+    await assert.rejects(G.compare(await G.target('local', home), a, 'main'), /home folder/);
+    await assert.rejects(G.check(await G.target('local', ok), a), (e) => !/home folder|\.ssh/.test(e.message), 'a project folder is not refused for this');
+  } finally { process.env.HOME = old; }
+});
