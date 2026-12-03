@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.126] - 2026-12-03
+
+### Fixed
+- **Update from Git showed two empty buttons** (red and blue) while it asked the repository what is new, and a Force pull button where there should be none: a button's `display` won over the `hidden` attribute. Hidden buttons stay hidden now.
+
+---
+
 ## [2.93.125] - 2026-12-03
 
 ### Fixed
