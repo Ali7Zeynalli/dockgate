@@ -565,3 +565,26 @@ test('a key for one repository: made in the store, named after it, with the page
   const keys = require('../../server/db').stmts.getSshKeys ? require('../../server/db').stmts.getSshKeys.all() : [];
   if (keys.length) assert.ok(keys.some(k => k.id === gh.body.key.id));
 });
+
+test('the Git card says where Git is, how DockGate reaches the repository, and the last update', async () => {
+  const GA = require('../../server/git-access');
+  const p = managed('gwwhere');
+  let g = (await request(app).get(api('gwwhere/git'))).body;
+  assert.strictEqual(g.where.kind, 'host', JSON.stringify(g.where));
+  assert.strictEqual(g.where.folder, p.dir);
+  assert.match(g.where.label, /this DockGate host/i);
+  assert.strictEqual(g.access.method, 'server');
+  assert.strictEqual(g.lastUpdate, null);
+  GA.set('local', 'gwwhere', { method: 'token', token: 'tok-WHERE-1', host: 'github.com' });
+  g = (await request(app).get(api('gwwhere/git'))).body;
+  assert.strictEqual(g.access.method, 'token');
+  assert.match(g.access.label, /github\.com/);
+  assert.doesNotMatch(JSON.stringify(g), /tok-WHERE-1/, 'never the token');
+  p.push('v2\n');
+  const pv = (await request(app).post(api('gwwhere/git/preview')).send({})).body;
+  GA.set('local', 'gwwhere', { method: 'server' });
+  await update('gwwhere', { previewId: pv.previewId, mode: 'pull' });
+  g = (await request(app).get(api('gwwhere/git'))).body;
+  assert.strictEqual(g.lastUpdate.result, 'done');
+  assert.ok(g.lastUpdate.at > 0);
+});

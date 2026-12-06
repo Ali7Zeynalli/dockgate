@@ -2,6 +2,14 @@
 
 ---
 
+## [2.93.143] - 2026-12-06
+
+### Added
+- **The Git card says where Git is, how DockGate gets in, and the last update.** *Git is*: on this DockGate host, on the server (its name and folder), or in DockGate with the files copied to the server - where there is then no Git at all. *Access*: the SSH key by name, an access token and its host, or the server's own git setup. *Last update*: its result and time. Also on the Git tab.
+- **Update from Git warns when a project kept in DockGate would not reach the server.** Without *Start the stack again* its files stay in DockGate and the server keeps the old ones; the window says so and where to copy them.
+
+---
+
 ## [2.93.142] - 2026-12-06
 
 ### Added

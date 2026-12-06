@@ -129,8 +129,14 @@
           ${s.key === 'here' ? list(s.items, i => `<li style="color:${LEVEL_COLOR[i.level]}">${escapeHtml(i.text)}</li>`) : list(s.items, i => `<li class="td-mono" style="font-size:12px">${escapeHtml(i)}</li>`)}</div>`).join('')}
         ${!v.canPull && !v.upToDate && v.pullTitle ? `<div class="insight-card warning" style="margin-bottom:8px">${escapeHtml(v.pullTitle)}</div>` : ''}
         ${branchRow(pv.switching ? pv.branch : (pv.currentBranch || pv.branch))}
-        <label class="text-sm" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="gw-redeploy" ${opts.redeploy === false ? '' : 'checked'}> Start the stack again after the update (docker compose up --build)</label>`;
+        <label class="text-sm" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="gw-redeploy" ${opts.redeploy === false ? '' : 'checked'}> Start the stack again after the update (docker compose up --build)</label>${pv.filesInDockGate ? '<div class="text-sm" data-gw-copynote style="color:var(--warning);margin-top:4px"></div>' : ''}`;
       wireBranch();
+      // kept in DockGate: without a start the update stays in DockGate - the server keeps its old files
+      const copyNote = out.querySelector('[data-gw-copynote]');
+      if (copyNote) {
+        const say = () => { copyNote.textContent = out.querySelector('#gw-redeploy').checked ? '' : 'The files are kept in DockGate: without a start they are not copied to the server - it keeps the old ones (Settings > Files live > Copy to the server now copies them).'; };
+        out.querySelector('#gw-redeploy').addEventListener('change', say); say();
+      }
       pull.textContent = v.pullLabel; pull.hidden = v.upToDate; pull.disabled = !v.canPull; pull.title = v.pullTitle;
       force.textContent = v.forceLabel; force.hidden = v.upToDate || v.canPull && !pv.target; force.disabled = !!v.forceBlocked; force.title = v.forceBlocked;
     }
