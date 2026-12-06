@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.145] - 2026-12-06
+
+### Security
+- **An SSH key for Git goes to the server over SFTP, never in a command line.** Before a git command on a server, DockGate writes the chosen deploy key into `~/.dockgate/keys` there. The key travelled base64-encoded in the command, which every user of that server could read in `ps` while it ran. Now only the folder is made by a command (`0700`); the key itself is written over SFTP as a `0600` file.
+
+---
+
 ## [2.93.144] - 2026-12-06
 
 ### Added

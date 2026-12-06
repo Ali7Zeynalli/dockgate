@@ -19,13 +19,20 @@ const { EventEmitter } = require('events');
 
 let lastExecutedCmd = null;
 let lastStdin = null;
+const sftpWrites = [], sftpChmods = [];
 let dubious = false; // the next git command (not as the owner) fails with git's ownership check
 const execs = [];
 
 // Mock ssh2 Client
 let connects = 0;
 class MockClient extends EventEmitter {
-  sftp(cb) { const sftp = new EventEmitter(); process.nextTick(() => cb(null, sftp)); }
+  sftp(cb) {
+    const sftp = new EventEmitter();
+    sftp.realpath = (p, done) => done(null, '/home/deploy');
+    sftp.writeFile = (p, data, opts, done) => { sftpWrites.push({ path: p, data: String(data), mode: opts && opts.mode }); done(null); };
+    sftp.chmod = (p, mode, done) => { sftpChmods.push({ path: p, mode }); done(null); };
+    process.nextTick(() => cb(null, sftp));
+  }
   connect(opts) {
     connects++;
     process.nextTick(() => this.emit('ready'));
@@ -97,12 +104,18 @@ test('remote-compose: checkGitAvailable checks git presence', async () => {
   assert.ok(lastExecutedCmd.includes('command -v git'));
 });
 
-test('remote-compose: ensureRemoteKey provisions key to remote ~/.dockgate/keys/', async () => {
-  const mockServer = { host: '1.2.3.4', username: 'root', port: 22, password: 'pw' };
+test('remote-compose: ensureRemoteKey writes the key over SFTP (0600) - never in a command line', async () => {
+  const mockServer = { id: 'keysftp', host: '1.2.3.4', username: 'root', port: 22, password: 'pw' };
+  execs.length = 0; sftpWrites.length = 0; sftpChmods.length = 0;
   const remoteKeyPath = await remoteCompose.ensureRemoteKey(mockServer, 'k123');
   assert.equal(remoteKeyPath, '$HOME/.dockgate/keys/dg_key_k123');
-  assert.ok(lastExecutedCmd.includes('mkdir -p $HOME/.dockgate/keys'));
-  assert.ok(lastExecutedCmd.includes('chmod 600 $HOME/.dockgate/keys/dg_key_k123'));
+  assert.ok(execs.some(c => c.includes('mkdir -p') && c.includes('.dockgate/keys') && c.includes('chmod 700')), execs.join('\n'));
+  assert.ok(!execs.some(c => /PRIVATE KEY|base64 -d|LS0tLS1CRUdJTi/.test(c)), 'the key is in no command');
+  assert.equal(sftpWrites.length, 1);
+  assert.equal(sftpWrites[0].path, '/home/deploy/.dockgate/keys/dg_key_k123');
+  assert.match(sftpWrites[0].data, /BEGIN OPENSSH PRIVATE KEY/);
+  assert.equal(sftpWrites[0].mode, 0o600);
+  assert.deepEqual(sftpChmods.map(c => c.mode), [0o600], 'also an existing file is made 0600');
 });
 
 test('remote-compose: runGitOnRemote constructs correct GIT_SSH_COMMAND when keyId is present', async () => {
@@ -178,8 +191,8 @@ test('remote-compose: whether git is installed is asked once per server, not bef
 
 test('remote-compose: a deploy key is written to the server once, not before every git command', async () => {
   const server = { id: 'pool3', host: '5.6.7.10', username: 'deploy', port: 22, password: 'pw' };
-  execs.length = 0;
+  execs.length = 0; sftpWrites.length = 0;
   for (let i = 0; i < 3; i++) await remoteCompose.runGitOnRemote(server, 'k9', '/srv/app', ['fetch', 'origin']);
-  assert.equal(execs.filter(c => c.includes('dg_key_k9') && c.includes('base64 -d')).length, 1);
+  assert.equal(sftpWrites.filter(w => w.path.endsWith('dg_key_k9')).length, 1);
   assert.equal(execs.filter(c => c.includes("git 'fetch'")).length, 3, 'every fetch still uses the key');
 });

@@ -133,12 +133,23 @@ async function ensureRemoteKey(server, keyId) {
   if (at && Date.now() - at < GIT_SEEN_MS) return `$HOME/.dockgate/keys/dg_key_${keyId}`;
   const { getDecryptedPrivateKey } = require('./ssh-keys');
   const { privateKey } = getDecryptedPrivateKey(keyId);
-  const b64 = Buffer.from(privateKey, 'utf8').toString('base64');
   const remoteDir = '$HOME/.dockgate/keys';
   const remoteFile = `${remoteDir}/dg_key_${keyId}`;
-  const cmd = `mkdir -p ${remoteDir} && chmod 700 ${remoteDir} && echo ${shq(b64)} | base64 -d > ${remoteFile} && chmod 600 ${remoteFile}`;
-  const r = await execRemote(server, cmd);
+  // the folder by a command (no secret in it); the key itself over SFTP - it was base64 in the command line, which
+  // every user of the server could read in `ps` while it ran
+  const r = await execRemote(server, `mkdir -p ${remoteDir} && chmod 700 ${remoteDir}`);
   if (r.code !== 0) throw new Error('Failed to install SSH key on remote server: ' + (r.stderr || r.stdout || ''));
+  await require('./ssh-pool').withSftp(server, (sftp) => new Promise((resolve, reject) => {
+    sftp.realpath('.', (e, home) => { // an SFTP session starts in the user's home
+      if (e) return reject(e);
+      const file = `${home.replace(/\/+$/, '')}/.dockgate/keys/dg_key_${keyId}`;
+      const data = privateKey.endsWith('\n') ? privateKey : `${privateKey}\n`;
+      sftp.writeFile(file, data, { mode: 0o600 }, (e2) => {
+        if (e2) return reject(new Error(`Failed to install SSH key on remote server: ${e2.message}`));
+        sftp.chmod(file, 0o600, (e3) => (e3 ? reject(e3) : resolve())); // an existing file keeps its mode on write
+      });
+    });
+  }));
   keyWritten.set(wk, Date.now());
   return remoteFile;
 }
