@@ -19,13 +19,27 @@ const { EventEmitter } = require('events');
 
 let lastExecutedCmd = null;
 let lastStdin = null;
+const sftpWrites = [], sftpChmods = [];
+let sftpEnds = 0;
 let dubious = false; // the next git command (not as the owner) fails with git's ownership check
 const execs = [];
 
 // Mock ssh2 Client
 let connects = 0;
 class MockClient extends EventEmitter {
-  sftp(cb) { const sftp = new EventEmitter(); process.nextTick(() => cb(null, sftp)); }
+  sftp(cb) {
+    const sftp = new EventEmitter();
+    sftp.realpath = (p, done) => done(null, '/home/deploy');
+    sftp.writeFile = (p, data, opts, done) => { sftpWrites.push({ path: p, data: String(data), mode: opts && opts.mode }); done(null); };
+    sftp.chmod = (p, mode, done) => { sftpChmods.push({ path: p, mode }); done(null); };
+    sftp.createWriteStream = (p) => {
+      const ws = new (require('stream').Writable)({ write(c, e, cb) { cb(); } });
+      ws.on('finish', () => { sftpWrites.push({ path: p, data: '', mode: undefined }); process.nextTick(() => ws.emit('close')); });
+      return ws;
+    };
+    sftp.end = () => { sftpEnds++; };
+    process.nextTick(() => cb(null, sftp));
+  }
   connect(opts) {
     connects++;
     process.nextTick(() => this.emit('ready'));
@@ -41,7 +55,9 @@ class MockClient extends EventEmitter {
         stream.stderr.emit('data', "fatal: detected dubious ownership in repository at '/srv/app'\n");
         stream.emit('close', 128); return;
       }
-      if (cmd.includes('command -v git')) {
+      if (cmd.includes('mktemp -d')) {
+        stream.emit('data', '/tmp/dockgate.abc123\n');
+      } else if (cmd.includes('command -v git')) {
         stream.emit('data', '/usr/bin/git\n');
       } else if (cmd.includes('rev-parse HEAD')) {
         stream.emit('data', 'abc1234\n');
@@ -97,12 +113,18 @@ test('remote-compose: checkGitAvailable checks git presence', async () => {
   assert.ok(lastExecutedCmd.includes('command -v git'));
 });
 
-test('remote-compose: ensureRemoteKey provisions key to remote ~/.dockgate/keys/', async () => {
-  const mockServer = { host: '1.2.3.4', username: 'root', port: 22, password: 'pw' };
+test('remote-compose: ensureRemoteKey writes the key over SFTP (0600) - never in a command line', async () => {
+  const mockServer = { id: 'keysftp', host: '1.2.3.4', username: 'root', port: 22, password: 'pw' };
+  execs.length = 0; sftpWrites.length = 0; sftpChmods.length = 0;
   const remoteKeyPath = await remoteCompose.ensureRemoteKey(mockServer, 'k123');
   assert.equal(remoteKeyPath, '$HOME/.dockgate/keys/dg_key_k123');
-  assert.ok(lastExecutedCmd.includes('mkdir -p $HOME/.dockgate/keys'));
-  assert.ok(lastExecutedCmd.includes('chmod 600 $HOME/.dockgate/keys/dg_key_k123'));
+  assert.ok(execs.some(c => c.includes('mkdir -p') && c.includes('.dockgate/keys') && c.includes('chmod 700')), execs.join('\n'));
+  assert.ok(!execs.some(c => /PRIVATE KEY|base64 -d|LS0tLS1CRUdJTi/.test(c)), 'the key is in no command');
+  assert.equal(sftpWrites.length, 1);
+  assert.equal(sftpWrites[0].path, '/home/deploy/.dockgate/keys/dg_key_k123');
+  assert.match(sftpWrites[0].data, /BEGIN OPENSSH PRIVATE KEY/);
+  assert.equal(sftpWrites[0].mode, 0o600);
+  assert.deepEqual(sftpChmods.map(c => c.mode), [0o600], 'also an existing file is made 0600');
 });
 
 test('remote-compose: runGitOnRemote constructs correct GIT_SSH_COMMAND when keyId is present', async () => {
@@ -178,8 +200,27 @@ test('remote-compose: whether git is installed is asked once per server, not bef
 
 test('remote-compose: a deploy key is written to the server once, not before every git command', async () => {
   const server = { id: 'pool3', host: '5.6.7.10', username: 'deploy', port: 22, password: 'pw' };
-  execs.length = 0;
+  execs.length = 0; sftpWrites.length = 0;
   for (let i = 0; i < 3; i++) await remoteCompose.runGitOnRemote(server, 'k9', '/srv/app', ['fetch', 'origin']);
-  assert.equal(execs.filter(c => c.includes('dg_key_k9') && c.includes('base64 -d')).length, 1);
+  assert.equal(sftpWrites.filter(w => w.path.endsWith('dg_key_k9')).length, 1);
   assert.equal(execs.filter(c => c.includes("git 'fetch'")).length, 3, 'every fetch still uses the key');
+});
+
+test('remote-compose: file transfers and docker runs use the pooled connection too, and leave its SFTP channel open', async () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const server = { id: 'pool4', host: '5.6.7.11', username: 'deploy', port: 22, password: 'pw' };
+  const local = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-up-'));
+  fs.mkdirSync(path.join(local, 'sub')); fs.writeFileSync(path.join(local, 'a.txt'), 'a'); fs.writeFileSync(path.join(local, 'sub', 'b.txt'), 'b');
+  try {
+    const before = connects, endsBefore = sftpEnds;
+    sftpWrites.length = 0;
+    await remoteCompose.execRemote(server, 'true');
+    assert.equal(await remoteCompose.uploadDirToRemote(server, local, '/srv/app'), 2);
+    await remoteCompose.withSftp(server, (sftp) => new Promise((res, rej) => sftp.writeFile('/srv/app/x', 'x', {}, (e) => (e ? rej(e) : res()))));
+    const r = await remoteCompose.runDockerRemote(server, ['stack', 'config', '-c', '@stack.yml'], { files: { 'stack.yml': 'services: {}' } });
+    assert.equal(r.code, 0);
+    assert.equal(connects - before, 1, 'one login for a command, an upload, an SFTP job and a docker run');
+    assert.equal(sftpEnds - endsBefore, 0, 'the pooled SFTP channel is not closed by a job');
+    assert.ok(sftpWrites.some(w => w.path === '/srv/app/sub/b.txt') && sftpWrites.some(w => w.path === '/tmp/dockgate.abc123/stack.yml'));
+  } finally { fs.rmSync(local, { recursive: true, force: true }); }
 });

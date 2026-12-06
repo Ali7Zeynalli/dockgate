@@ -2,6 +2,34 @@
 
 ---
 
+## [2.93.148] - 2026-12-06
+
+### Changed
+- **Deploy from Git says when the server has no git, and On the server stays the choice.** On an SSH server, *Files live > On the server* is the default; when `git` is not installed there, the choice now says so with how to fix it (install git) before the clone fails, and it stays selected - DockGate never switches to *In DockGate* for you. *In DockGate, copied to the server* now says plainly that there is then no Git on the server: Pull, Update and branches work in DockGate and the server only gets the files. (Whether git is there is asked once per server and remembered for a while; when the server can not be asked, nothing is said.)
+
+---
+
+## [2.93.147] - 2026-12-06
+
+### Changed
+- **Uploads, file jobs and docker runs on a server share its SSH connections.** Copying a project's files to the server, the SFTP jobs of mirror and Git, and `docker stack` runs (Swarm deploy, stack config) each opened an SSH connection of their own - a full login every time. They now borrow a connection of the server's pool (at most 8), like the server's commands already did: 51 files, 5 SFTP jobs, a docker run and 6 parallel uploads took 6 logins on a real sshd instead of 13+. The connection's SFTP channel stays open for the next job; a connection that dies is dropped, and a write is never repeated on its own.
+
+---
+
+## [2.93.146] - 2026-12-06
+
+### Security
+- **A private repository's token no longer reaches the Docker server in Images > Build.** The Git token was put into the context URL, and the Docker daemon cloned that URL itself, so the token was in its git's command line (`ps` on the Docker host) and could reach the daemon's logs. With a token, DockGate now clones the repository itself (the token only in the environment of its own git, through its credential helper) and sends the files as the build context. `#branch:folder` after the URL still picks a branch, tag or commit and a folder; the `.git` folder is not sent. A failed clone is recorded as a failed build.
+
+---
+
+## [2.93.145] - 2026-12-06
+
+### Security
+- **An SSH key for Git goes to the server over SFTP, never in a command line.** Before a git command on a server, DockGate writes the chosen deploy key into `~/.dockgate/keys` there. The key travelled base64-encoded in the command, which every user of that server could read in `ps` while it ran. Now only the folder is made by a command (`0700`); the key itself is written over SFTP as a `0600` file.
+
+---
+
 ## [2.93.144] - 2026-12-06
 
 ### Added

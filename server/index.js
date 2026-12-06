@@ -360,20 +360,35 @@ io.on('connection', (socket) => {
 
       // 'inline' -> build from a Dockerfile typed in the UI (a generated single-file tar context);
       // 'url' (default) -> a Git repo / remote tarball that dockerode fetches.
-      // gitToken (private repo): URL-in userinfo hissəsinə daxil edilir - daemon git clone-u
-      // onunla edir. DB-yə YALNIZ təmiz URL yazılır (yuxarıda), token heç yerdə saxlanmır/loglanmır.
-      let context;
+      // gitToken (private repo): DockGate clones the repository itself (build-context.js - the token only in the
+      // environment of its git) and sends the files as a tar context. It used to go into the URL the daemon cloned,
+      // which put it in the daemon host's `ps`. Only the clean URL is saved (above); the token is never stored/logged.
+      let context, gitCtx = null;
       if (contextType === 'inline') {
         context = dockerService.makeDockerfileTar(contextValue);
       } else if (gitToken && /^https:\/\//i.test(contextValue || '')) {
-        context = contextValue.replace(/^https:\/\//i, `https://${encodeURIComponent(gitToken)}@`);
+        socket.emit('build:log', { buildId: id, data: 'Cloning the repository in DockGate (private repository)...\n' });
+        try {
+          gitCtx = await require('./build-context').gitBuildContext(contextValue, gitToken);
+        } catch (e) {
+          // the daemon reported a failed clone in the build stream; DockGate's own clone records it the same way
+          stmts.updateBuildStatus.run('failed', Date.now() - startTime, null, e.message, id);
+          stmts.appendBuildLog.run(`ERROR: ${e.message}`, id);
+          activeBuildInfo = null;
+          throw e;
+        }
+        context = gitCtx.stream;
       } else {
         context = contextValue;
       }
 
-      const stream = await dockerService.buildImage(context, {
-        tag, dockerfile, nocache, pull, buildargs
-      });
+      let stream;
+      try {
+        stream = await dockerService.buildImage(context, { tag, dockerfile, nocache, pull, buildargs });
+      } catch (e) {
+        if (gitCtx) gitCtx.cleanup(); // the tar was never read - its clone would stay in the temp folder
+        throw e;
+      }
       buildStream = stream;
 
       let fullLog = '';

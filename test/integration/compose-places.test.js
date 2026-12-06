@@ -71,3 +71,19 @@ test('places: an SSH server - On the server in ~/.dockgate/projects/<name> by de
   await assert.rejects(composeRoutes.placeFor({ place: 'server', folder: '/srv/../etc' }, server, 'api'), e => e.statusCode === 400);
   remoteActive = false;
 });
+
+test('places: an SSH server says whether git is there (for Deploy from Git); a failed check is "unknown", not an error', async () => {
+  remoteActive = true;
+  const orig = remoteCompose.checkGitAvailable;
+  try {
+    remoteCompose.checkGitAvailable = async () => false;
+    let r = await request(app).get('/api/compose/places');
+    assert.strictEqual(r.status, 200); assert.strictEqual(r.body.server.git, false); assert.strictEqual(r.body.default, 'server');
+    remoteCompose.checkGitAvailable = async () => true;
+    r = await request(app).get('/api/compose/places');
+    assert.strictEqual(r.body.server.git, true);
+    remoteCompose.checkGitAvailable = async () => { throw new Error('ssh down'); };
+    r = await request(app).get('/api/compose/places');
+    assert.strictEqual(r.status, 200); assert.strictEqual(r.body.server.git, null); assert.strictEqual(r.body.default, 'server');
+  } finally { remoteCompose.checkGitAvailable = orig; remoteActive = false; }
+});

@@ -20,7 +20,7 @@ Build images from a Git repository or a Dockerfile you type, watch the build liv
 | Field | Notes |
 |---|---|
 | **Image Tag** | e.g. `myapp:latest` |
-| **Git / URL** | **Context:** a Git URL (`https://github.com/user/repo.git`) or a remote tarball. **Git token:** only for a private repo (e.g. a GitHub token with `repo` scope); it is **not stored**. **Dockerfile path:** relative to the repo |
+| **Git / URL** | **Context:** a Git URL (`https://github.com/user/repo.git`) or a remote tarball. **Git token:** only for a private repo (e.g. a GitHub token with `repo` scope); it is **not stored**. With a token, DockGate clones the repository itself and sends its files to the build, so the token never reaches the Docker server (`#branch:folder` after the URL picks a branch, tag or commit and a folder, as in Docker; the `.git` folder is not sent). **Dockerfile path:** relative to the repo |
 | **Inline Dockerfile** | Type the Dockerfile; no context folder is sent |
 | **No cache** | Build every step again |
 | **Always pull base image** | Pull a newer `FROM` image even if one is on the server |

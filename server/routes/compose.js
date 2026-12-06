@@ -510,9 +510,13 @@ router.get('/', async (req, res) => {
 });
 
 // Where a new project's files can go on the server in use (Deploy Phase 2a) - the wizard's "Files live" choice.
-router.get('/places', (req, res) => {
+router.get('/places', async (req, res) => {
   const server = remoteCompose.getActiveRemoteServer();
-  if (server) return res.json({ remote: true, default: 'server', server: { available: true, folder: '~/.dockgate/projects' }, dockgate: { available: true } });
+  if (server) {
+    // whether git is on the server (cached a while): Deploy from Git says so where "On the server" is chosen. null = could not ask.
+    const git = await remoteCompose.checkGitAvailable(server).catch((e) => { console.warn(`[places] git check on ${server.name || server.host} failed: ${e.message}`); return null; });
+    return res.json({ remote: true, default: 'server', server: { available: true, folder: '~/.dockgate/projects', git }, dockgate: { available: true } });
+  }
   const ok = stacksAvailable();
   res.json({ remote: false, default: ok ? 'server' : 'dockgate', server: { available: ok, folder: STACKS_DIR, ...(ok ? {} : { reason: STACKS_MISSING }) }, dockgate: { available: true } });
 });

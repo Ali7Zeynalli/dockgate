@@ -62,3 +62,23 @@ test('files live: drawn again for a new name, the choice already made stays sele
   const r = view({ remote: true, default: 'server', server: { available: true, folder: '~/.dockgate/projects' }, dockgate: { available: true } }, 'x', 'dockgate');
   assert.equal(r.selected, 'dockgate');
 });
+
+test('files live: an SSH server - In DockGate says plainly that the server then has no Git', () => {
+  const { view } = load();
+  const v = view({ remote: true, default: 'server', server: { available: true, folder: '~/.dockgate/projects', git: true }, dockgate: { available: true } }, 'api', undefined, { git: true });
+  const d = Array.from(v.options).find(o => o.value === 'dockgate');
+  assert.match(d.help, /no Git on the server/i);
+});
+
+test('files live: Deploy from Git to an SSH server without git - On the server stays selected and says how to fix it; In DockGate is never chosen for the user', () => {
+  const { view } = load();
+  const places = { remote: true, default: 'server', server: { available: true, folder: '~/.dockgate/projects', git: false }, dockgate: { available: true } };
+  const v = view(places, 'api', undefined, { git: true });
+  assert.equal(v.selected, 'server');
+  const s = Array.from(v.options).find(o => o.value === 'server');
+  assert.match(s.help, /git is not installed on this server/i);
+  assert.match(s.help, /install git/i);
+  // not a Git flow (a folder, the editor): git on the server does not matter, no warning
+  const f = Array.from(view(places, 'api').options).find(o => o.value === 'server');
+  assert.doesNotMatch(f.help, /not installed/i);
+});
