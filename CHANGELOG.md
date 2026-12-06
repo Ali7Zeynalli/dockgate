@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.147] - 2026-12-06
+
+### Changed
+- **Uploads, file jobs and docker runs on a server share its SSH connections.** Copying a project's files to the server, the SFTP jobs of mirror and Git, and `docker stack` runs (Swarm deploy, stack config) each opened an SSH connection of their own - a full login every time. They now borrow a connection of the server's pool (at most 8), like the server's commands already did: 51 files, 5 SFTP jobs, a docker run and 6 parallel uploads took 6 logins on a real sshd instead of 13+. The connection's SFTP channel stays open for the next job; a connection that dies is dropped, and a write is never repeated on its own.
+
+---
+
 ## [2.93.146] - 2026-12-06
 
 ### Security

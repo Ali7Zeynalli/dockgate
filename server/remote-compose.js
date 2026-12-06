@@ -1,28 +1,11 @@
 // Remote-native compose (deploy target = the remote server itself). When a remote SSH server is active,
 // a project's files live ON THE REMOTE host (in a chosen folder) and `docker compose` runs there via SSH
 // exec - so bind-mounts/build-contexts resolve on the remote and the files persist where they run.
-// Reuses the same ssh2 auth as host-terminal.js / file-manager.js.
+// Every SSH use goes through the per-server connection pool (ssh-pool.js) and its auth.
 const fs = require('fs');
 const path = require('path');
-const { Client } = require('ssh2');
 const { stmts } = require('./db');
 const dockerService = require('./docker');
-const { decrypt } = require('./auth/secrets');
-
-const paths = require('./paths');
-
-function authFor(s) {
-  const opts = { host: s.host, port: s.port || 22, username: s.username, readyTimeout: 20000, hostVerifier: require('./ssh-hostkey').verifierFor(s) };
-  if (s.key_path) {
-    const keyPath = paths.keyPath(s.key_path);
-    if (!fs.existsSync(keyPath)) throw new Error(`SSH key not found: ${keyPath}`);
-    opts.privateKey = fs.readFileSync(keyPath);
-    if (s.passphrase) opts.passphrase = decrypt(s.passphrase);
-  } else if (s.password) {
-    opts.password = decrypt(s.password);
-  }
-  return opts;
-}
 
 // The active server config if it's a remote SSH host, else null (Local).
 function getActiveRemoteServer() {
@@ -31,22 +14,28 @@ function getActiveRemoteServer() {
   return stmts.getServer.get(id) || null;
 }
 
-function withConn(server, fn) {
-  return new Promise((resolve, reject) => {
-    const conn = new Client();
-    let settled = false;
-    const finish = (err, val) => { if (settled) return; settled = true; try { conn.end(); } catch (e) { } err ? reject(err) : resolve(val); };
-    conn.on('ready', () => { Promise.resolve(fn(conn)).then(v => finish(null, v)).catch(finish); });
-    conn.on('error', finish);
-    try { conn.connect(authFor(server)); } catch (e) { finish(e); }
-  });
+/**
+ * Run fn(lease) on a connection of the per-server pool (ssh-pool.js): lease.conn for commands, lease.sftp - the
+ * connection's one SFTP channel, which stays open for the next borrower. The lease goes back to the pool, or is
+ * dropped when the connection died. No retry: uploads and docker runs are not safe to repeat. Before, every upload,
+ * SFTP job and docker run opened a connection (a full SSH login) of its own.
+ */
+async function withLease(server, fn) {
+  const pool = require('./ssh-pool');
+  const lease = await pool.acquire(server);
+  try {
+    const v = await fn(lease);
+    if (lease.alive) pool.release(lease); else pool.destroyLease(lease);
+    return v;
+  } catch (e) {
+    if (!lease.alive || pool.isTransportError(e)) pool.destroyLease(lease); else pool.release(lease);
+    throw e;
+  }
 }
 
-/** Run fn(sftp) over one SSH connection (many file transfers, one handshake); resolves with fn's result. */
+/** Run fn(sftp) on a pooled SSH connection (many file transfers, no new login); resolves with fn's result. */
 function withSftp(server, fn) {
-  return withConn(server, conn => new Promise((resolve, reject) => {
-    conn.sftp((err, sftp) => { if (err) return reject(err); Promise.resolve(fn(sftp)).then(resolve, reject); });
-  }));
+  return withLease(server, (lease) => fn(lease.sftp));
 }
 
 // Single-quote a string for safe use in a remote shell command.
@@ -241,24 +230,18 @@ async function uploadDirToRemote(server, localDir, remoteDir, onProgress) {
   const mkCmd = `mkdir -p ${shq(remoteDir)} ` + [...dirs].map(d => shq(remoteDir + '/' + d)).join(' ');
   const mk = await execRemote(server, mkCmd);
   if (mk.code !== 0) throw new Error('Remote mkdir failed: ' + (mk.stderr || mk.stdout || ''));
-  await withConn(server, conn => new Promise((resolve, reject) => {
-    conn.sftp((err, sftp) => {
-      if (err) return reject(err);
-      (async () => {
-        let done = 0;
-        for (const f of files) {
-          await new Promise((res, rej) => {
-            const ws = sftp.createWriteStream(remoteDir + '/' + f.rel);
-            ws.on('close', res); ws.on('error', rej);
-            fs.createReadStream(f.full).on('error', rej).pipe(ws);
-          });
-          done++;
-          if (onProgress && (done % 20 === 0 || done === files.length)) onProgress(done, files.length);
-        }
-        resolve();
-      })().catch(reject);
-    });
-  }));
+  await withSftp(server, async (sftp) => {
+    let done = 0;
+    for (const f of files) {
+      await new Promise((res, rej) => {
+        const ws = sftp.createWriteStream(remoteDir + '/' + f.rel);
+        ws.on('close', res); ws.on('error', rej);
+        fs.createReadStream(f.full).on('error', rej).pipe(ws);
+      });
+      done++;
+      if (onProgress && (done % 20 === 0 || done === files.length)) onProgress(done, files.length);
+    }
+  });
   return files.length;
 }
 
@@ -350,7 +333,7 @@ function runDockerRemote(server, args, { files = {}, vars = null, registryJson =
   const quiet = (conn, cmd) => new Promise((resolve, reject) => {
     conn.exec(cmd, (err, stream) => { if (err) return reject(err); let o = ''; stream.on('data', d => { o += d; }); stream.stderr.on('data', () => {}); stream.on('close', (code) => resolve({ code, out: o.trim() })); });
   });
-  return withConn(server, async (conn) => {
+  return withLease(server, async ({ conn, sftp }) => {
     const t = await quiet(conn, 'umask 077 && mktemp -d "${TMPDIR:-/tmp}/dockgate.XXXXXX"');
     if (t.code !== 0 || !t.out.startsWith('/')) throw new Error('Could not make a temp folder on the server');
     const dir = t.out;
@@ -358,11 +341,8 @@ function runDockerRemote(server, args, { files = {}, vars = null, registryJson =
       const put = { ...files };
       if (registryJson) put['config.json'] = registryJson;
       if (vars && Object.keys(vars).length) put.vars = Object.entries(vars).map(([k, v]) => `export ${k}=${shq(v)}`).join('\n') + '\n';
-      if (Object.keys(put).length) {
-        const sftp = await new Promise((res, rej) => conn.sftp((e, x) => (e ? rej(e) : res(x))));
-        for (const [n, text] of Object.entries(put)) await new Promise((res, rej) => sftp.writeFile(`${dir}/${n}`, String(text), { mode: 0o600 }, (e) => (e ? rej(e) : res())));
-        try { sftp.end(); } catch (e) { /* closed */ }
-      }
+      // the lease's SFTP channel; it is not ended - the connection goes back to the pool with it
+      for (const [n, text] of Object.entries(put)) await new Promise((res, rej) => sftp.writeFile(`${dir}/${n}`, String(text), { mode: 0o600 }, (e) => (e ? rej(e) : res())));
       const argv = args.map(a => (typeof a === 'string' && a.startsWith('@') && files[a.slice(1)] !== undefined ? shq(`${dir}/${a.slice(1)}`) : shq(a))).join(' ');
       const pre = `${put.vars ? `. ${shq(dir + '/vars')} && ` : ''}${registryJson ? `DOCKER_CONFIG=${shq(dir)} ` : ''}`;
       return await run(conn, `${pre}docker ${argv}`);
