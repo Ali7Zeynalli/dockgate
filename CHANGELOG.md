@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.141] - 2026-12-06
+
+### Fixed
+- **"Test key ↔ repo" tests from where the clone runs.** In Deploy from Git it always asked the repository from DockGate itself, while a project whose files live on an SSH server is cloned by that server - so it could say "works" and the deploy then fail (the server's own way to GitHub, a firewall). It now asks from the SSH server for such a project, from DockGate for one kept in DockGate, and says which; a refusal says what to do.
+
+---
+
 ## [2.93.140] - 2026-12-06
 
 ### Changed

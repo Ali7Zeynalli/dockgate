@@ -733,7 +733,9 @@ Router.register('compose', async (content, params = {}) => {
       const repoUrl = root.querySelector('#gd-url').value.trim();
       if (!keyId || !repoUrl) { showToast('Pick a key and enter the SSH repo URL', 'warning'); return; }
       tb.disabled = true; tb.textContent = 'Testing...';
-      try { await API.post(`/ssh-keys/${keyId}/test`, { repoUrl }); showToast('✓ Key works - repo reachable', 'success', 4000); }
+      // tested where the clone runs: on the SSH server, unless the files are kept in DockGate
+      const where = remote && (readPlace() || {}).place !== 'dockgate' ? 'server' : 'dockgate';
+      try { const r = await API.post(`/ssh-keys/${keyId}/test`, { repoUrl, where }); showToast(`✓ Key works - the repository answers ${r.where === 'DockGate' ? 'DockGate' : r.where}`, 'success', 5000); }
       catch (err) { showToast(err.message, 'error', 9000); }
       finally { tb.disabled = false; tb.textContent = 'Test key ↔ repo'; }
     });
