@@ -2,24 +2,30 @@
 // On the server (the default: an SSH server's folder, or /opt/stacks/<name> on DockGate's own host) or In DockGate.
 // GET /api/compose/places says what is possible on the server in use (server/routes/compose.js, Deploy Phase 2a).
 (function () {
-  /** What to show for a project name: the choice and what is selected (`picked`: the user's choice so far, kept on a redraw). */
-  function view(places, name, picked) {
-    const v = viewFor(places, name);
+  /**
+   * What to show for a project name: the choice and what is selected (`picked`: the user's choice so far, kept on a
+   * redraw). opts.git: the Git flow - git on an SSH server then matters, and its absence is said where it is chosen.
+   */
+  function view(places, name, picked, opts = {}) {
+    const v = viewFor(places, name, opts);
     const opt = picked && Array.from(v.options).find(o => o.value === picked && !o.disabled);
     if (opt) v.selected = picked;
     return v;
   }
-  function viewFor(places, name) {
+  function viewFor(places, name, opts = {}) {
     const n = name || '<project>';
     const p = places || {};
     const srv = p.server || {}, dg = p.dockgate || {};
     if (p.remote) {
       // an SSH server (Deploy Phase 2b): the files live in the server folder, or DockGate keeps them and copies them there
+      // On the server stays the default even without git there: In DockGate is only ever the user's own choice
+      const noGit = opts.git && srv.git === false
+        ? ' Git is not installed on this server - install git there first (e.g. apt install git, dnf install git), or the clone fails.' : '';
       const options = [
         { value: 'server', label: `On the server: ${String(srv.folder || '~/.dockgate/projects').replace(/\/+$/, '')}/${n} (or the folder above)`, disabled: !srv.available,
-          help: 'The files (and Git) live in this folder on the server and run there.' },
+          help: `The files (and Git) live in this folder on the server and run there.${noGit}` },
         { value: 'dockgate', label: 'In DockGate, copied to the server', disabled: !dg.available,
-          help: dg.available ? 'DockGate keeps the files (and Git) and copies them to the server before every deploy. Files the server makes itself (data, a .env made there) are left alone; a file changed by hand on the server is never overwritten without asking.' : (dg.reason || 'Not available') },
+          help: dg.available ? 'DockGate keeps the files (and Git) and copies them to the server before every deploy. There is no Git on the server then: Pull, Update and branches work in DockGate, the server only gets the files. Files the server makes itself (data, a .env made there) are left alone; a file changed by hand on the server is never overwritten without asking.' : (dg.reason || 'Not available') },
       ];
       return { choice: true, remote: true, selected: 'server', options, note: '' };
     }
@@ -57,16 +63,16 @@
 
   /**
    * Fill `el` from GET /compose/places; returns read() -> the target part for the request. nameInput (optional): the
-   * form's project-name field - the folder shown follows it as it is typed, the choice made stays.
+   * form's project-name field - the folder shown follows it as it is typed, the choice made stays. opts: as for view().
    */
-  async function mount(el, id, nameOf, nameInput) {
+  async function mount(el, id, nameOf, nameInput, opts = {}) {
     let places = null;
     try { places = await API.get('/compose/places'); } catch (e) { el.innerHTML = ''; return () => undefined; }
     const draw = () => {
       const checked = el.querySelector(`input[name="${id}-place"]:checked`);
       const folder = el.querySelector(`#${id}-folder`);
       const typed = folder ? folder.value : '';
-      el.innerHTML = html(view(places, nameOf() || '', checked ? checked.value : undefined), id);
+      el.innerHTML = html(view(places, nameOf() || '', checked ? checked.value : undefined, opts), id);
       const again = el.querySelector(`#${id}-folder`); if (again) again.value = typed;
     };
     draw();

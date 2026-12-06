@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.148] - 2026-12-06
+
+### Changed
+- **Deploy from Git says when the server has no git, and On the server stays the choice.** On an SSH server, *Files live > On the server* is the default; when `git` is not installed there, the choice now says so with how to fix it (install git) before the clone fails, and it stays selected - DockGate never switches to *In DockGate* for you. *In DockGate, copied to the server* now says plainly that there is then no Git on the server: Pull, Update and branches work in DockGate and the server only gets the files. (Whether git is there is asked once per server and remembered for a while; when the server can not be asked, nothing is said.)
+
+---
+
 ## [2.93.147] - 2026-12-06
 
 ### Changed

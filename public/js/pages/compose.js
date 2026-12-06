@@ -758,7 +758,7 @@ Router.register('compose', async (content, params = {}) => {
     </div>`;
     const m = showModal('Deploy from Git', body, []);
     const root = m.overlay;
-    const readPlace = root.querySelector('[data-gd-place]') ? await window.PlaceChoice.mount(root.querySelector('[data-gd-place]'), 'gd', () => root.querySelector('#gd-name').value.trim(), root.querySelector('#gd-name')) : () => undefined;
+    const readPlace = root.querySelector('[data-gd-place]') ? await window.PlaceChoice.mount(root.querySelector('[data-gd-place]'), 'gd', () => root.querySelector('#gd-name').value.trim(), root.querySelector('#gd-name'), { git: true }) : () => undefined;
     root.querySelector('#gd-browse')?.addEventListener('click', () => {
       const project = root.querySelector('#gd-name').value.trim() || 'project';
       openRemoteFolderPicker((parentDir) => { root.querySelector('#gd-rpath').value = (parentDir === '/' ? '' : parentDir) + '/' + project; });
