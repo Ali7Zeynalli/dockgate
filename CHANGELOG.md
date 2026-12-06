@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.142] - 2026-12-06
+
+### Added
+- **New key for this repository.** Next to the SSH key choice in Deploy from Git, Connect to Git and Git > Access..., one click makes an SSH key for that one repository (GitHub takes a deploy key into one repository only), chooses it, and shows its public key with Copy and a link to the host's page where it is added as a deploy key (GitHub, GitLab, Bitbucket) - read access is enough. An HTTPS repository URL is turned into its SSH form, which a key needs. The choice is there even before the store has any key.
+
+---
+
 ## [2.93.141] - 2026-12-06
 
 ### Fixed

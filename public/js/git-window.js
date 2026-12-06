@@ -278,5 +278,29 @@
     } catch (e) { if (mine === keyCheck) el.textContent = ''; } // the note is a hint: the deploy itself says what is wrong
   }
 
-  window.GitWindow = { open, openAll, gitPreviewView, historyRowText, updateOne, needsAccess, gitReadProblem, keyUsageNote };
+  /**
+   * "New key for this repository": DockGate makes an SSH key for this one repository (GitHub takes a deploy key into one
+   * repository only), puts it into select (chosen) and shows in box its public half, a Copy button and the host's page
+   * where it is added. Returns { key, repoUrl (SSH form), addUrl } or null when it could not be made.
+   */
+  async function newRepoKey(repoUrl, select, box) {
+    if (!String(repoUrl || '').trim()) { showToast('Type the repository URL first', 'warning'); return null; }
+    let r;
+    try { r = await API.post('/compose/repo-key', { repoUrl }); } catch (e) { showToast(e.message, 'error', 8000); return null; }
+    if (select) {
+      const o = document.createElement('option'); o.value = String(r.key.id); o.textContent = r.key.name;
+      select.appendChild(o); select.value = String(r.key.id); select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    if (box) {
+      box.innerHTML = `<div class="insight-card" style="margin-top:6px"><div style="width:100%">
+        <div class="text-sm"><b>${escapeHtml(r.key.name)}</b> was made for this repository. Add its public key as a <b>deploy key</b> of the repository${r.addUrl ? ` - <a href="${escapeHtml(r.addUrl)}" target="_blank" rel="noopener noreferrer">open the page ↗</a>` : ' (the repository\'s settings > Deploy keys)'}. Leave <i>Allow write access</i> unticked. Then press Test.</div>
+        <div style="display:flex;gap:6px;margin-top:6px"><input class="input td-mono" readonly data-rk-pub style="flex:1;min-width:0" value="${escapeHtml(r.key.public_key)}" aria-label="Public key"><button type="button" class="btn btn-secondary btn-sm" data-rk-copy>Copy</button></div>
+      </div></div>`;
+      const pub = box.querySelector('[data-rk-pub]');
+      box.querySelector('[data-rk-copy]').onclick = () => { pub.select(); (navigator.clipboard ? navigator.clipboard.writeText(pub.value) : Promise.reject()).then(() => showToast('Public key copied'), () => document.execCommand && document.execCommand('copy')); };
+    }
+    return r;
+  }
+
+  window.GitWindow = { open, openAll, gitPreviewView, historyRowText, updateOne, needsAccess, gitReadProblem, keyUsageNote, newRepoKey };
 })();

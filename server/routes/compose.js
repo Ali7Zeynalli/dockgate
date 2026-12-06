@@ -572,6 +572,35 @@ router.get('/key-usages', (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// ---------------------------------------------------------------- a key for one repository
+// GitHub takes a deploy key into one repository only, so DockGate makes a key of its own for each repository: the
+// public half is shown with the page of the host where it is added (read access is enough), then Test.
+/** The page where a deploy key of the repository is added on its host; '' for another host. */
+function deployKeyPage(url) {
+  const id = repoIdOf(url);
+  const m = /^([^/]+)\/(.+)$/.exec(id);
+  if (!m) return '';
+  const [, host, repo] = m;
+  if (host === 'github.com') return `https://github.com/${repo}/settings/keys/new`;
+  if (host === 'gitlab.com') return `https://gitlab.com/${repo}/-/settings/repository`;
+  if (host === 'bitbucket.org') return `https://bitbucket.org/${repo}/admin/access-keys/`;
+  return '';
+}
+// body { repoUrl } -> { key: { id, name, public_key, fingerprint }, repoUrl (its SSH form), addUrl }
+router.post('/repo-key', async (req, res) => {
+  try {
+    const GA = require('../git-access');
+    const raw = String((req.body || {}).repoUrl || '').trim();
+    const sshUrl = GA.toSsh(raw);
+    const id = repoIdOf(sshUrl);
+    if (!id || !/^(ssh:\/\/|[\w.-]+@[\w.-]+:)/.test(sshUrl)) return res.status(400).json({ error: 'Type the repository URL first (git@github.com:owner/repo.git or https://github.com/owner/repo)' });
+    const repo = id.replace(/^[^/]+\//, '');
+    const key = await require('../ssh-keys').generate({ name: `deploy ${repo}`.slice(0, 80), description: `Deploy key for ${id} - made by DockGate for this one repository` });
+    logAction({ req, resourceType: 'ssh-key', resourceId: String(key.id), resourceName: key.name, action: 'generate', details: { repository: id, forOneRepository: true } });
+    res.json({ key, repoUrl: /\.git$/.test(sshUrl) ? sshUrl : `${sshUrl}.git`, addUrl: deployKeyPage(sshUrl) });
+  } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
+});
+
 // ---------------------------------------------------------------- old records (Deploy Phase 5)
 // DockGate's records of a server whose folder is gone (deleted or moved outside DockGate). The check asks the server once
 // (an SSH call with every folder, one docker ps); removing takes DockGate's record only - a copy is kept first.

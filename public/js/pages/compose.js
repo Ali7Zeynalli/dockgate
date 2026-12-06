@@ -97,7 +97,7 @@ Router.register('compose', async (content, params = {}) => {
         ${opt('token', 'Access token (HTTPS)', 'A GitHub / GitLab / Bitbucket token with read access to the repository. Stored encrypted in DockGate; never written into the repository.')}
         <div data-ga="token" style="margin:0 0 10px 26px"><input class="input" type="password" id="ga-token" autocomplete="off" placeholder="${cur.hasToken ? '•••••••• saved - type to replace' : 'ghp_... / glpat-...'}"></div>
         ${opt('key', 'SSH key', 'One of Servers > SSH keys. Add its public key to the repository\'s Deploy keys (read access is enough).')}
-        <div data-ga="key" style="margin:0 0 10px 26px">${keys.length ? `<select class="select" id="ga-key">${keys.map(k => `<option value="${escapeHtml(k.id)}" ${String(cur.keyId) === String(k.id) ? 'selected' : ''}>${escapeHtml(k.name || k.id)}</option>`).join('')}</select><div class="ui-sub" data-ga-used style="color:var(--warning);margin-top:4px"></div>` : '<span class="ui-sub">No SSH keys yet - create one in Servers > SSH keys.</span>'}</div>
+        <div data-ga="key" style="margin:0 0 10px 26px">${`<select class="select" id="ga-key">${keys.map(k => `<option value="${escapeHtml(k.id)}" ${String(cur.keyId) === String(k.id) ? 'selected' : ''}>${escapeHtml(k.name || k.id)}</option>`).join('')}</select><div class="ui-sub" data-ga-used style="color:var(--warning);margin-top:4px"></div><button type="button" class="btn btn-secondary btn-sm" data-ga-newkey style="margin-top:6px" title="GitHub takes a deploy key into one repository only - DockGate makes one for this repository">New key for this repository</button><div data-ga-newkey-box></div>`}${keys.length ? '' : '<div class="ui-sub">No SSH keys yet - make one for this repository above.</div>'}</div>
         <div style="display:flex;gap:8px;align-items:center">${UI.btn('Test', 'data-ga-test')}<span class="text-sm" id="ga-res"></span></div>`,
       onOpen: (ov) => {
         const sync = () => { const m = (ov.querySelector('input[name=ga-m]:checked') || {}).value; ov.querySelectorAll('[data-ga]').forEach(x => { x.style.display = x.dataset.ga === m ? '' : 'none'; }); };
@@ -105,6 +105,11 @@ Router.register('compose', async (content, params = {}) => {
         // a key on another GitHub repository: said here, before it is saved
         const used = () => window.GitWindow.keyUsageNote(ov.querySelector('[data-ga-used]'), (ov.querySelector('input[name=ga-m]:checked') || {}).value === 'key' ? (ov.querySelector('#ga-key') || {}).value : '', cur.repoUrl, project);
         ov.querySelector('#ga-key')?.addEventListener('change', used); ov.querySelectorAll('input[name=ga-m]').forEach(r => r.addEventListener('change', used)); used();
+        ov.querySelector('[data-ga-newkey]')?.addEventListener('click', async (e) => {
+          e.currentTarget.disabled = true;
+          await window.GitWindow.newRepoKey(cur.repoUrl, ov.querySelector('#ga-key'), ov.querySelector('[data-ga-newkey-box]'));
+          e.currentTarget.disabled = false;
+        });
         ov.querySelector('[data-ga-test]').onclick = async () => {
           const res = ov.querySelector('#ga-res'); res.textContent = 'Asking the repository...'; res.style.color = '';
           const m = (ov.querySelector('input[name=ga-m]:checked') || {}).value;
@@ -704,7 +709,7 @@ Router.register('compose', async (content, params = {}) => {
       </div>
       <div class="input-group" id="gd-token-row"><label>Access token</label><input class="input" id="gd-token" type="password" placeholder="GitHub PAT with repo scope - not logged" autocomplete="new-password"></div>
       <div class="input-group" id="gd-key-row" style="display:none"><label>SSH key</label>
-        ${keys.length ? `<select class="select" id="gd-key">${keyOpts}</select><div class="text-xs" id="gd-key-used" style="color:var(--warning);margin-top:4px"></div>` : `<div class="text-xs" style="color:var(--warning)">No SSH keys yet - create one in <b>Servers > SSH Keys</b> first.</div>`}
+        ${`<select class="select" id="gd-key">${keyOpts}</select><div class="text-xs" id="gd-key-used" style="color:var(--warning);margin-top:4px"></div><button type="button" class="btn btn-secondary btn-sm" id="gd-newkey" style="margin-top:6px" title="GitHub takes a deploy key into one repository only - DockGate makes one for this repository">New key for this repository</button><div id="gd-newkey-box"></div>`}${keys.length ? '' : '<div class="text-xs">No SSH keys yet - make one for this repository.</div>'}
         <span class="text-xs text-muted" style="margin-top:4px;display:block">Use the SSH URL <code>git@github.com:owner/repo.git</code>, and add this key's public part to your Git host.</span>
         ${keys.length ? `<button type="button" class="btn btn-secondary btn-sm" id="gd-test" style="margin-top:6px;align-self:flex-start">Test key ↔ repo</button>` : ''}
       </div>
@@ -727,6 +732,12 @@ Router.register('compose', async (content, params = {}) => {
     // the chosen key on another GitHub repository: said before the deploy (one deploy key = one repository on GitHub)
     const gdKeyUsed = () => window.GitWindow.keyUsageNote(root.querySelector('#gd-key-used'), authSel.value === 'sshkey' ? (root.querySelector('#gd-key') || {}).value : '', root.querySelector('#gd-url').value.trim());
     root.querySelector('#gd-key')?.addEventListener('change', gdKeyUsed); root.querySelector('#gd-url').addEventListener('change', gdKeyUsed); authSel.addEventListener('change', gdKeyUsed);
+    root.querySelector('#gd-newkey')?.addEventListener('click', async (e) => {
+      const b = e.currentTarget; b.disabled = true;
+      const r = await window.GitWindow.newRepoKey(root.querySelector('#gd-url').value.trim(), root.querySelector('#gd-key'), root.querySelector('#gd-newkey-box'));
+      if (r && r.repoUrl) root.querySelector('#gd-url').value = r.repoUrl; // a key needs the SSH URL
+      b.disabled = false; gdKeyUsed();
+    });
     root.querySelector('#gd-test')?.addEventListener('click', async (e) => {
       const tb = e.currentTarget;
       const keyId = root.querySelector('#gd-key')?.value;

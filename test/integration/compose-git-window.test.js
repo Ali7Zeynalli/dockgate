@@ -549,3 +549,19 @@ test('an SSH key already on another GitHub repository: DockGate says where (GitH
   const gl = (await request(app).get(api('key-usages?key=7&repo=' + encodeURIComponent('git@gitlab.com:acme/x.git')))).body;
   assert.deepStrictEqual(gl.others, [], 'only GitHub has the one-repository rule');
 });
+
+test('a key for one repository: made in the store, named after it, with the page of the host where it is added', async () => {
+  const gh = await request(app).post(api('repo-key')).send({ repoUrl: 'git@github.com:acme/shop.git' });
+  assert.strictEqual(gh.status, 200, JSON.stringify(gh.body));
+  assert.match(gh.body.key.public_key, /^ssh-ed25519 /);
+  assert.match(gh.body.key.name, /acme\/shop/);
+  assert.strictEqual(gh.body.addUrl, 'https://github.com/acme/shop/settings/keys/new');
+  assert.strictEqual(gh.body.repoUrl, 'git@github.com:acme/shop.git');
+  const fromHttps = (await request(app).post(api('repo-key')).send({ repoUrl: 'https://github.com/acme/blog' })).body;
+  assert.strictEqual(fromHttps.repoUrl, 'git@github.com:acme/blog.git', 'a key needs the SSH URL: given back');
+  assert.strictEqual((await request(app).post(api('repo-key')).send({ repoUrl: 'git@gitlab.com:team/app.git' })).body.addUrl, 'https://gitlab.com/team/app/-/settings/repository');
+  assert.strictEqual((await request(app).post(api('repo-key')).send({ repoUrl: 'git@bitbucket.org:team/app.git' })).body.addUrl, 'https://bitbucket.org/team/app/admin/access-keys/');
+  assert.strictEqual((await request(app).post(api('repo-key')).send({ repoUrl: 'not a url' })).status, 400);
+  const keys = require('../../server/db').stmts.getSshKeys ? require('../../server/db').stmts.getSshKeys.all() : [];
+  if (keys.length) assert.ok(keys.some(k => k.id === gh.body.key.id));
+});
