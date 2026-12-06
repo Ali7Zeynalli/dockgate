@@ -588,3 +588,25 @@ test('the Git card says where Git is, how DockGate reaches the repository, and t
   assert.strictEqual(g.lastUpdate.result, 'done');
   assert.ok(g.lastUpdate.at > 0);
 });
+
+test('Git health check: every Git project of the server - where, access, a key on another repository, does it reach the repository', async () => {
+  const ds = require('../../server/docker'), orig = ds.listComposeProjects;
+  ds.listComposeProjects = async () => [];
+  try {
+    managed('ghok');                              // reaches its repository
+    goneProject('ghgone');                        // its folder is gone
+    const bad = managed('ghbad');                 // its repository is not there
+    fs.writeFileSync(path.join(bad.dir, '.dockgate-git.json'), JSON.stringify({ ...bad.meta(), repoUrl: 'file:///nonexistent/repo.git' }));
+    require('node:child_process').execSync(`git -C ${bad.dir} remote set-url origin file:///nonexistent/repo.git`);
+    const r = await request(app).get(api('git-health?server=local'));
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    const by = Object.fromEntries(r.body.projects.map(p => [p.project, p]));
+    assert.strictEqual(by.ghok.reach, 'ok', JSON.stringify(by.ghok));
+    assert.strictEqual(by.ghok.where.kind, 'host');
+    assert.strictEqual(by.ghok.access.method, 'server');
+    assert.strictEqual(by.ghgone.state, 'gone');
+    assert.match(by.ghgone.problem, /not there any more/);
+    assert.strictEqual(by.ghbad.reach, 'failed');
+    assert.ok(by.ghbad.problem, 'says why');
+  } finally { ds.listComposeProjects = orig; }
+});

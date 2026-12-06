@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.144] - 2026-12-06
+
+### Added
+- **Git health check.** **Projects > Git ▾ > Git health check...** lists every Git project of the server in one table: where its Git is (this host, the server and its folder, or DockGate), how DockGate reaches the repository, an SSH key that is connected to another GitHub repository, and whether the repository answers now (read only - nothing is changed). Next to each problem is its fix: **Access...** (a key for this repository, a token) and the check runs again after Save, or **Remove from DockGate** for a project whose folder is gone. It keeps working when the window is closed.
+
+---
+
 ## [2.93.143] - 2026-12-06
 
 ### Added

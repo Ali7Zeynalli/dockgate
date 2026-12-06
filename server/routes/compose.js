@@ -660,6 +660,40 @@ function staleGate(req, res, sid) {
   if (sid !== 'local' && !gate.isUnlocked(gate.keyOfReq(req), sid)) { res.status(403).json({ error: 'This server needs its access password first', needsAccessPassword: true, server: sid }); return false; }
   return true;
 }
+// ---------------------------------------------------------------- Git health check (Deploy Phase 5)
+// Every Git project of a server in one table: where its Git is, how DockGate reaches the repository, a key that is on
+// another GitHub repository, and whether the repository answers now (git ls-remote, read only - nothing is changed).
+async function gitHealthOf(project) {
+  const ctx = await resolveProjectGitContext(project);
+  if (!ctx || !ctx.isGit) {
+    if (ctx && ctx.gitError) return { project, state: /not there any more/.test(ctx.gitError) ? 'gone' : 'error', problem: ctx.gitError, reach: null };
+    return null; // not a Git project
+  }
+  const out = { project, ...gitCardFacts(project, ctx), state: 'ok', reach: null, problem: '' };
+  const git = engineGitFor(ctx);
+  try { await assertRootFor(ctx, git); } catch (e) { out.state = e.folderGone ? 'gone' : 'error'; out.problem = e.message; return out; }
+  if (ctx.keyId) { const u = keyUsedElsewhere(ctx.keyId, ctx.repoUrl, { except: project }); if (u.message) out.keyConflict = u.message; }
+  try { await git(['ls-remote', await gitSourceFor(ctx, git, { readOnly: true }), 'HEAD']); out.reach = 'ok'; }
+  catch (e) {
+    out.reach = 'failed';
+    out.problem = require('../git-access').explain(redactToken(String(e.stderr || e.message || e), ctx.token)) + (out.keyConflict ? `\n > ${out.keyConflict}` : '');
+  }
+  return out;
+}
+router.get('/git-health', async (req, res) => {
+  try {
+    const sid = staleServer(req);
+    if (!staleGate(req, res, sid)) return;
+    const names = recordsOf(sid).map(r => r.project);
+    const out = [];
+    let next = 0;
+    const worker = async () => { while (next < names.length) { const n = names[next++]; try { const r = await gitHealthOf(n); if (r) out.push(r); } catch (e) { out.push({ project: n, state: 'error', problem: e.message, reach: null }); } } };
+    await Promise.all([worker(), worker(), worker()]);
+    out.sort((a, b) => a.project.localeCompare(b.project));
+    res.json({ server: sid, projects: out });
+  } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
+});
+
 router.get('/stale', async (req, res) => {
   try {
     const sid = staleServer(req);

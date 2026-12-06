@@ -52,6 +52,42 @@ Router.register('compose', async (content, params = {}) => {
   }
 
   // Git > Access...: how DockGate reaches the repository of this stack (server/git-access.js).
+  // Projects > Git > Git health check...: every Git project of this server - where its Git is, how DockGate gets in, a
+  // key that is on another GitHub repository, and whether the repository answers now; a fix next to each problem.
+  async function openGitHealth() {
+    let working = true;
+    const m = showModal('Git health check', '<div data-gh class="text-sm text-muted">Asking every repository (read only - nothing is changed)...</div>', [{ label: 'Close', className: 'btn btn-secondary' }], { label: 'Git health check', keepAlive: () => working });
+    const ov = m.overlay, out = ov.querySelector('[data-gh]');
+    const modalEl = ov.querySelector('.modal'); if (modalEl) modalEl.style.width = 'min(1000px, 96vw)';
+    const run = async () => {
+      working = true; out.className = 'text-sm text-muted'; out.textContent = 'Asking every repository (read only - nothing is changed)...';
+      let res;
+      try { res = await API.get('/compose/git-health'); } catch (e) { working = false; m.setStatus('failed', e.message); out.innerHTML = `<div class="insight-card danger">${escapeHtml(e.message)}</div>`; return; }
+      working = false;
+      const ps = res.projects || [];
+      const bad = ps.filter(p => p.state !== 'ok' || p.reach === 'failed' || p.keyConflict).length;
+      m.setStatus('done', bad ? `${bad} project(s) need a look` : 'every project is fine');
+      out.className = '';
+      if (!ps.length) { out.innerHTML = '<div class="insight-card">No Git project on this server.</div>'; return; }
+      const reach = (p) => p.state === 'gone' ? UI.pill('bad', 'folder gone') : p.state === 'error' ? UI.pill('bad', 'error') : p.reach === 'ok' ? UI.pill('ok', 'answers') : UI.pill('bad', 'refused');
+      out.innerHTML = `<div class="ui-sub" style="margin-bottom:8px">${bad ? `<b>${bad}</b> of ${ps.length} project(s) need a look.` : `All ${ps.length} project(s) reach their repository.`} Read only: nothing was changed.</div>
+        ${UI.table([{ label: 'Project' }, { label: 'Git is' }, { label: 'Access' }, { label: 'Repository' }, { label: '', align: 'right' }], ps.map(p => ({ cells: [
+          `<b>${escapeHtml(p.project)}</b>`,
+          p.where ? `${escapeHtml(p.where.kind === 'dockgate' ? 'In DockGate' : p.where.kind === 'server' ? `On ${p.where.serverName}` : 'This host')}<div class="ui-sub td-mono" style="word-break:break-all">${escapeHtml(p.where.folder || '')}</div>` : '<span class="ui-sub">-</span>',
+          p.access ? `${escapeHtml(p.access.label)}${p.keyConflict ? `<div class="ui-sub" style="color:var(--warning)">${escapeHtml(p.keyConflict)}</div>` : ''}` : '<span class="ui-sub">-</span>',
+          `${reach(p)}${p.problem ? `<div class="ui-sub" style="white-space:pre-wrap;max-width:360px">${escapeHtml(p.problem.slice(0, 400))}</div>` : ''}`,
+          `${p.state === 'gone' ? UI.btn('Remove from DockGate...', `data-gh-rm="${escapeHtml(p.project)}"`, 'btn-xs btn-danger') : ''}${p.state === 'ok' && (p.reach === 'failed' || p.keyConflict) ? UI.btn('Access...', `data-gh-access="${escapeHtml(p.project)}"`, 'btn-xs') : ''} ${UI.btn('Open', `data-gh-open="${escapeHtml(p.project)}"`, 'btn-xs btn-secondary')}`,
+        ] })), { minWidth: 0 })}`;
+      out.querySelectorAll('[data-gh-access]').forEach(b => b.onclick = () => openGitAccess(b.dataset.ghAccess, { onSaved: run }));
+      out.querySelectorAll('[data-gh-open]').forEach(b => b.onclick = () => { m.close(); Router.navigate('deploy', { tab: 'compose', project: b.dataset.ghOpen }); });
+      out.querySelectorAll('[data-gh-rm]').forEach(b => b.onclick = () => showConfirm('Remove from DockGate', `The folder of <b>${escapeHtml(b.dataset.ghRm)}</b> is not there any more. DockGate's record of it, its saved access token and hold go; a copy is kept in data/backups. Nothing on the server is touched.`, async () => {
+        try { const r = await API.post('/compose/stale/remove', { server: res.server, projects: [b.dataset.ghRm] }); showToast(r.removed && r.removed.length ? 'Removed from DockGate' : `Not removed: ${(r.refused && r.refused[0] && r.refused[0].reason) || ''}`, r.removed && r.removed.length ? 'success' : 'error', 8000); run(); }
+        catch (e) { showToast(e.message, 'error'); }
+      }, true));
+    };
+    run();
+  }
+
   // Projects > Git > Check for old records...: DockGate's records of this server whose folder is gone (deleted or moved
   // outside DockGate). The server is asked once; ticked records are taken away from DockGate only (a copy is kept).
   async function openStaleRecords() {
@@ -141,6 +177,7 @@ Router.register('compose', async (content, params = {}) => {
       });
       document.getElementById('global-git-pull-custom')?.addEventListener('click', () => openCustomPathGitPullModal());
       document.getElementById('global-stale-records')?.addEventListener('click', () => openStaleRecords());
+      document.getElementById('global-git-health')?.addEventListener('click', () => openGitHealth());
       root.querySelectorAll('[data-files]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); openProjectFiles(btn.dataset.files); }));
       root.querySelectorAll('[data-tasks]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); Router.navigate('deploy', { tab: 'tasks', dir: btn.dataset.tasks }); }));
       root.querySelectorAll('[data-openfolder]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); QuickFiles.open(btn.dataset.openfolder); }));
@@ -549,6 +586,7 @@ Router.register('compose', async (content, params = {}) => {
                <div style="border-top:1px solid var(--border);margin:4px 0"></div>
                <button class="rmi" id="global-git-pull-custom">Pull and deploy a server path...</button>
                <div style="border-top:1px solid var(--border);margin:4px 0"></div>
+               <button class="rmi" id="global-git-health">Git health check...</button>
                <button class="rmi" id="global-stale-records">Check for old records...</button>
              </div>
            </div>
