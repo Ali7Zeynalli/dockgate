@@ -65,12 +65,25 @@ router.put('/:id', (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// POST /:id/test - verify the key can authenticate to a repo (git ls-remote).  body: { repoUrl }
+// POST /:id/test - verify the key can authenticate to a repo (git ls-remote).  body: { repoUrl, where }
+// where 'server': from the SSH server in use - where a project whose files live on the server is cloned (a test
+// from DockGate said "works" while the server itself could not reach the repository). Else from DockGate.
 router.post('/:id/test', async (req, res) => {
   try {
     if (!stmts.getSshKey.get(req.params.id)) return res.status(404).json({ error: 'SSH key not found' });
-    const r = await sshKeys.testAgainstRepo(req.params.id, (req.body || {}).repoUrl);
-    res.json({ success: true, ...r });
+    const { repoUrl, where } = req.body || {};
+    if (where === 'server') {
+      const RC = require('../remote-compose');
+      const server = RC.getActiveRemoteServer();
+      if (!server) return res.status(400).json({ error: 'No SSH server is in use - choose the server in the header first' });
+      if (!repoUrl || !/^(ssh:\/\/|[\w.-]+@[\w.-]+:)/.test(repoUrl)) return res.status(400).json({ error: 'Use an SSH URL, e.g. git@github.com:owner/repo.git' });
+      const name = server.name || server.host;
+      try { await RC.runGitOnRemote(server, String(req.params.id), null, ['ls-remote', repoUrl, 'HEAD']); }
+      catch (e) { return res.status(400).json({ error: `From ${name}: ${require('../git-access').explain(String(e.message || e))}` }); }
+      return res.json({ success: true, where: `the server ${name}` });
+    }
+    const r = await sshKeys.testAgainstRepo(req.params.id, repoUrl);
+    res.json({ success: true, where: 'DockGate', ...r });
   } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
 });
 

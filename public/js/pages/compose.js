@@ -52,6 +52,42 @@ Router.register('compose', async (content, params = {}) => {
   }
 
   // Git > Access...: how DockGate reaches the repository of this stack (server/git-access.js).
+  // Projects > Git > Git health check...: every Git project of this server - where its Git is, how DockGate gets in, a
+  // key that is on another GitHub repository, and whether the repository answers now; a fix next to each problem.
+  async function openGitHealth() {
+    let working = true;
+    const m = showModal('Git health check', '<div data-gh class="text-sm text-muted">Asking every repository (read only - nothing is changed)...</div>', [{ label: 'Close', className: 'btn btn-secondary' }], { label: 'Git health check', keepAlive: () => working });
+    const ov = m.overlay, out = ov.querySelector('[data-gh]');
+    const modalEl = ov.querySelector('.modal'); if (modalEl) modalEl.style.width = 'min(1000px, 96vw)';
+    const run = async () => {
+      working = true; out.className = 'text-sm text-muted'; out.textContent = 'Asking every repository (read only - nothing is changed)...';
+      let res;
+      try { res = await API.get('/compose/git-health'); } catch (e) { working = false; m.setStatus('failed', e.message); out.innerHTML = `<div class="insight-card danger">${escapeHtml(e.message)}</div>`; return; }
+      working = false;
+      const ps = res.projects || [];
+      const bad = ps.filter(p => p.state !== 'ok' || p.reach === 'failed' || p.keyConflict).length;
+      m.setStatus('done', bad ? `${bad} project(s) need a look` : 'every project is fine');
+      out.className = '';
+      if (!ps.length) { out.innerHTML = '<div class="insight-card">No Git project on this server.</div>'; return; }
+      const reach = (p) => p.state === 'gone' ? UI.pill('bad', 'folder gone') : p.state === 'error' ? UI.pill('bad', 'error') : p.reach === 'ok' ? UI.pill('ok', 'answers') : UI.pill('bad', 'refused');
+      out.innerHTML = `<div class="ui-sub" style="margin-bottom:8px">${bad ? `<b>${bad}</b> of ${ps.length} project(s) need a look.` : `All ${ps.length} project(s) reach their repository.`} Read only: nothing was changed.</div>
+        ${UI.table([{ label: 'Project' }, { label: 'Git is' }, { label: 'Access' }, { label: 'Repository' }, { label: '', align: 'right' }], ps.map(p => ({ cells: [
+          `<b>${escapeHtml(p.project)}</b>`,
+          p.where ? `${escapeHtml(p.where.kind === 'dockgate' ? 'In DockGate' : p.where.kind === 'server' ? `On ${p.where.serverName}` : 'This host')}<div class="ui-sub td-mono" style="word-break:break-all">${escapeHtml(p.where.folder || '')}</div>` : '<span class="ui-sub">-</span>',
+          p.access ? `${escapeHtml(p.access.label)}${p.keyConflict ? `<div class="ui-sub" style="color:var(--warning)">${escapeHtml(p.keyConflict)}</div>` : ''}` : '<span class="ui-sub">-</span>',
+          `${reach(p)}${p.problem ? `<div class="ui-sub" style="white-space:pre-wrap;max-width:360px">${escapeHtml(p.problem.slice(0, 400))}</div>` : ''}`,
+          `${p.state === 'gone' ? UI.btn('Remove from DockGate...', `data-gh-rm="${escapeHtml(p.project)}"`, 'btn-xs btn-danger') : ''}${p.state === 'ok' && (p.reach === 'failed' || p.keyConflict) ? UI.btn('Access...', `data-gh-access="${escapeHtml(p.project)}"`, 'btn-xs') : ''} ${UI.btn('Open', `data-gh-open="${escapeHtml(p.project)}"`, 'btn-xs btn-secondary')}`,
+        ] })), { minWidth: 0 })}`;
+      out.querySelectorAll('[data-gh-access]').forEach(b => b.onclick = () => openGitAccess(b.dataset.ghAccess, { onSaved: run }));
+      out.querySelectorAll('[data-gh-open]').forEach(b => b.onclick = () => { m.close(); Router.navigate('deploy', { tab: 'compose', project: b.dataset.ghOpen }); });
+      out.querySelectorAll('[data-gh-rm]').forEach(b => b.onclick = () => showConfirm('Remove from DockGate', `The folder of <b>${escapeHtml(b.dataset.ghRm)}</b> is not there any more. DockGate's record of it, its saved access token and hold go; a copy is kept in data/backups. Nothing on the server is touched.`, async () => {
+        try { const r = await API.post('/compose/stale/remove', { server: res.server, projects: [b.dataset.ghRm] }); showToast(r.removed && r.removed.length ? 'Removed from DockGate' : `Not removed: ${(r.refused && r.refused[0] && r.refused[0].reason) || ''}`, r.removed && r.removed.length ? 'success' : 'error', 8000); run(); }
+        catch (e) { showToast(e.message, 'error'); }
+      }, true));
+    };
+    run();
+  }
+
   // Projects > Git > Check for old records...: DockGate's records of this server whose folder is gone (deleted or moved
   // outside DockGate). The server is asked once; ticked records are taken away from DockGate only (a copy is kept).
   async function openStaleRecords() {
@@ -97,7 +133,7 @@ Router.register('compose', async (content, params = {}) => {
         ${opt('token', 'Access token (HTTPS)', 'A GitHub / GitLab / Bitbucket token with read access to the repository. Stored encrypted in DockGate; never written into the repository.')}
         <div data-ga="token" style="margin:0 0 10px 26px"><input class="input" type="password" id="ga-token" autocomplete="off" placeholder="${cur.hasToken ? '•••••••• saved - type to replace' : 'ghp_... / glpat-...'}"></div>
         ${opt('key', 'SSH key', 'One of Servers > SSH keys. Add its public key to the repository\'s Deploy keys (read access is enough).')}
-        <div data-ga="key" style="margin:0 0 10px 26px">${keys.length ? `<select class="select" id="ga-key">${keys.map(k => `<option value="${escapeHtml(k.id)}" ${String(cur.keyId) === String(k.id) ? 'selected' : ''}>${escapeHtml(k.name || k.id)}</option>`).join('')}</select><div class="ui-sub" data-ga-used style="color:var(--warning);margin-top:4px"></div>` : '<span class="ui-sub">No SSH keys yet - create one in Servers > SSH keys.</span>'}</div>
+        <div data-ga="key" style="margin:0 0 10px 26px">${`<select class="select" id="ga-key">${keys.map(k => `<option value="${escapeHtml(k.id)}" ${String(cur.keyId) === String(k.id) ? 'selected' : ''}>${escapeHtml(k.name || k.id)}</option>`).join('')}</select><div class="ui-sub" data-ga-used style="color:var(--warning);margin-top:4px"></div><button type="button" class="btn btn-secondary btn-sm" data-ga-newkey style="margin-top:6px" title="GitHub takes a deploy key into one repository only - DockGate makes one for this repository">New key for this repository</button><div data-ga-newkey-box></div>`}${keys.length ? '' : '<div class="ui-sub">No SSH keys yet - make one for this repository above.</div>'}</div>
         <div style="display:flex;gap:8px;align-items:center">${UI.btn('Test', 'data-ga-test')}<span class="text-sm" id="ga-res"></span></div>`,
       onOpen: (ov) => {
         const sync = () => { const m = (ov.querySelector('input[name=ga-m]:checked') || {}).value; ov.querySelectorAll('[data-ga]').forEach(x => { x.style.display = x.dataset.ga === m ? '' : 'none'; }); };
@@ -105,6 +141,11 @@ Router.register('compose', async (content, params = {}) => {
         // a key on another GitHub repository: said here, before it is saved
         const used = () => window.GitWindow.keyUsageNote(ov.querySelector('[data-ga-used]'), (ov.querySelector('input[name=ga-m]:checked') || {}).value === 'key' ? (ov.querySelector('#ga-key') || {}).value : '', cur.repoUrl, project);
         ov.querySelector('#ga-key')?.addEventListener('change', used); ov.querySelectorAll('input[name=ga-m]').forEach(r => r.addEventListener('change', used)); used();
+        ov.querySelector('[data-ga-newkey]')?.addEventListener('click', async (e) => {
+          e.currentTarget.disabled = true;
+          await window.GitWindow.newRepoKey(cur.repoUrl, ov.querySelector('#ga-key'), ov.querySelector('[data-ga-newkey-box]'));
+          e.currentTarget.disabled = false;
+        });
         ov.querySelector('[data-ga-test]').onclick = async () => {
           const res = ov.querySelector('#ga-res'); res.textContent = 'Asking the repository...'; res.style.color = '';
           const m = (ov.querySelector('input[name=ga-m]:checked') || {}).value;
@@ -136,6 +177,7 @@ Router.register('compose', async (content, params = {}) => {
       });
       document.getElementById('global-git-pull-custom')?.addEventListener('click', () => openCustomPathGitPullModal());
       document.getElementById('global-stale-records')?.addEventListener('click', () => openStaleRecords());
+      document.getElementById('global-git-health')?.addEventListener('click', () => openGitHealth());
       root.querySelectorAll('[data-files]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); openProjectFiles(btn.dataset.files); }));
       root.querySelectorAll('[data-tasks]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); Router.navigate('deploy', { tab: 'tasks', dir: btn.dataset.tasks }); }));
       root.querySelectorAll('[data-openfolder]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); QuickFiles.open(btn.dataset.openfolder); }));
@@ -323,6 +365,9 @@ Router.register('compose', async (content, params = {}) => {
     const card = (title, inner, extra = '') => `<div class="card" style="padding:14px 16px${extra}"><div style="font-weight:600;margin-bottom:8px">${title}</div>${inner}</div>`;
     const pathv = (v) => `<span class="td-mono" title="${escapeHtml(v || '')}" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left">${escapeHtml(v || '-')}</span>`;
     const row = (k, v) => `<div style="display:flex;gap:10px;padding:3px 0"><span class="ui-sub" style="width:130px;flex:none">${k}</span><span style="min-width:0;flex:1;word-break:break-all">${v}</span></div>`;
+    // where the Git of the stack is, how DockGate reaches the repository, its last update (GET .../git: where, access, lastUpdate)
+    const RESULT = { done: 'done', skipped: 'skipped', failed: 'failed' };
+    const gitFacts = (g) => (g && g.where ? `${row('Git is', escapeHtml(g.where.label))}${row('Access', escapeHtml(g.access ? g.access.label : '-'))}${row('Last update', g.lastUpdate ? `${escapeHtml(RESULT[g.lastUpdate.result] || g.lastUpdate.result)} - ${escapeHtml(formatTime(new Date(g.lastUpdate.at).toISOString()))}${g.lastUpdate.result !== 'done' && g.lastUpdate.message ? `<div class="ui-sub">${escapeHtml(g.lastUpdate.message.slice(0, 200))}</div>` : ''}` : '<span class="ui-sub">none yet</span>')}` : '');
 
     if (tab === 'overview') {
       let last = null;
@@ -333,7 +378,7 @@ Router.register('compose', async (content, params = {}) => {
       const gitCard = isGit && gitProblem
         ? card('Git', `<div class="insight-card warning" style="word-break:break-word">${escapeHtml(gitProblem)}</div>${git.folderGone ? `<div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">${UI.btn('Remove from DockGate...', 'data-cp-rmrecord', 'btn-danger')}</div><div class="ui-sub" style="margin-top:6px">Takes DockGate's record of it away (a copy is kept in data/backups); nothing on the server is touched. To run it again, deploy it from Git as a new project.</div>` : ''}`)
         : isGit
-        ? card('Git', `${row('Repository', `<span class="td-mono">${escapeHtml(git.repoUrl || (p.gitInfo && p.gitInfo.repoUrl) || '-')}</span>`)}${row('Branch', escapeHtml(git.branch || '-'))}${row('Commit', `<span class="td-mono">${escapeHtml((git.deployedCommit || '').slice(0, 7) || '-')}</span>`)}
+        ? card('Git', `${row('Repository', `<span class="td-mono">${escapeHtml(git.repoUrl || (p.gitInfo && p.gitInfo.repoUrl) || '-')}</span>`)}${row('Branch', escapeHtml(git.branch || '-'))}${row('Commit', `<span class="td-mono">${escapeHtml((git.deployedCommit || '').slice(0, 7) || '-')}</span>`)}${gitFacts(git)}
             <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">${UI.btn('Update from Git...', `data-git-update="${n}"`, 'btn-primary')} ${UI.btn('History', `data-cp-gotab="git"`)} ${UI.btn('Access...', `data-git-access="${n}" title="How DockGate reaches the repository: the server's own git setup, an access token or an SSH key"`)}</div>`)
         : card('Git', `<div class="ui-sub">This stack's files are not a Git checkout. Connect it to a repository to pull new code, deploy on every push and keep a history of commits.</div><div style="margin-top:8px">${UI.btn('Connect to Git...', `data-git-connect="${n}"`, 'btn-primary')}</div>`);
       body.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px">
@@ -366,7 +411,7 @@ Router.register('compose', async (content, params = {}) => {
           `${t.canUndo ? UI.btn('Undo...', `data-gw-undo="${r.id}"`) : ''} ${t.canGoBack ? UI.btn('Go back...', `data-gw-back="${escapeHtml(r.from_commit)}" title="Preview going back to ${escapeHtml(String(r.from_commit).slice(0, 7))}, the commit before this update"`) : ''}`,
         ] };
       });
-      body.innerHTML = `${gitProblem ? `<div class="insight-card warning" style="margin-bottom:12px;word-break:break-word">${escapeHtml(gitProblem)}</div>` : ''}${card('Git', `${row('Repository', `<span class="td-mono">${escapeHtml(git.repoUrl || '-')}</span>`)}${row('Branch', escapeHtml(git.branch || '(the repository\'s default)'))}${row('Deployed commit', `<span class="td-mono">${escapeHtml(String(git.deployedCommit || '-').slice(0, 12))}</span>`)}
+      body.innerHTML = `${gitProblem ? `<div class="insight-card warning" style="margin-bottom:12px;word-break:break-word">${escapeHtml(gitProblem)}</div>` : ''}${card('Git', `${row('Repository', `<span class="td-mono">${escapeHtml(git.repoUrl || '-')}</span>`)}${row('Branch', escapeHtml(git.branch || '(the repository\'s default)'))}${row('Deployed commit', `<span class="td-mono">${escapeHtml(String(git.deployedCommit || '-').slice(0, 12))}</span>`)}${gitFacts(git)}
           <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">${UI.btn('Update from Git...', `data-git-update="${n}"`, 'btn-primary')} ${UI.btn('Change branch...', 'data-gw-branch')} ${UI.btn('Access...', `data-git-access="${n}"`)}</div>`)}
         ${hold ? `<div class="insight-card warning" style="margin-top:12px">Held at <span class="td-mono">${escapeHtml(String(hold.commit).slice(0, 7))}</span> after ${escapeHtml(hold.reason || 'a change by hand')} (${escapeHtml(formatTime(new Date(hold.at).toISOString()))}) - schedules, webhooks, Update all and deploy recipes run by their webhook or schedule leave it here. <b>Update from Git...</b> moves it on.</div>` : ''}
         <div style="margin-top:12px">${card('History', UI.table([{ label: 'When' }, { label: 'Update' }, { label: 'Result' }, { label: 'By' }, { label: '', align: 'right' }], rows, { empty: 'No updates yet - every Pull, Force pull, branch change, go back and undo is listed here.', minWidth: 720 }))}</div>`;
@@ -541,6 +586,7 @@ Router.register('compose', async (content, params = {}) => {
                <div style="border-top:1px solid var(--border);margin:4px 0"></div>
                <button class="rmi" id="global-git-pull-custom">Pull and deploy a server path...</button>
                <div style="border-top:1px solid var(--border);margin:4px 0"></div>
+               <button class="rmi" id="global-git-health">Git health check...</button>
                <button class="rmi" id="global-stale-records">Check for old records...</button>
              </div>
            </div>
@@ -704,7 +750,7 @@ Router.register('compose', async (content, params = {}) => {
       </div>
       <div class="input-group" id="gd-token-row"><label>Access token</label><input class="input" id="gd-token" type="password" placeholder="GitHub PAT with repo scope - not logged" autocomplete="new-password"></div>
       <div class="input-group" id="gd-key-row" style="display:none"><label>SSH key</label>
-        ${keys.length ? `<select class="select" id="gd-key">${keyOpts}</select><div class="text-xs" id="gd-key-used" style="color:var(--warning);margin-top:4px"></div>` : `<div class="text-xs" style="color:var(--warning)">No SSH keys yet - create one in <b>Servers > SSH Keys</b> first.</div>`}
+        ${`<select class="select" id="gd-key">${keyOpts}</select><div class="text-xs" id="gd-key-used" style="color:var(--warning);margin-top:4px"></div><button type="button" class="btn btn-secondary btn-sm" id="gd-newkey" style="margin-top:6px" title="GitHub takes a deploy key into one repository only - DockGate makes one for this repository">New key for this repository</button><div id="gd-newkey-box"></div>`}${keys.length ? '' : '<div class="text-xs">No SSH keys yet - make one for this repository.</div>'}
         <span class="text-xs text-muted" style="margin-top:4px;display:block">Use the SSH URL <code>git@github.com:owner/repo.git</code>, and add this key's public part to your Git host.</span>
         ${keys.length ? `<button type="button" class="btn btn-secondary btn-sm" id="gd-test" style="margin-top:6px;align-self:flex-start">Test key ↔ repo</button>` : ''}
       </div>
@@ -727,13 +773,21 @@ Router.register('compose', async (content, params = {}) => {
     // the chosen key on another GitHub repository: said before the deploy (one deploy key = one repository on GitHub)
     const gdKeyUsed = () => window.GitWindow.keyUsageNote(root.querySelector('#gd-key-used'), authSel.value === 'sshkey' ? (root.querySelector('#gd-key') || {}).value : '', root.querySelector('#gd-url').value.trim());
     root.querySelector('#gd-key')?.addEventListener('change', gdKeyUsed); root.querySelector('#gd-url').addEventListener('change', gdKeyUsed); authSel.addEventListener('change', gdKeyUsed);
+    root.querySelector('#gd-newkey')?.addEventListener('click', async (e) => {
+      const b = e.currentTarget; b.disabled = true;
+      const r = await window.GitWindow.newRepoKey(root.querySelector('#gd-url').value.trim(), root.querySelector('#gd-key'), root.querySelector('#gd-newkey-box'));
+      if (r && r.repoUrl) root.querySelector('#gd-url').value = r.repoUrl; // a key needs the SSH URL
+      b.disabled = false; gdKeyUsed();
+    });
     root.querySelector('#gd-test')?.addEventListener('click', async (e) => {
       const tb = e.currentTarget;
       const keyId = root.querySelector('#gd-key')?.value;
       const repoUrl = root.querySelector('#gd-url').value.trim();
       if (!keyId || !repoUrl) { showToast('Pick a key and enter the SSH repo URL', 'warning'); return; }
       tb.disabled = true; tb.textContent = 'Testing...';
-      try { await API.post(`/ssh-keys/${keyId}/test`, { repoUrl }); showToast('✓ Key works - repo reachable', 'success', 4000); }
+      // tested where the clone runs: on the SSH server, unless the files are kept in DockGate
+      const where = remote && (readPlace() || {}).place !== 'dockgate' ? 'server' : 'dockgate';
+      try { const r = await API.post(`/ssh-keys/${keyId}/test`, { repoUrl, where }); showToast(`✓ Key works - the repository answers ${r.where === 'DockGate' ? 'DockGate' : r.where}`, 'success', 5000); }
       catch (err) { showToast(err.message, 'error', 9000); }
       finally { tb.disabled = false; tb.textContent = 'Test key ↔ repo'; }
     });

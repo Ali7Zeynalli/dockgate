@@ -549,3 +549,64 @@ test('an SSH key already on another GitHub repository: DockGate says where (GitH
   const gl = (await request(app).get(api('key-usages?key=7&repo=' + encodeURIComponent('git@gitlab.com:acme/x.git')))).body;
   assert.deepStrictEqual(gl.others, [], 'only GitHub has the one-repository rule');
 });
+
+test('a key for one repository: made in the store, named after it, with the page of the host where it is added', async () => {
+  const gh = await request(app).post(api('repo-key')).send({ repoUrl: 'git@github.com:acme/shop.git' });
+  assert.strictEqual(gh.status, 200, JSON.stringify(gh.body));
+  assert.match(gh.body.key.public_key, /^ssh-ed25519 /);
+  assert.match(gh.body.key.name, /acme\/shop/);
+  assert.strictEqual(gh.body.addUrl, 'https://github.com/acme/shop/settings/keys/new');
+  assert.strictEqual(gh.body.repoUrl, 'git@github.com:acme/shop.git');
+  const fromHttps = (await request(app).post(api('repo-key')).send({ repoUrl: 'https://github.com/acme/blog' })).body;
+  assert.strictEqual(fromHttps.repoUrl, 'git@github.com:acme/blog.git', 'a key needs the SSH URL: given back');
+  assert.strictEqual((await request(app).post(api('repo-key')).send({ repoUrl: 'git@gitlab.com:team/app.git' })).body.addUrl, 'https://gitlab.com/team/app/-/settings/repository');
+  assert.strictEqual((await request(app).post(api('repo-key')).send({ repoUrl: 'git@bitbucket.org:team/app.git' })).body.addUrl, 'https://bitbucket.org/team/app/admin/access-keys/');
+  assert.strictEqual((await request(app).post(api('repo-key')).send({ repoUrl: 'not a url' })).status, 400);
+  const keys = require('../../server/db').stmts.getSshKeys ? require('../../server/db').stmts.getSshKeys.all() : [];
+  if (keys.length) assert.ok(keys.some(k => k.id === gh.body.key.id));
+});
+
+test('the Git card says where Git is, how DockGate reaches the repository, and the last update', async () => {
+  const GA = require('../../server/git-access');
+  const p = managed('gwwhere');
+  let g = (await request(app).get(api('gwwhere/git'))).body;
+  assert.strictEqual(g.where.kind, 'host', JSON.stringify(g.where));
+  assert.strictEqual(g.where.folder, p.dir);
+  assert.match(g.where.label, /this DockGate host/i);
+  assert.strictEqual(g.access.method, 'server');
+  assert.strictEqual(g.lastUpdate, null);
+  GA.set('local', 'gwwhere', { method: 'token', token: 'tok-WHERE-1', host: 'github.com' });
+  g = (await request(app).get(api('gwwhere/git'))).body;
+  assert.strictEqual(g.access.method, 'token');
+  assert.match(g.access.label, /github\.com/);
+  assert.doesNotMatch(JSON.stringify(g), /tok-WHERE-1/, 'never the token');
+  p.push('v2\n');
+  const pv = (await request(app).post(api('gwwhere/git/preview')).send({})).body;
+  GA.set('local', 'gwwhere', { method: 'server' });
+  await update('gwwhere', { previewId: pv.previewId, mode: 'pull' });
+  g = (await request(app).get(api('gwwhere/git'))).body;
+  assert.strictEqual(g.lastUpdate.result, 'done');
+  assert.ok(g.lastUpdate.at > 0);
+});
+
+test('Git health check: every Git project of the server - where, access, a key on another repository, does it reach the repository', async () => {
+  const ds = require('../../server/docker'), orig = ds.listComposeProjects;
+  ds.listComposeProjects = async () => [];
+  try {
+    managed('ghok');                              // reaches its repository
+    goneProject('ghgone');                        // its folder is gone
+    const bad = managed('ghbad');                 // its repository is not there
+    fs.writeFileSync(path.join(bad.dir, '.dockgate-git.json'), JSON.stringify({ ...bad.meta(), repoUrl: 'file:///nonexistent/repo.git' }));
+    require('node:child_process').execSync(`git -C ${bad.dir} remote set-url origin file:///nonexistent/repo.git`);
+    const r = await request(app).get(api('git-health?server=local'));
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    const by = Object.fromEntries(r.body.projects.map(p => [p.project, p]));
+    assert.strictEqual(by.ghok.reach, 'ok', JSON.stringify(by.ghok));
+    assert.strictEqual(by.ghok.where.kind, 'host');
+    assert.strictEqual(by.ghok.access.method, 'server');
+    assert.strictEqual(by.ghgone.state, 'gone');
+    assert.match(by.ghgone.problem, /not there any more/);
+    assert.strictEqual(by.ghbad.reach, 'failed');
+    assert.ok(by.ghbad.problem, 'says why');
+  } finally { ds.listComposeProjects = orig; }
+});

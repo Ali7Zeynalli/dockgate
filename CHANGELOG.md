@@ -2,6 +2,42 @@
 
 ---
 
+## [2.93.144] - 2026-12-06
+
+### Added
+- **Git health check.** **Projects > Git ▾ > Git health check...** lists every Git project of the server in one table: where its Git is (this host, the server and its folder, or DockGate), how DockGate reaches the repository, an SSH key that is connected to another GitHub repository, and whether the repository answers now (read only - nothing is changed). Next to each problem is its fix: **Access...** (a key for this repository, a token) and the check runs again after Save, or **Remove from DockGate** for a project whose folder is gone. It keeps working when the window is closed.
+
+---
+
+## [2.93.143] - 2026-12-06
+
+### Added
+- **The Git card says where Git is, how DockGate gets in, and the last update.** *Git is*: on this DockGate host, on the server (its name and folder), or in DockGate with the files copied to the server - where there is then no Git at all. *Access*: the SSH key by name, an access token and its host, or the server's own git setup. *Last update*: its result and time. Also on the Git tab.
+- **Update from Git warns when a project kept in DockGate would not reach the server.** Without *Start the stack again* its files stay in DockGate and the server keeps the old ones; the window says so and where to copy them.
+
+---
+
+## [2.93.142] - 2026-12-06
+
+### Added
+- **New key for this repository.** Next to the SSH key choice in Deploy from Git, Connect to Git and Git > Access..., one click makes an SSH key for that one repository (GitHub takes a deploy key into one repository only), chooses it, and shows its public key with Copy and a link to the host's page where it is added as a deploy key (GitHub, GitLab, Bitbucket) - read access is enough. An HTTPS repository URL is turned into its SSH form, which a key needs. The choice is there even before the store has any key.
+
+---
+
+## [2.93.141] - 2026-12-06
+
+### Fixed
+- **"Test key ↔ repo" tests from where the clone runs.** In Deploy from Git it always asked the repository from DockGate itself, while a project whose files live on an SSH server is cloned by that server - so it could say "works" and the deploy then fail (the server's own way to GitHub, a firewall). It now asks from the SSH server for such a project, from DockGate for one kept in DockGate, and says which; a refusal says what to do.
+
+---
+
+## [2.93.140] - 2026-12-06
+
+### Changed
+- **Git and Compose on SSH servers log in once, not for every command.** Every command opened an SSH connection of its own - a git command two, with one more for "is git installed" - so one Update from Git preview logged in about 40 times, Update all many times more, and a server could start refusing (sshd's MaxStartups). Commands now run on the per-server pool of warm connections the Files browser already uses (at most 8 per server); whether git is installed and the deploy key on the server are checked once per server for a while. On a test server: 10 git commands went from 20 logins to 1, about three times faster - more over a real network.
+
+---
+
 ## [2.93.139] - 2026-12-03
 
 ### Added

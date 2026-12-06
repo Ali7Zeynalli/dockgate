@@ -56,17 +56,39 @@ function shq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
 // onData (optional): called with each output chunk as it arrives, for live streaming to a job log.
 // opts.stdin (optional): text written to the command's stdin, then closed - how a secret reaches a command without
 // being part of it (the command line is visible to every user of the server in `ps`).
-function execRemote(server, cmd, onData, { stdin = null } = {}) {
-  return withConn(server, conn => new Promise((resolve, reject) => {
+// Runs on a connection of the per-server pool (ssh-pool.js) - one login serves many commands. Before, every command
+// opened a connection of its own (and a git command two: one more for `command -v git`), so one Update from Git preview
+// logged in ~40 times; slow, and over sshd's MaxStartups a source of random handshake failures. A command whose
+// channel could not be opened (a connection that died while idle) is tried once more on a fresh connection; one that
+// started is never run twice.
+async function execRemote(server, cmd, onData, opts = {}) {
+  const pool = require('./ssh-pool');
+  for (let attempt = 0; ; attempt++) {
+    const lease = await pool.acquire(server);
+    let opened = false;
+    try {
+      const r = await execOn(lease.conn, cmd, onData, opts, () => { opened = true; });
+      pool.release(lease);
+      return r;
+    } catch (e) {
+      pool.destroyLease(lease);
+      if (!opened && attempt === 0) continue;
+      throw e;
+    }
+  }
+}
+function execOn(conn, cmd, onData, { stdin = null } = {}, onOpen = () => {}) {
+  return new Promise((resolve, reject) => {
     conn.exec(cmd, (err, stream) => {
       if (err) return reject(err);
+      onOpen();
       if (stdin != null) stream.end(stdin);
       let out = '', errout = '';
       stream.on('data', d => { const s = d.toString(); out += s; if (onData) onData(s); });
       stream.stderr.on('data', d => { const s = d.toString(); errout += s; if (onData) onData(s); });
       stream.on('close', (code) => resolve({ code: code || 0, stdout: out, stderr: errout }));
     });
-  }));
+  });
 }
 
 // Resolve a leading "~" to the remote user's $HOME so SFTP (which doesn't expand ~) gets an absolute path.
@@ -88,15 +110,27 @@ async function checkComposeAvailable(server) {
   return r.code === 0 && !!(r.stdout || '').trim();
 }
 
-// Is `git` available on the remote host?
+// Is `git` available on the remote host? A yes is kept for a while per server (asked before every git command it cost
+// one more login each time); a no is asked again, so installing git works at once.
+const gitThere = new Map(); // server key -> time it was seen
+const GIT_SEEN_MS = 10 * 60 * 1000;
+const serverKey = (s) => `${s.id || ''}|${s.host}|${s.port || 22}|${s.username}`;
 async function checkGitAvailable(server) {
+  const k = serverKey(server), at = gitThere.get(k);
+  if (at && Date.now() - at < GIT_SEEN_MS) return true;
   const r = await execRemote(server, 'command -v git 2>/dev/null');
-  return r.code === 0 && !!(r.stdout || '').trim();
+  const ok = r.code === 0 && !!(r.stdout || '').trim();
+  if (ok) gitThere.set(k, Date.now()); else gitThere.delete(k);
+  return ok;
 }
 
 // Provision an SSH private key from Dockgate store to the remote server at ~/.dockgate/keys/dg_key_<id> (mode 0600)
+// Written once per server and key for a while (it was written again before every git command - one more login each)
+const keyWritten = new Map(); // server key + key id -> time
 async function ensureRemoteKey(server, keyId) {
   if (!keyId) return null;
+  const wk = `${serverKey(server)}|${keyId}`, at = keyWritten.get(wk);
+  if (at && Date.now() - at < GIT_SEEN_MS) return `$HOME/.dockgate/keys/dg_key_${keyId}`;
   const { getDecryptedPrivateKey } = require('./ssh-keys');
   const { privateKey } = getDecryptedPrivateKey(keyId);
   const b64 = Buffer.from(privateKey, 'utf8').toString('base64');
@@ -105,12 +139,14 @@ async function ensureRemoteKey(server, keyId) {
   const cmd = `mkdir -p ${remoteDir} && chmod 700 ${remoteDir} && echo ${shq(b64)} | base64 -d > ${remoteFile} && chmod 600 ${remoteFile}`;
   const r = await execRemote(server, cmd);
   if (r.code !== 0) throw new Error('Failed to install SSH key on remote server: ' + (r.stderr || r.stdout || ''));
+  keyWritten.set(wk, Date.now());
   return remoteFile;
 }
 
 // Remove an SSH key from the remote server
 async function removeRemoteKey(server, keyId) {
   if (!keyId) return;
+  keyWritten.delete(`${serverKey(server)}|${keyId}`);
   try {
     await execRemote(server, `rm -f "$HOME/.dockgate/keys/dg_key_${keyId}"`);
   } catch (e) { }

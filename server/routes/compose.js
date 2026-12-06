@@ -572,6 +572,35 @@ router.get('/key-usages', (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// ---------------------------------------------------------------- a key for one repository
+// GitHub takes a deploy key into one repository only, so DockGate makes a key of its own for each repository: the
+// public half is shown with the page of the host where it is added (read access is enough), then Test.
+/** The page where a deploy key of the repository is added on its host; '' for another host. */
+function deployKeyPage(url) {
+  const id = repoIdOf(url);
+  const m = /^([^/]+)\/(.+)$/.exec(id);
+  if (!m) return '';
+  const [, host, repo] = m;
+  if (host === 'github.com') return `https://github.com/${repo}/settings/keys/new`;
+  if (host === 'gitlab.com') return `https://gitlab.com/${repo}/-/settings/repository`;
+  if (host === 'bitbucket.org') return `https://bitbucket.org/${repo}/admin/access-keys/`;
+  return '';
+}
+// body { repoUrl } -> { key: { id, name, public_key, fingerprint }, repoUrl (its SSH form), addUrl }
+router.post('/repo-key', async (req, res) => {
+  try {
+    const GA = require('../git-access');
+    const raw = String((req.body || {}).repoUrl || '').trim();
+    const sshUrl = GA.toSsh(raw);
+    const id = repoIdOf(sshUrl);
+    if (!id || !/^(ssh:\/\/|[\w.-]+@[\w.-]+:)/.test(sshUrl)) return res.status(400).json({ error: 'Type the repository URL first (git@github.com:owner/repo.git or https://github.com/owner/repo)' });
+    const repo = id.replace(/^[^/]+\//, '');
+    const key = await require('../ssh-keys').generate({ name: `deploy ${repo}`.slice(0, 80), description: `Deploy key for ${id} - made by DockGate for this one repository` });
+    logAction({ req, resourceType: 'ssh-key', resourceId: String(key.id), resourceName: key.name, action: 'generate', details: { repository: id, forOneRepository: true } });
+    res.json({ key, repoUrl: /\.git$/.test(sshUrl) ? sshUrl : `${sshUrl}.git`, addUrl: deployKeyPage(sshUrl) });
+  } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
+});
+
 // ---------------------------------------------------------------- old records (Deploy Phase 5)
 // DockGate's records of a server whose folder is gone (deleted or moved outside DockGate). The check asks the server once
 // (an SSH call with every folder, one docker ps); removing takes DockGate's record only - a copy is kept first.
@@ -631,6 +660,40 @@ function staleGate(req, res, sid) {
   if (sid !== 'local' && !gate.isUnlocked(gate.keyOfReq(req), sid)) { res.status(403).json({ error: 'This server needs its access password first', needsAccessPassword: true, server: sid }); return false; }
   return true;
 }
+// ---------------------------------------------------------------- Git health check (Deploy Phase 5)
+// Every Git project of a server in one table: where its Git is, how DockGate reaches the repository, a key that is on
+// another GitHub repository, and whether the repository answers now (git ls-remote, read only - nothing is changed).
+async function gitHealthOf(project) {
+  const ctx = await resolveProjectGitContext(project);
+  if (!ctx || !ctx.isGit) {
+    if (ctx && ctx.gitError) return { project, state: /not there any more/.test(ctx.gitError) ? 'gone' : 'error', problem: ctx.gitError, reach: null };
+    return null; // not a Git project
+  }
+  const out = { project, ...gitCardFacts(project, ctx), state: 'ok', reach: null, problem: '' };
+  const git = engineGitFor(ctx);
+  try { await assertRootFor(ctx, git); } catch (e) { out.state = e.folderGone ? 'gone' : 'error'; out.problem = e.message; return out; }
+  if (ctx.keyId) { const u = keyUsedElsewhere(ctx.keyId, ctx.repoUrl, { except: project }); if (u.message) out.keyConflict = u.message; }
+  try { await git(['ls-remote', await gitSourceFor(ctx, git, { readOnly: true }), 'HEAD']); out.reach = 'ok'; }
+  catch (e) {
+    out.reach = 'failed';
+    out.problem = require('../git-access').explain(redactToken(String(e.stderr || e.message || e), ctx.token)) + (out.keyConflict ? `\n > ${out.keyConflict}` : '');
+  }
+  return out;
+}
+router.get('/git-health', async (req, res) => {
+  try {
+    const sid = staleServer(req);
+    if (!staleGate(req, res, sid)) return;
+    const names = recordsOf(sid).map(r => r.project);
+    const out = [];
+    let next = 0;
+    const worker = async () => { while (next < names.length) { const n = names[next++]; try { const r = await gitHealthOf(n); if (r) out.push(r); } catch (e) { out.push({ project: n, state: 'error', problem: e.message, reach: null }); } } };
+    await Promise.all([worker(), worker(), worker()]);
+    out.sort((a, b) => a.project.localeCompare(b.project));
+    res.json({ server: sid, projects: out });
+  } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
+});
+
 router.get('/stale', async (req, res) => {
   try {
     const sid = staleServer(req);
@@ -2283,10 +2346,36 @@ router.get('/:project/git', async (req, res) => {
       deployedCommit: ctx.deployedCommit || '',
       serverId: ctx.serverId || 'local',
       type: ctx.type,
-      repoRoot: ctx.repoRoot
+      repoRoot: ctx.repoRoot,
+      ...gitCardFacts(req.params.project, ctx),
     });
   } catch (err) { res.json({ gitManaged: false, error: (err.message || '').toString() }); }
 });
+
+/**
+ * What the Git card says of a project (Deploy Phase 5): where its Git is - this host, an SSH server, or DockGate with
+ * the files copied to the server (no Git there) -, how DockGate reaches the repository, and its last update.
+ * Never a token.
+ */
+function gitCardFacts(project, ctx) {
+  const { stmts } = require('../db');
+  const sid = ctx.serverId || 'local';
+  const serverName = (id) => { if (!id || id === 'local') return 'this DockGate host'; const s = stmts.getServer.get(id); return s ? (s.name || s.host) : id; };
+  let where;
+  if (ctx.mirror) where = { kind: 'dockgate', folder: ctx.repoRoot, serverName: serverName(sid), serverFolder: ctx.mirror.mirrorRoot, label: `In DockGate (${ctx.repoRoot}) - the files are copied to ${serverName(sid)}, ${ctx.mirror.mirrorRoot}, when the stack starts; there is no Git on the server` };
+  else if (ctx.server) where = { kind: 'server', folder: ctx.repoRoot, serverName: serverName(sid), label: `On the server ${serverName(sid)}: ${ctx.repoRoot}` };
+  else where = { kind: 'host', folder: ctx.repoRoot, serverName: serverName('local'), label: `On this DockGate host: ${ctx.repoRoot}` };
+  let access;
+  if (ctx.keyId) {
+    const k = stmts.getSshKey ? stmts.getSshKey.get(ctx.keyId) : null;
+    access = { method: 'key', keyId: String(ctx.keyId), label: `SSH key ${k ? k.name : ctx.keyId}${ctx.accessFrom ? ' (Git > Access)' : ''}` };
+  } else if (ctx.token) {
+    const host = ctx.legacyToken ? '' : require('../git-access').get(sid, ctx.accessProject || project).host;
+    access = { method: 'token', label: `Access token${host ? ` for ${host}` : ''}` };
+  } else access = { method: 'server', label: "The server's own git setup (its user's SSH key or credential helper)" };
+  const last = stmts.getGitUpdates.all(sid, project, 1)[0];
+  return { where, access, lastUpdate: last ? { result: last.result, mode: last.mode, at: last.created_at, message: last.message || '' } : null };
+}
 
 // Cheap "is the repo ahead of what we deployed?" check via `git ls-remote` (no clone). Cached 5 min/project
 // so the list can poll it without hammering the remote. Powers the "update" badge on git projects.
@@ -3352,7 +3441,7 @@ router.post('/:project/git/preview', async (req, res) => {
     gitPreviews.set(previewId, { project, serverId: ctx.serverId, head: p.head, fetched, branch, switching, target, files: p.files, bulk, at: Date.now() });
     // files the user kept from the server when the folder was connected (Connect to Git) - still changed here on purpose
     const keptFromServer = require('../git-connect').keptFiles(ctx.serverId || 'local', [ctx.repoRoot, ctx.workingDir]).filter(f => (p.changedHere || []).includes(f));
-    res.json({ previewId, branch, currentBranch, switching, target, repoUrl: redactRemoteUrl(ctx.repoUrl || ''), managed: ctx.type === 'managed', ...p, keptFromServer });
+    res.json({ filesInDockGate: !!ctx.mirror, previewId, branch, currentBranch, switching, target, repoUrl: redactRemoteUrl(ctx.repoUrl || ''), managed: ctx.type === 'managed', ...p, keptFromServer });
   } catch (err) { gitRouteError(res, err, ctx); }
 });
 
