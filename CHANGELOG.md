@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.146] - 2026-12-06
+
+### Security
+- **A private repository's token no longer reaches the Docker server in Images > Build.** The Git token was put into the context URL, and the Docker daemon cloned that URL itself, so the token was in its git's command line (`ps` on the Docker host) and could reach the daemon's logs. With a token, DockGate now clones the repository itself (the token only in the environment of its own git, through its credential helper) and sends the files as the build context. `#branch:folder` after the URL still picks a branch, tag or commit and a folder; the `.git` folder is not sent. A failed clone is recorded as a failed build.
+
+---
+
 ## [2.93.145] - 2026-12-06
 
 ### Security
