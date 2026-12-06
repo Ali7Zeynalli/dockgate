@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.140] - 2026-12-06
+
+### Changed
+- **Git and Compose on SSH servers log in once, not for every command.** Every command opened an SSH connection of its own - a git command two, with one more for "is git installed" - so one Update from Git preview logged in about 40 times, Update all many times more, and a server could start refusing (sshd's MaxStartups). Commands now run on the per-server pool of warm connections the Files browser already uses (at most 8 per server); whether git is installed and the deploy key on the server are checked once per server for a while. On a test server: 10 git commands went from 20 logins to 1, about three times faster - more over a real network.
+
+---
+
 ## [2.93.139] - 2026-12-03
 
 ### Added

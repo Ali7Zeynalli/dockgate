@@ -23,8 +23,11 @@ let dubious = false; // the next git command (not as the owner) fails with git's
 const execs = [];
 
 // Mock ssh2 Client
+let connects = 0;
 class MockClient extends EventEmitter {
+  sftp(cb) { const sftp = new EventEmitter(); process.nextTick(() => cb(null, sftp)); }
   connect(opts) {
+    connects++;
     process.nextTick(() => this.emit('ready'));
     return this;
   }
@@ -157,4 +160,26 @@ test('remote-compose: git refused for a folder of another user is run again as t
   assert.match(retry, /chown "\$o"/, 'the file is given to the owner');
   assert.match(retry, /rm -f/, 'and removed after');
   assert.strictEqual(lastStdin, 'github.com\nx-access-token\nghp_OWNER_1\n', 'the token came on stdin');
+});
+
+test('remote-compose: commands to one server share one SSH connection (the pool), not one login each', async () => {
+  const server = { id: 'pool1', host: '5.6.7.8', username: 'deploy', port: 22, password: 'pw' };
+  const before = connects;
+  for (let i = 0; i < 5; i++) await remoteCompose.execRemote(server, 'true');
+  assert.equal(connects - before, 1, 'five commands, one login');
+});
+
+test('remote-compose: whether git is installed is asked once per server, not before every git command', async () => {
+  const server = { id: 'pool2', host: '5.6.7.9', username: 'deploy', port: 22, password: 'pw' };
+  execs.length = 0;
+  for (let i = 0; i < 3; i++) await remoteCompose.runGitOnRemote(server, null, '/srv/app', ['status']);
+  assert.equal(execs.filter(c => c.includes('command -v git')).length, 1);
+});
+
+test('remote-compose: a deploy key is written to the server once, not before every git command', async () => {
+  const server = { id: 'pool3', host: '5.6.7.10', username: 'deploy', port: 22, password: 'pw' };
+  execs.length = 0;
+  for (let i = 0; i < 3; i++) await remoteCompose.runGitOnRemote(server, 'k9', '/srv/app', ['fetch', 'origin']);
+  assert.equal(execs.filter(c => c.includes('dg_key_k9') && c.includes('base64 -d')).length, 1);
+  assert.equal(execs.filter(c => c.includes("git 'fetch'")).length, 3, 'every fetch still uses the key');
 });
