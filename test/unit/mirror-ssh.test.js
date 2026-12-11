@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { Writable } = require('stream');
+const { fakeSftp } = require('../helpers/fake-sftp');
 const { sshAdapter, parseSums } = require('../../server/mirror-ssh');
 
 const SHA = 'a'.repeat(64), SHB = 'b'.repeat(64);
@@ -17,7 +17,7 @@ function fakes(stdoutFor = () => '') {
   const sftp = async (server, fn) => {
     sessions++;
     return fn({
-      createWriteStream(p, opts) { const chunks = []; const w = new Writable({ write(c, e, cb) { chunks.push(c); cb(); } }); w.on('finish', () => { writes.push({ path: p, mode: opts && opts.mode, text: Buffer.concat(chunks).toString() }); w.emit('close'); }); return w; },
+      ...fakeSftp({ onClose: (p, f) => writes.push({ path: p, mode: f.mode, text: f.data.toString() }) }),
       chmod(p, mode, cb) { chmods.push({ path: p, mode }); cb(); },
     });
   };
@@ -76,7 +76,8 @@ test('putAll: the parent folders made by one mkdir, the files written in one SFT
 test('getAll: many files come down in one SFTP session, into their folders', async () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'mssh-get-'));
   let sessions = 0;
-  const sftp = async (server, fn) => { sessions++; return fn({ createReadStream: (p) => require('stream').Readable.from([`content of ${p}`]), stat: (p, cb) => cb(null, { mode: p.endsWith('/b') ? 0o100755 : 0o100644 }) }); };
+  const files = new Map(['/srv/app/a.yml', '/srv/app/x/b'].map(p => [p, { data: Buffer.from(`content of ${p}`) }]));
+  const sftp = async (server, fn) => { sessions++; return fn({ ...fakeSftp({ files }), stat: (p, cb) => cb(null, { mode: p.endsWith('/b') ? 0o100755 : 0o100644 }) }); };
   await sshAdapter({ id: 's' }, '/srv/app', { exec: async () => ({ code: 0 }), sftp }).getAll([{ rel: 'a.yml', abs: path.join(d, 'a.yml') }, { rel: 'x/b', abs: path.join(d, 'x', 'b') }]);
   assert.equal(sessions, 1);
   assert.equal(fs.readFileSync(path.join(d, 'x', 'b'), 'utf8'), 'content of /srv/app/x/b');

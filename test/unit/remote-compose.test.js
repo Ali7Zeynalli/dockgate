@@ -16,6 +16,7 @@ require.cache[require.resolve('../../server/db')] = {
 };
 
 const { EventEmitter } = require('events');
+const { fakeSftp } = require('../helpers/fake-sftp');
 
 let lastExecutedCmd = null;
 let lastStdin = null;
@@ -32,11 +33,7 @@ class MockClient extends EventEmitter {
     sftp.realpath = (p, done) => done(null, '/home/deploy');
     sftp.writeFile = (p, data, opts, done) => { sftpWrites.push({ path: p, data: String(data), mode: opts && opts.mode }); done(null); };
     sftp.chmod = (p, mode, done) => { sftpChmods.push({ path: p, mode }); done(null); };
-    sftp.createWriteStream = (p) => {
-      const ws = new (require('stream').Writable)({ write(c, e, cb) { cb(); } });
-      ws.on('finish', () => { sftpWrites.push({ path: p, data: '', mode: undefined }); process.nextTick(() => ws.emit('close')); });
-      return ws;
-    };
+    Object.assign(sftp, fakeSftp({ onClose: (p, f) => sftpWrites.push({ path: p, data: f.data.toString(), mode: undefined }) }));
     sftp.end = () => { sftpEnds++; };
     process.nextTick(() => cb(null, sftp));
   }
