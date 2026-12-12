@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { stmts } = require('./db');
 const dockerService = require('./docker');
+const fastSftp = require('./sftp-stream'); // many SFTP writes in flight: a project's files at line speed
 
 // The active server config if it's a remote SSH host, else null (Local).
 function getActiveRemoteServer() {
@@ -234,7 +235,7 @@ async function uploadDirToRemote(server, localDir, remoteDir, onProgress) {
     let done = 0;
     for (const f of files) {
       await new Promise((res, rej) => {
-        const ws = sftp.createWriteStream(remoteDir + '/' + f.rel);
+        const ws = fastSftp.writeStream(sftp, remoteDir + '/' + f.rel);
         ws.on('close', res); ws.on('error', rej);
         fs.createReadStream(f.full).on('error', rej).pipe(ws);
       });

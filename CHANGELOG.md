@@ -2,6 +2,19 @@
 
 ---
 
+## [2.93.149] - 2026-12-11
+
+### Fixed
+- **Large uploads in Files no longer stop halfway.** A file of a few hundred MB or more was cut with 408 after 5 minutes: Node ends any request that takes longer than that in all, and SFTP wrote at about 2 MB/s, because each piece waited for the server's answer before the next was sent. Now:
+  - Up to 64 pieces are on the way at once (as OpenSSH's own sftp does). On a real sshd a 2 GB upload took 61 s instead of being cut at 630 MB after 302 s, and came out byte for byte the same.
+  - The 5-minute limit is gone. An upload stops only when no data arrives for 2 minutes (`UPLOAD_IDLE_MS`); a slow one that keeps sending runs as long as it takes.
+- **A cut upload no longer leaves a half file under the real name.** The file is written next to it as a hidden `.<name>.dg-upload-<id>` and takes its name only when all of it arrived; a cut or stopped upload removes it. A file that is replaced stays as it was until then and keeps its mode and owner. When the folder is not writable but the file is, it is written in place as before. Uploading onto a folder's name is refused. The same holds for the local machine's shared folders.
+
+### Changed
+- **Downloads in Files, a project's files copied to a server, and mirror copies use the same fast SFTP transfer.** A 2 GB download took 16 s instead of about 100 s on the same machine; over the internet the gain is larger.
+
+---
+
 ## [2.93.148] - 2026-12-06
 
 ### Changed

@@ -57,12 +57,38 @@ async function downloadTo(_s, p, res) {
   await new Promise((resolve, reject) => { const rs = fs.createReadStream(file); rs.on('error', reject); rs.on('end', resolve); rs.pipe(res); });
 }
 
+// Like the SSH upload (file-manager.js): into a hidden file next to it, renamed when all of it arrived; a cut upload
+// leaves nothing behind and a replaced file keeps its mode until then. No data for UPLOAD_IDLE_MS stops it.
+const UPLOAD_IDLE_MS = Number(process.env.UPLOAD_IDLE_MS) || 2 * 60 * 1000;
 async function uploadFrom(_s, dir, name, req) {
   const dest = safe(remote.joinRemote(safe(dir), name), { mustExist: false });
+  let st = null;
+  try { st = fs.statSync(dest); } catch (e) { /* a new file */ }
+  if (st && st.isDirectory()) throw err(`${dest} is a folder`, 409);
+  const tmp = path.join(path.dirname(dest), `.${path.basename(dest)}.dg-upload-${require('crypto').randomBytes(5).toString('hex')}`);
   await new Promise((resolve, reject) => {
-    const ws = fs.createWriteStream(dest);
-    ws.on('error', reject); ws.on('close', resolve);
-    req.on('error', reject); req.on('aborted', () => reject(new Error('upload aborted')));
+    let settled = false, idle = null;
+    const ws = fs.createWriteStream(tmp, { flags: 'wx', mode: st ? st.mode & 0o7777 : 0o644 });
+    const fail = (e) => {
+      if (settled) return; settled = true; clearTimeout(idle);
+      ws.destroy(); fs.rm(tmp, { force: true }, () => {}); reject(e);
+    };
+    const kick = () => {
+      clearTimeout(idle);
+      idle = setTimeout(() => { fail(err(`No data arrived for ${Math.round(UPLOAD_IDLE_MS / 1000)} seconds - the upload was stopped`, 408)); req.destroy(); }, UPLOAD_IDLE_MS);
+    };
+    ws.on('error', fail);
+    ws.on('close', () => {
+      if (settled) return; clearTimeout(idle);
+      try {
+        if (st) { try { fs.chmodSync(tmp, st.mode & 0o7777); fs.chownSync(tmp, st.uid, st.gid); } catch (e) { /* only root may give it away */ } }
+        fs.renameSync(tmp, dest);
+      } catch (e) { return fail(e); }
+      settled = true; resolve();
+    });
+    req.on('data', kick);
+    req.on('error', fail); req.on('aborted', () => fail(new Error('upload aborted')));
+    kick();
     req.pipe(ws);
   });
   return { path: dest };

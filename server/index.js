@@ -8,6 +8,9 @@ const { logAction } = require('./audit');
 
 const app = express();
 const server = http.createServer(app);
+// Node ends any request that takes longer than 5 minutes in all (requestTimeout): a large upload in Files was cut
+// halfway with 408. Uploads stop themselves after 2 minutes without data instead; headers must still arrive in time.
+server.requestTimeout = 0;
 // maxHttpBufferSize: 10MB so large streamed messages (build logs, exec output) don't trip the 1MB default.
 // Same-origin only by default; set ALLOWED_ORIGIN to permit a specific cross-origin panel (cookie auth needs credentials).
 const io = new Server(server, {

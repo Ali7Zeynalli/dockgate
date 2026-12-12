@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const remoteCompose = require('./remote-compose');
+const fast = require('./sftp-stream');
 
 const BATCH = 200;
 const shq = (s) => remoteCompose.shq(s);
@@ -55,7 +56,7 @@ function sshAdapter(server, root, deps = {}) {
   const base = String(root).replace(/\/+$/, '');
   const at = (rel) => `${base}/${rel}`;
   const writeOne = (sftp, remote, abs, mode) => new Promise((resolve, reject) => {
-    const ws = sftp.createWriteStream(remote, mode ? { mode } : {});
+    const ws = fast.writeStream(sftp, remote, mode ? { mode } : {});
     ws.on('close', resolve); ws.on('error', reject);
     fs.createReadStream(abs).on('error', reject).pipe(ws);
   });
@@ -103,7 +104,7 @@ function sshAdapter(server, root, deps = {}) {
           await new Promise((resolve, reject) => {
             const ws = fs.createWriteStream(i.abs);
             ws.on('close', resolve); ws.on('error', reject);
-            sftp.createReadStream(at(i.rel)).on('error', reject).pipe(ws);
+            fast.readStream(sftp, at(i.rel)).on('error', reject).pipe(ws);
           });
           // the server file's mode comes along: a kept script stays executable on the next copy back
           const st = await new Promise((resolve, reject) => sftp.stat(at(i.rel), (e, s) => (e ? reject(e) : resolve(s))));
@@ -117,7 +118,7 @@ function sshAdapter(server, root, deps = {}) {
     async writeText(rel, text) {
       await run(`mkdir -p ${shq(base)}`);
       await sftpSession(server, (sftp) => new Promise((resolve, reject) => {
-        const ws = sftp.createWriteStream(at(rel));
+        const ws = fast.writeStream(sftp, at(rel));
         ws.on('close', resolve); ws.on('error', reject);
         ws.end(text);
       }));

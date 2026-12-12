@@ -7,6 +7,7 @@ const path = require('path');
 const { Client } = require('ssh2');              // still used by archiveDirTo's own exec (tar) connection
 const remoteExec = require('./remote-compose');  // execRemote + shq - reused so SSH-exec/quoting isn't duplicated
 const pool = require('./ssh-pool');
+const fast = require('./sftp-stream');           // many SFTP requests in flight: uploads/downloads at line speed
 const { withSftp, authFor } = pool;              // metadata ops go through the pooled connection
 const crypto = require('crypto');
 
@@ -72,7 +73,7 @@ async function downloadTo(server, p, res) {
       res.setHeader('Content-Disposition', `attachment; filename="${path.basename(file).replace(/"/g, '')}"`);
       res.setHeader('Content-Type', 'application/octet-stream');
       if (st && st.size) res.setHeader('Content-Length', st.size);
-      const rs = lease.sftp.createReadStream(file);
+      const rs = fast.readStream(lease.sftp, file);
       rs.on('error', (e) => done(e, true));
       rs.on('end', () => done());
       res.on('close', () => { if (!settled) done(new Error('client closed the connection'), true); }); // aborted mid-stream
@@ -82,23 +83,71 @@ async function downloadTo(server, p, res) {
 }
 
 // Stream an incoming request body INTO a remote file (dir + filename).
+// The body goes into a hidden file next to it (.<name>.dg-upload-<id>) and takes the real name only when all of it
+// arrived: a cut upload never leaves a half file under the real name, and a file that is replaced stays as it was
+// until then (its mode and owner are kept). When the folder is not writable but the file is, it is written in place.
+// No data for UPLOAD_IDLE_MS stops the upload; a slow one that keeps sending runs as long as it takes.
+const UPLOAD_IDLE_MS = Number(process.env.UPLOAD_IDLE_MS) || 2 * 60 * 1000;
+const sftpCall = (sftp, fn, ...args) => new Promise((resolve, reject) => sftp[fn](...args, (e, v) => (e ? reject(e) : resolve(v))));
 async function uploadFrom(server, dir, name, req) {
   const dest = joinRemote(dir, name);
+  const folder = dest.replace(/\/[^/]*$/, '') || '/';
+  const tmp = `${folder === '/' ? '' : folder}/.${path.basename(dest)}.dg-upload-${rand()}`;
   const lease = await pool.acquire(server);
+  const sftp = lease.sftp;
+  let target = tmp;
+  let st = null;
+  try {
+    st = await sftpCall(sftp, 'stat', dest).catch((e) => { if (e.code === 2) return null; throw e; }); // 2 = no such file
+    if (st && st.isDirectory()) throw Object.assign(new Error(`${dest} is a folder`), { statusCode: 409 });
+    try { await sftpCall(sftp, 'close', await sftpCall(sftp, 'open', tmp, 'wx', st ? { mode: st.mode & 0o7777 } : {})); }
+    catch (e) { if (isDenied(e) && st) target = dest; else throw isDenied(e) ? accessErr(dest) : e; }
+  } catch (e) { pool.release(lease); throw e; }
+
   return await new Promise((resolve, reject) => {
-    let settled = false;
-    // Any failure/abort DESTROYS the lease: the write stream leaves a dangling/partial file handle on the
-    // channel, so the connection must not go back to the pool. No retry - the request body is already consumed.
-    const done = (err) => {
-      if (settled) return; settled = true;
-      if (err) { pool.destroyLease(lease); reject(err); }
-      else { pool.release(lease); resolve({ path: dest }); }
+    let settled = false, idle = null;
+    const stopIdle = () => { if (idle) clearTimeout(idle); idle = null; };
+    const fail = (err) => {
+      if (settled) return; settled = true; stopIdle();
+      // the write stream may still hold the file: the connection does not go back to the pool
+      pool.destroyLease(lease);
+      if (target === tmp) withSftp(server, s => sftpCall(s, 'unlink', tmp)).catch(() => {});
+      reject(isDenied(err) ? accessErr(dest) : err);
     };
-    const ws = lease.sftp.createWriteStream(dest);
-    ws.on('error', done);
-    ws.on('close', () => done());
-    req.on('error', done);
-    req.on('aborted', () => done(new Error('upload aborted')));
+    const finish = async () => {
+      if (settled) return;
+      stopIdle();
+      try {
+        if (target === tmp) {
+          if (st) {
+            await sftpCall(sftp, 'chmod', tmp, st.mode & 0o7777).catch(() => {});
+            await sftpCall(sftp, 'setstat', tmp, { uid: st.uid, gid: st.gid }).catch(() => {}); // only root may give it away
+          }
+          if (typeof sftp.ext_openssh_rename === 'function') await sftpCall(sftp, 'ext_openssh_rename', tmp, dest);
+          else if (!st) await sftpCall(sftp, 'rename', tmp, dest);
+          else {
+            const r = await remoteExec.execRemote(server, `mv -f ${remoteExec.shq(tmp)} ${remoteExec.shq(dest)}`);
+            if (r.code !== 0) throw new Error(String(r.stderr || r.stdout || 'rename failed').trim());
+          }
+        }
+      } catch (e) { return fail(e); }
+      if (settled) return; // failed while the file was being renamed
+      settled = true; pool.release(lease); resolve({ path: dest, atomic: target === tmp });
+    };
+    const kick = () => {
+      stopIdle();
+      idle = setTimeout(() => {
+        fail(Object.assign(new Error(`No data arrived for ${Math.round(UPLOAD_IDLE_MS / 1000)} seconds - the upload was stopped`), { statusCode: 408 }));
+        req.destroy();
+      }, UPLOAD_IDLE_MS);
+    };
+    const ws = fast.writeStream(sftp, target);
+    ws.on('error', fail);
+    ws.on('finish', finish);
+    req.on('data', kick);
+    req.on('error', fail);
+    req.on('aborted', () => fail(new Error('upload aborted')));
+    kick();
     req.pipe(ws);
   });
 }
