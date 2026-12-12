@@ -2,6 +2,16 @@
 
 ---
 
+## [2.93.150] - 2026-12-12
+
+### Fixed
+- **Cron: alerts and the log of a job now cover the whole command.** With "Notify when it fails" or "Keep its output in a log", DockGate put its wrapper in front of the command without quoting it. Cron hands the line to `/bin/sh`, so a command with `;`, `&&`, `|` or `>` was split there: the wrapper ran only the first part, a later step that failed was recorded as a success (no alert), and the log got only the last part's output. The command now goes to the wrapper as one quoted word (`dg-cron NAME '<command>'`, or `sh -c '<command>'` for a log only). Checked with real cron: `echo step one; echo "it's step two" && false` is recorded as exit 1 and both lines are in the log.
+  - Jobs written by an older DockGate are still read and edited as before. When one of them has such a command, the Cron page says so and **Fix them...** saves them again; the schedule and the command stay the same.
+  - Edit and Run now show the command as you wrote it, without the quoting.
+- **Cron: the "job failed" card and Earlier versions were never shown on the Cron tab.** They were placed after the systemd timers part of the page, which the Cron tab hides. They are at the top of the Cron tab now (the failed card) and under its table (Earlier versions), together with the list of scripts in `/etc/cron.daily` and the other folders.
+
+---
+
 ## [2.93.149] - 2026-12-11
 
 ### Fixed
