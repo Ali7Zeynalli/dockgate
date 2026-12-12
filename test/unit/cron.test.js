@@ -92,7 +92,7 @@ test('read and change crontabs on a server; turned off / deleted jobs; the wrapp
   // add a root job with log + notify: the preview changes nothing
   const op = { action: 'add', entry: { schedule: '30 3 * * *', command: 'echo backup; exit 3', meta: { name: 'db-backup', notify: ['fail', 'missed'], log: true } } };
   const pv = await cron.change(SRV, 'root', op, { preview: true });
-  assert.equal(pv.before, ''); assert.match(pv.after, /\/usr\/local\/lib\/dockgate\/dg-cron db-backup echo backup; exit 3 >> \/var\/log\/dockgate-cron\/db-backup\.log 2>&1/);
+  assert.equal(pv.before, ''); assert.match(pv.after, /\/usr\/local\/lib\/dockgate\/dg-cron db-backup 'echo backup; exit 3' >> \/var\/log\/dockgate-cron\/db-backup\.log 2>&1/);
   assert.equal(fs.existsSync(path.join(STORE, 'root')), false);
   await cron.change(SRV, 'root', op);
   assert.match(fs.readFileSync(path.join(STORE, 'root'), 'utf8'), /# dockgate: \{"name":"db-backup","notify":\["fail","missed"\],"log":true\}/);
@@ -154,4 +154,27 @@ test('alerts: failed once per run, did not run once per due time', () => {
   // ok run: nothing
   a = M.evaluate(info(job({ lastRun: Date.parse('2026-11-18T03:30:00Z'), lastEnd: Date.parse('2026-11-18T03:30:02Z'), lastCode: 0 })), seen, Date.parse('2026-11-18T04:10:00Z'));
   assert.deepEqual(a, []);
+});
+
+test('wrapped jobs: the whole command goes to the wrapper as one quoted word; older lines are read and flagged', async () => {
+  const meta = { name: 'job', notify: ['fail'], log: true };
+  const cases = ["df -h / > /tmp/x && echo done", "echo it's; exit 3", 'a | b', '/opt/a.sh # nightly'];
+  for (const c of cases) {
+    const w = cron.wrapCommand(c, meta, 'user');
+    assert.equal(cron.unwrapCommand(w), c, 'round trip: ' + c);
+    assert.equal(cron.oldWrap(w), false);
+    // cron hands the line to /bin/sh: the wrapper gets the command in one piece
+    const argv = await runLocal(`set -- ${w.replace(/^\S+ job /, '').replace(/ >> \S+ 2>&1$/, '')}; echo "$#"`);
+    assert.equal(argv.stdout.trim(), '1', 'one argument: ' + c);
+  }
+  assert.equal(cron.wrapCommand('backup.sh', { name: 'b', log: true }, 'user'), "sh -c 'backup.sh' >> ~/.dockgate/cron-logs/b.log 2>&1");
+  assert.equal(cron.unwrapCommand("sh -c 'backup.sh' >> ~/.dockgate/cron-logs/b.log 2>&1"), 'backup.sh');
+  assert.equal(cron.wrapCommand('/opt/a.sh', null, 'user'), '/opt/a.sh');
+  // written before: the operators split the line, so the alert saw only the first part
+  const legacy = '~/.dockgate/bin/dg-cron r df -h / > /tmp/r.txt && echo done >> ~/.dockgate/cron-logs/r.log 2>&1';
+  assert.equal(cron.unwrapCommand(legacy), 'df -h / > /tmp/r.txt && echo done');
+  assert.equal(cron.oldWrap(legacy), true);
+  assert.equal(cron.oldWrap('/usr/local/lib/dockgate/dg-cron b /opt/b.sh'), false, 'a plain command was never split');
+  assert.equal(cron.oldWrap('echo a && echo b'), false, 'not DockGate\'s');
+  assert.equal(cron.oldWrap('echo a; echo b >> /var/log/dockgate-cron/x.log 2>&1'), true, 'log only, written before');
 });

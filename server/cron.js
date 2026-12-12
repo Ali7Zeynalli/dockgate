@@ -141,7 +141,7 @@ async function read(server) {
     try { next = j.enabled ? C.nextRuns(j.schedule, now, off, 5) : []; human = C.describe(j.schedule); } catch (e) { error = e.message; }
     const st = j.meta && j.meta.name ? state[`${source === 'user' ? 'user' : 'root'}:${j.meta.name}`] : null;
     const logRun = runs.get(`${j.user || user}\u0000${j.command}`) || null;
-    return { ...j, user: j.user || user, source, human, next, error, lastRun: st ? st.start : logRun, lastEnd: st ? st.end : null, lastCode: st ? st.code : null };
+    return { ...j, user: j.user || user, source, human, next, error, oldWrap: oldWrap(j.command), plain: unwrapCommand(j.command), lastRun: st ? st.start : logRun, lastEnd: st ? st.end : null, lastCode: st ? st.code : null };
   };
   const add = (id, label, text, { editable, system = false, user, note } = {}) => {
     const parsed = C.parseCrontab(text, { system });
@@ -184,17 +184,41 @@ async function writeSource(server, source, text) {
   if (r.code !== 0) throw Object.assign(new Error(`Could not save: ${String(r.stdout || r.stderr || '').trim().slice(0, 300) || 'error'}`), { statusCode: /password/i.test(r.stdout || '') ? 403 : 500 });
 }
 
-/** Wrap a command so its end is recorded (notify) and / or its output is kept in a log file. */
+/** Wrap a command so its end is recorded (notify) and / or its output is kept in a log file. The command goes to the
+ * wrapper (or sh -c) as ONE quoted argument: cron hands the line to /bin/sh, and an unquoted `a && b; c > f` would
+ * split there - the wrapper saw only `a` (a failing `b` was recorded as a success, no alert) and the log got only `c`. */
+const LOG_TAIL = /\s+>>\s+(\/var\/log\/dockgate-cron|~\/\.dockgate\/cron-logs)\/[\w.-]+\.log 2>&1$/;
+const WRAP_HEAD = /^(\/usr\/local\/lib\/dockgate\/dg-cron|~\/\.dockgate\/bin\/dg-cron)\s+\S+\s+/;
+/** 'it'\''s' -> it's; null when the text is not one shell single-quoted word. */
+function unquote(t) {
+  const m = /^'((?:[^']|'\\'')*)'$/.exec(t);
+  return m ? m[1].replace(/'\\''/g, "'") : null;
+}
 function wrapCommand(cmd, meta, source) {
-  let c = String(cmd).trim();
+  const c = String(cmd).trim();
   const root = source !== 'user';
-  if (meta && meta.name && meta.notify && meta.notify.length) c = `${root ? WRAP_ROOT : WRAP_USER.replace('$HOME', '~')} ${meta.name} ${c}`;
-  if (meta && meta.name && meta.log) c += ` >> ${root ? '/var/log/dockgate-cron' : '~/.dockgate/cron-logs'}/${meta.name}.log 2>&1`;
+  const name = meta && meta.name;
+  const notify = !!(name && meta.notify && meta.notify.length), log = !!(name && meta.log);
+  if (!notify && !log) return c;
+  const run = notify ? `${root ? WRAP_ROOT : WRAP_USER.replace('$HOME', '~')} ${name} ${shq(c)}` : `sh -c ${shq(c)}`;
+  return log ? `${run} >> ${root ? '/var/log/dockgate-cron' : '~/.dockgate/cron-logs'}/${name}.log 2>&1` : run;
+}
+/** The command as the person wrote it (without DockGate's wrapper and log redirect); older unquoted lines too. */
+function unwrapCommand(cmd) {
+  const full = String(cmd);
+  const logged = LOG_TAIL.test(full);
+  const c = full.replace(LOG_TAIL, '');
+  if (WRAP_HEAD.test(c)) { const rest = c.replace(WRAP_HEAD, ''); const u = unquote(rest); return u == null ? rest : u; }
+  if (logged) { const m = /^sh -c ('[\s\S]*')$/.exec(c); const u = m && unquote(m[1]); if (u != null) return u; }
   return c;
 }
-/** The command as the person wrote it (without DockGate's wrapper and log redirect). */
-function unwrapCommand(cmd) {
-  return String(cmd).replace(/^(\/usr\/local\/lib\/dockgate\/dg-cron|~\/\.dockgate\/bin\/dg-cron)\s+\S+\s+/, '').replace(/\s+>>\s+(\/var\/log\/dockgate-cron|~\/\.dockgate\/cron-logs)\/[\w.-]+\.log 2>&1$/, '');
+/** A line DockGate wrapped before 2.93.150 whose command has shell operators: its alert and log see only a part. */
+function oldWrap(cmd) {
+  const c = String(cmd).replace(LOG_TAIL, '');
+  if (!WRAP_HEAD.test(c) && !LOG_TAIL.test(String(cmd))) return false;
+  const rest = WRAP_HEAD.test(c) ? c.replace(WRAP_HEAD, '') : c;
+  if (unquote(rest) != null || /^sh -c '/.test(rest) && unquote(rest.slice(6)) != null) return false;
+  return /[;&|<>`#]|\$\(/.test(rest);
 }
 async function ensureHelpers(server, source, meta) {
   if (!meta || !meta.name) return;
@@ -249,4 +273,4 @@ async function runNow(server, source, command, user) {
   return { output: out.replace(/__DGRUN__\d+ \d+\s*$/, '').trimEnd(), code: m ? Number(m[1]) : r.code, ms: m ? Number(m[2]) : null };
 }
 
-module.exports = { read, change, runNow, timerAction, sourceText, wrapCommand, unwrapCommand, wrapper, readScript, sections, parseTimers, parseRuns, parseState, offsetMin, SOURCES, DG_FILE, WRAP_ROOT, STATE_ROOT };
+module.exports = { read, change, runNow, timerAction, sourceText, wrapCommand, unwrapCommand, oldWrap, wrapper, readScript, sections, parseTimers, parseRuns, parseState, offsetMin, SOURCES, DG_FILE, WRAP_ROOT, STATE_ROOT };
