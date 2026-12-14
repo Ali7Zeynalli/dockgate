@@ -2,6 +2,15 @@
 
 ---
 
+## [2.93.154] - 2026-12-15
+
+### Fixed
+- **`git pull` typed by hand on the server works for a project deployed with an SSH key.** The key chosen in DockGate sits on the server, but the clone was told to use it (`core.sshCommand`) only by a webhook, a schedule or a sync - never by the deploy (fixed in 2.93.151), by **Git > Access** or by the **Update from Git** window. Whether git by hand worked depended on which button had been pressed before. Saving a key in Git > Access and every update from the window now set it too.
+- **Other branches by hand.** The clone is `--depth 1` of one branch and followed only that one: `git fetch` brought no other branch and `git checkout develop` answered *pathspec did not match*. The clone stays shallow but knows every branch of the repository.
+- **A pull by hand is shown as what it is.** After a `git pull` on the server the list offered the project as an update while the Update from Git window said there was nothing new. The checkout is asked for its commit: such a project reads **pulled, not started** - its files are new, its containers are not.
+
+---
+
 ## [2.93.153] - 2026-12-15
 
 ### Fixed

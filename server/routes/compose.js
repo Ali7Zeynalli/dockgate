@@ -2441,6 +2441,8 @@ router.post('/deploy-git-prepare', async (req, res) => {
       // Clone natively ON THE REMOTE SERVER (superfast gigabit network!)
       await remoteCompose.runGitOnRemote(server, keyId, null, cloneArgs, null, keyId ? null : credOfToken(token, repoUrl));
 
+      await knowAllBranches(server, remotePath);
+
       // Scan compose files directly on the remote server
       const { files } = await remoteScanComposeFiles(server, remotePath, { maxdepth: 6 });
       let deployedCommit = '';
@@ -2483,6 +2485,7 @@ router.post('/deploy-git-prepare', async (req, res) => {
       cloneArgs.push(repoUrl, pl.folder);
       try { await gitCred(keyId, credOfToken(token, repoUrl), cloneArgs); }
       catch (e) { giveBack(); return res.status(400).json({ error: 'git clone failed: ' + redactToken(e.stderr || e.message, token) }); }
+      await knowAllBranches(null, pl.folder);
       const files = findComposeFiles(pl.folder);
       const scanned = [];
       for (const f of files) scanned.push(await scanComposeFile(pl.folder, f));
@@ -2517,6 +2520,7 @@ async function cloneToStaging(project, uploadId, { repoUrl, branch, keyId, token
   cloneArgs.push(repoUrl, dir);
   try { await gitCred(keyId, credOfToken(token, repoUrl), cloneArgs); }
   catch (e) { fs.rmSync(dir, { recursive: true, force: true }); return { error: 'git clone failed: ' + redactToken(e.stderr || e.message, token) }; }
+  await knowAllBranches(null, dir);
   const scanned = [];
   for (const f of findComposeFiles(dir)) scanned.push(await scanComposeFile(dir, f));
   let deployedCommit = '';
@@ -2600,7 +2604,14 @@ router.get('/:project/git-status', async (req, res) => {
     } catch (e) { /* unreachable / auth - report unknown, not behind */ }
     // a files-only update (Update from Git without starting) moved the checkout: the new commit is pulled but not
     // started - that is not "an update to offer" (the window would say "already at the newest commit")
-    const checkoutSHA = ctx.type === 'managed' ? String((readGitMeta(project) || {}).checkoutCommit || '').trim() : '';
+    let checkoutSHA = ctx.type === 'managed' ? String((readGitMeta(project) || {}).checkoutCommit || '').trim() : '';
+    // ...and so did a `git pull` typed by hand on the server, which DockGate's record does not know yet: the checkout
+    // itself is asked (only when the repository is ahead of what runs). The list offered such a project as an update
+    // while the Update window said "nothing new" - the files are new, the containers are not: it is to be started.
+    if (remoteSHA && deployedSHA !== remoteSHA && checkoutSHA !== remoteSHA) {
+      try { checkoutSHA = String(await engineGitFor(ctx)(['rev-parse', 'HEAD'])).trim() || checkoutSHA; }
+      catch (e) { console.warn('[git-status]', `${project}: the checkout's commit was not read (${e.message})`); }
+    }
     const pulled = !!(remoteSHA && checkoutSHA === remoteSHA && deployedSHA !== remoteSHA);
     const result = { gitManaged: true, deployedSHA, remoteSHA, hasBaseline: !!deployedSHA, behind: !pulled && !!(deployedSHA && remoteSHA && deployedSHA !== remoteSHA), pulled };
     gitStatusCache.set(project, { at: Date.now(), result });
@@ -2981,6 +2992,16 @@ async function persistSshConfigForRepo(server, repoRoot, keyId) {
   }
 }
 
+/**
+ * A clone made with `--depth 1` follows one branch only (remote.origin.fetch names just that one): `git fetch` by hand
+ * brought no other branch and `git checkout develop` answered "pathspec did not match". The clone stays shallow, but
+ * knows every branch. DockGate's own fetches name their branch and do not depend on it.
+ */
+async function knowAllBranches(server, dir) {
+  try { await gitInDir(server, dir, ['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*']); }
+  catch (e) { console.warn('[git]', `${dir}: the clone still follows one branch only (${e.message})`); }
+}
+
 // Strip embedded credentials from a remote URL before display (https://user:tok@host -> //***@host).
 /**
  * The project's Git context, with the access DockGate keeps for it (Git > Access...) when it has none of its own.
@@ -3359,6 +3380,9 @@ router.put('/:project/git-access', async (req, res) => {
     const r = GA.set(ctx.serverId || 'local', project, { method: b.method, keyId: b.keyId, token: b.token, host: GC.hostOf(GA.toHttps(origin)) });
     // the stack's own access now: a token Connect to Git (Tasks) kept for its folder goes
     if (ctx.repoRoot) GA.remove(ctx.serverId || 'local', `dir:${String(ctx.repoRoot).replace(/\/+$/, '')}`);
+    // the clone is told which key to use, so git typed by hand in it works too (it was set only by a webhook,
+    // a schedule or a sync - never here, nor by the Update window)
+    if (r.method === 'key' && r.keyId && ctx.repoRoot) await persistSshConfigForRepo(ctx.server, ctx.repoRoot, r.keyId);
     invalidateExternalGit(project);
     logAction({ req, server: ctx.serverId || 'local', resourceId: project, resourceType: 'compose', resourceName: project, action: 'git-access', details: { method: r.method, keyId: r.keyId } });
     res.json(r);
@@ -3664,6 +3688,8 @@ router.post('/:project/git/update', async (req, res) => {
     if (projectBusy(project)) { release(); return res.status(409).json({ error: `A job for ${project} is running - wait for it to finish` }); }
     if ((await git(['rev-parse', 'HEAD'])).trim() !== pv.head) { release(); return res.status(409).json({ error: 'The checkout changed since the preview - preview again' }); }
     const redeploy = !!b.redeploy;
+    // the preview fetched read-only and wrote nothing; an update may: the clone learns its key (git by hand works)
+    if (ctx.keyId) await persistSshConfigForRepo(ctx.server, ctx.repoRoot, ctx.keyId);
     gcDeployJobs();
     const job = { id: crypto.randomBytes(8).toString('hex'), project, status: 'running', phase: 'update', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null,
       steps: [{ id: 'update', label: pv.switching ? `Change to ${pv.branch}` : (mode === 'force' ? 'Force pull (backup first)' : 'Pull (fast-forward)'), status: 'running' }, ...(redeploy ? [{ id: 'up', label: 'docker compose up -d --build', status: 'pending' }] : [])] };

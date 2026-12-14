@@ -35,6 +35,8 @@ const folders = new Map();
 const key = (s, p) => `${s.id}:${String(p).replace(/\/+$/, '')}`;
 const calls = { git: [], compose: [], removed: [], sshConfig: [] };
 let failUp = false, pendingMarker = new Map(); // folder key -> the marker's text
+const C1 = 'c0ffee1234567890c0ffee1234567890c0ffee12', C2 = 'beef001234567890beef001234567890beef0012';
+const gitState = { head: C1, fetched: C1, remote: '' }; // the checkout's commit, what a fetch brings, what the repository answers
 const unq = (s) => String(s).replace(/^'|'$/g, '');
 const j64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64');
 const SCAN = ['F:./docker-compose.yml', `J:${j64({ services: { web: {} } })}`, 'F:./infra/docker-compose.yml', `J:${j64({ services: { db: {} } })}`, 'F:./api/docker-compose.yml', `J:${j64({ services: { api: {} } })}`].join('\n');
@@ -52,7 +54,11 @@ remoteCompose.runGitOnRemote = async (s, keyId, cwd, args) => {
   calls.git.push({ server: s.id, keyId: keyId || '', cwd: cwd || '', args: args.join(' ') });
   if (args[0] === 'clone') { folders.set(key(s, args[args.length - 1]), ['.git', 'docker-compose.yml', 'infra', 'api']); return ''; }
   if (args[0] === 'rev-parse' && args.includes('--abbrev-ref')) return 'main\n';
-  if (args[0] === 'rev-parse') return 'c0ffee1234567890c0ffee1234567890c0ffee12\n';
+  if (args[0] === 'rev-parse' && args.includes('--show-toplevel')) return `${cwd}\n`;
+  if (args[0] === 'rev-parse' && args.includes('--show-prefix')) return '\n';
+  if (args[0] === 'rev-parse' && args[1] === 'HEAD') return `${gitState.head}\n`;
+  if (args[0] === 'rev-parse') return `${gitState.fetched}\n`;
+  if (args[0] === 'ls-remote') return gitState.remote ? `${gitState.remote}\trefs/heads/main\n` : '';
   return '';
 };
 remoteCompose.runComposeInRemoteDir = async (s, cwd, proj, args) => {
@@ -251,6 +257,44 @@ test('a clone left by a deploy that never finished (DockGate restarted) is recog
   folders.set(key(A, '/home/deploy/.dockgate/projects/k5'), ['.git']); pendingMarker.set(key(A, '/home/deploy/.dockgate/projects/k5'), 'someone-else');
   assert.strictEqual((await prepare('k5')).status, 409);
   assert.deepStrictEqual(calls.removed, []);
+});
+
+const ALL_BRANCHES = 'config remote.origin.fetch +refs/heads/*:refs/remotes/origin/*';
+
+test('the clone knows every branch of the repository (it is --depth 1 of one): git fetch and checkout by hand work', async () => {
+  use(A); calls.git.length = 0;
+  const p = await prepare('m1');
+  assert.strictEqual(p.status, 200, JSON.stringify(p.body));
+  assert.ok(calls.git.some(c => c.cwd === '/home/deploy/.dockgate/projects/m1' && c.args === ALL_BRANCHES), JSON.stringify(calls.git.map(c => c.args)));
+  const f = await post('/deploy-folder-finish', { uploadId: p.body.uploadId, up: true, plan: { createNets: [], stacks: [stack('m1', rootOf(p))] } });
+  assert.strictEqual((await waitJob(f.body.jobId)).status, 'done');
+});
+
+test('a `git pull` typed by hand on the server reads "pulled, not started" - not an update to offer again', async () => {
+  use(A);
+  const st = async () => (await request(app).get('/api/compose/m1/git-status?fresh=1')).body;
+  gitState.remote = C2; gitState.head = C1;
+  let r = await st();
+  assert.strictEqual(r.behind, true); assert.strictEqual(r.pulled, false);
+  gitState.head = C2; // someone pulled by hand: the files are the new commit, the containers still the old one
+  r = await st();
+  assert.strictEqual(r.pulled, true, JSON.stringify(r)); assert.strictEqual(r.behind, false);
+  gitState.remote = ''; gitState.head = C1;
+});
+
+test('Git > Access with an SSH key tells the clone which key to use; so does an update from the Update from Git window', async () => {
+  use(A); calls.sshConfig.length = 0;
+  const a = await request(app).put('/api/compose/m1/git-access').send({ method: 'key', keyId: '9' });
+  assert.strictEqual(a.status, 200, JSON.stringify(a.body));
+  assert.deepStrictEqual(calls.sshConfig, [{ server: 'srva', root: '/home/deploy/.dockgate/projects/m1', keyId: '9' }]);
+  calls.sshConfig.length = 0;
+  const pv = await post('/m1/git/preview', {});
+  assert.strictEqual(pv.status, 200, JSON.stringify(pv.body));
+  assert.deepStrictEqual(calls.sshConfig, [], 'a preview writes nothing');
+  const up = await post('/m1/git/update', { previewId: pv.body.previewId, mode: 'pull', redeploy: false });
+  assert.strictEqual(up.status, 200, JSON.stringify(up.body));
+  await waitJob(up.body.jobId);
+  assert.ok(calls.sshConfig.some(c => c.root === '/home/deploy/.dockgate/projects/m1'), 'the update leaves the clone usable by hand');
 });
 
 module.exports = { app, post, prepare, stack, rootOf, fileOf, waitJob, rec, calls, folders, pendingMarker, A, B, setActive: use, setFailUp: (v) => { failUp = v; }, key };
