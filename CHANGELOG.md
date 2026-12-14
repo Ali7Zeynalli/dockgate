@@ -2,6 +2,18 @@
 
 ---
 
+## [2.93.151] - 2026-12-15
+
+### Fixed
+- **Deploy from Git: a first start that fails no longer loses the project's Git.** The Git record (repository, branch, the SSH key or token chosen in the wizard, the webhook secret) was written only at the very end, after `docker compose up` had worked. When the first start failed - a wrong image, a port in use, a missing `.env` - the clone stayed on the server and the project was in the list, but without that record: **Update from Git** answered *Permission denied (publickey)*, **Git > Access** showed no key, the webhook the wizard had shown answered 403, and a later **Up** never brought any of it back. The record is now written as soon as the files are in place, before anything starts.
+- **A Git deploy belongs to the server it was started for.** The records took the server picked in the top bar at step 2. When that changed between the two steps (another tab, another person), the files were on one server and the records named another - the project then read *folder gone*. The server of step 1 is used to the end.
+- **An empty branch field is recorded as the branch that was cloned.** The Git card showed `HEAD` in place of `main`.
+
+### Changed
+- **The clone of a Git deploy knows its key at once.** With an SSH key chosen in the wizard, the clone's `core.sshCommand` is set right after the clone, so `git pull` typed by hand on the server (as the SSH user) uses that key. Before, it was set only by the first webhook, schedule or sync - never by the deploy or by the Update from Git window - so git by hand answered *Permission denied (publickey)*.
+
+---
+
 ## [2.93.150] - 2026-12-12
 
 ### Fixed

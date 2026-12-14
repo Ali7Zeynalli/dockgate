@@ -1635,8 +1635,31 @@ async function runDeployJob(job, u, composeFile, up, reqIp) {
   let current = null;
   const stream = (chunk) => jobStream(job, chunk);
   try {
-    const serverId = dockerService.getActiveServerId();
     const server = isRemote ? u.deploy.server : null;
+    // the server the deploy was started for (step 1), not the one in the top bar now: another tab or another person
+    // can change that between the steps, and the records then named a server the files are not on
+    const serverId = (server && server.id) || dockerService.getActiveServerId();
+
+    /**
+     * The project's Git record: repository, branch, key, webhook secret and the commit in the checkout; the token goes
+     * to git-access (encrypted), never into the record (Phase 4). first: the first deploy of the project - an empty
+     * branch field is recorded as the branch that was cloned (root: the checkout, on `where`).
+     */
+    const recordGit = async ({ first = false, where = null, root = '' } = {}) => {
+      fs.mkdirSync(managedDir(u.project), { recursive: true });
+      const gitComposeFile = plan ? ((plan.stacks[0] && plan.stacks[0].composeFile) || composeFile) : composeFile;
+      // Record the commit we just deployed -> the baseline a future redeploy diffs against ("what changed").
+      let deployedCommit = u.git.deployedCommit || '';
+      try { if (u.dir) deployedCommit = (await gitRun(['-C', u.dir, 'rev-parse', 'HEAD'])).stdout.trim() || deployedCommit; } catch (e) { }
+      const { token: gitToken, ...gitRecord } = u.git;
+      if (first && !gitRecord.branch && root) {
+        try { const b = String(await gitInDir(where, root, ['rev-parse', '--abbrev-ref', 'HEAD'], null, null)).trim(); if (b && b !== 'HEAD') gitRecord.branch = b; }
+        catch (e) { console.warn('[deploy]', `${u.project}: the cloned branch was not read (${e.message}) - the record names none`); }
+      }
+      keepToken(isRemote ? serverId : 'local', u.project, gitToken, u.git.repoUrl);
+      const { token: _oldToken, ...prevRecord } = readGitMeta(u.project) || {}; // eslint-disable-line no-unused-vars
+      fs.writeFileSync(gitMetaPath(u.project), JSON.stringify({ ...prevRecord, ...gitRecord, serverId: isRemote ? serverId : 'local', deployedCommit, plan: plan || null, deployMode: isRemote ? 'remote' : 'local', remotePath: isRemote ? u.deploy.remotePath : '', composeFile: gitComposeFile, ...(isMirror ? { primary: 'dockgate', localDir: mirrorMeta.localDir } : {}) }, null, 2), { mode: 0o600 });
+    };
 
     // --- 1. Prepare files: upload to the remote, or promote into the local managed dir ---
     let baseDir, uploaded = u.files;
@@ -1696,6 +1719,17 @@ async function runDeployJob(job, u, composeFile, up, reqIp) {
         baseDir = dir;
       }
       setStep(job, 'upload', 'done');
+    }
+
+    // A first Git deploy is recorded NOW, before anything starts: when the first `docker compose up` failed (a wrong
+    // image, a port in use, a missing .env) the clone stayed on the server without a record - the key or token chosen
+    // in the wizard and the webhook secret were lost, Update from Git answered "Permission denied", and a later Up
+    // never brought them back. The clone is also told which key to use, so git by hand works in it.
+    if (u.git && !readGitMeta(u.project)) {
+      const where = isRemote && !isMirror ? server : null;       // the checkout: on the server, or in DockGate (mirror / this host)
+      const root = isMirror ? managedDir(u.project) : baseDir;
+      await recordGit({ first: true, where, root });
+      if (u.git.keyId) await persistSshConfigForRepo(where, root, u.git.keyId);
     }
 
     // --- 2/3. PLAN (multi-stack) OR the classic single-compose path ---
@@ -1763,18 +1797,7 @@ async function runDeployJob(job, u, composeFile, up, reqIp) {
       logAction({ sourceIp: reqIp, resourceId: u.project, resourceType: 'compose', resourceName: u.project, action: 'deploy-folder', details: { files: u.files, composeFile } });
     }
     // Git-sourced deploy -> remember the repo + the deployed plan so Redeploy can re-clone + re-apply it.
-    if (u.git) {
-      fs.mkdirSync(managedDir(u.project), { recursive: true });
-      const gitComposeFile = plan ? ((plan.stacks[0] && plan.stacks[0].composeFile) || composeFile) : composeFile;
-      // Record the commit we just deployed -> the baseline a future redeploy diffs against ("what changed").
-      let deployedCommit = u.git.deployedCommit || '';
-      try { if (u.dir) deployedCommit = (await gitRun(['-C', u.dir, 'rev-parse', 'HEAD'])).stdout.trim() || deployedCommit; } catch (e) { }
-      // the token goes to git-access (encrypted), never into the record (Phase 4); an older record loses its own
-      const { token: gitToken, ...gitRecord } = u.git;
-      keepToken(isRemote ? serverId : 'local', u.project, gitToken, u.git.repoUrl);
-      const { token: _oldToken, ...prevRecord } = readGitMeta(u.project) || {}; // eslint-disable-line no-unused-vars
-      fs.writeFileSync(gitMetaPath(u.project), JSON.stringify({ ...prevRecord, ...gitRecord, serverId: isRemote ? serverId : 'local', deployedCommit, plan: plan || null, deployMode: isRemote ? 'remote' : 'local', remotePath: isRemote ? u.deploy.remotePath : '', composeFile: gitComposeFile, ...(isMirror ? { primary: 'dockgate', localDir: mirrorMeta.localDir } : {}) }, null, 2), { mode: 0o600 });
-    }
+    if (u.git) await recordGit();
     job.phase = 'done'; job.status = 'done'; jobLog(job, '✓ Done'); job.finishedAt = Date.now();
   } catch (err) {
     if (current) setStep(job, current, 'failed');
