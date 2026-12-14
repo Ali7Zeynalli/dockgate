@@ -1876,6 +1876,9 @@ Router.register('compose', async (content, params = {}) => {
         if (job.status !== 'running') {
           jobRunning = false; m.setStatus(job.status === 'done' ? 'done' : 'failed', job.status === 'done' ? 'finished' : (job.error || job.status));
           renderDeploys();
+          // the list was drawn when the deploy started (one stack recorded, nothing running): it read "not deployed"
+          // until the next automatic refresh - which waits while this window is open
+          if (!params.project) render();
           if (job.status === 'done' && /^[\w.-]+$/.test(project || '') && !params.project && !root.querySelector('[data-dl-open]')) { // a finished deploy -> its page
             const b = document.createElement('button'); b.className = 'btn btn-primary'; b.dataset.dlOpen = '1'; b.textContent = 'Open the project';
             b.onclick = () => { m.close(); Router.navigate('deploy', { tab: 'compose', project }); };

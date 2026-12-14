@@ -2,6 +2,15 @@
 
 ---
 
+## [2.93.155] - 2026-12-15
+
+### Fixed
+- **Deploy from Git on an SSH server: the stack at the top of the repository gets the project's name.** In *Choose what to deploy* it was offered as `shop-shop` (the project's name twice), so no stack had the project's own name. It is `shop` again, as on DockGate's own host.
+- **A deploy of several stacks whose first stack does not start no longer loses the others.** Each stack was recorded just before its own start: after a failure the stacks behind it were in the clone but nowhere in DockGate. Every chosen stack is recorded before any of them starts; the ones that did not run read *not deployed* and can be started with **Up**.
+- **The project list is right as soon as a deploy ends.** It was drawn when the deploy started and read *not deployed* until the next automatic refresh - which waits while the deploy's window is open.
+
+---
+
 ## [2.93.154] - 2026-12-15
 
 ### Fixed

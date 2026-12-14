@@ -1879,16 +1879,25 @@ async function runDeployJob(job, u, composeFile, up, reqIp) {
       }
       const deployed = [];
       const source = u.git ? 'git' : 'folder';
-      for (const s of plan.stacks) {
+      const placeOf = (s) => {
         const fileBase = path.posix.basename(s.composeFile);
         const subdir = path.posix.dirname(s.composeFile);
         const cwd = isRemote
           ? (subdir === '.' ? baseDir : baseDir.replace(/\/+$/, '') + '/' + subdir)
           : (subdir === '.' ? baseDir : path.join(baseDir, subdir));
-        // Track EVERY selected stack (even when not run) so a STAGED deploy shows in the list and can be Up'd later.
+        return { fileBase, cwd };
+      };
+      // Track EVERY selected stack before any of them starts, so a STAGED deploy shows in the list and can be Up'd
+      // later - and so does the rest of a deploy whose first stack did not start. (The record was written in the loop
+      // below, just before each start: after a failure the stacks behind it were in the clone but nowhere in DockGate.)
+      for (const s of plan.stacks) {
+        const { fileBase, cwd } = placeOf(s);
         writeDeployMeta(s.name, isRemote
           ? { mode: 'remote', serverId, remotePath: cwd, composeFile: fileBase, source, ...mirrorMeta }
           : { mode: 'local', serverId: 'local', workingDir: cwd, composeFile: fileBase, source, ...(keepsCreatedFolder(u, s.name, cwd, baseDir) ? { createdFolder: true } : {}) });
+      }
+      for (const s of plan.stacks) {
+        const { fileBase, cwd } = placeOf(s);
         if (!up) continue; // staged only - files are placed, nothing started
         current = 'stack:' + s.name; setStep(job, current, 'running'); job.phase = 'up';
         const upArgs = ['-f', fileBase, 'up', '-d'];

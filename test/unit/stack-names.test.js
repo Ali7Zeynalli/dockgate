@@ -32,3 +32,13 @@ test('duplicateStackNames: the names given more than once (case and spaces do no
   assert.deepEqual(Array.from(duplicateStackNames(['Web', 'web '])), ['web']);
   assert.deepEqual(Array.from(duplicateStackNames(['a', 'b'])), []);
 });
+
+test('a clone on an SSH server: its files come with an absolute folder - the stack at the top still gets the project\'s name', () => {
+  const { defaultStackNames } = load();
+  // what the server-side scan sends: path relative to the clone, dir and absFile absolute
+  const r = (rel) => ({ path: rel, dir: path.posix.dirname(`/root/.dockgate/projects/shop/${rel}`), absFile: `/root/.dockgate/projects/shop/${rel}` });
+  assert.deepEqual(Array.from(defaultStackNames([r('docker-compose.yml'), r('api/docker-compose.yml'), r('infra/docker-compose.yml')], 'shop')), ['shop', 'shop-api', 'shop-infra']);
+  // a project whose clone folder has another name than the project
+  const o = (rel) => ({ path: rel, dir: path.posix.dirname(`/srv/apps/x1/${rel}`), absFile: `/srv/apps/x1/${rel}` });
+  assert.deepEqual(Array.from(defaultStackNames([o('docker-compose.yml'), o('api/docker-compose.yml')], 'shop')), ['shop', 'shop-api']);
+});

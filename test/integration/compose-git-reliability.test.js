@@ -297,4 +297,16 @@ test('Git > Access with an SSH key tells the clone which key to use; so does an 
   assert.ok(calls.sshConfig.some(c => c.root === '/home/deploy/.dockgate/projects/m1'), 'the update leaves the clone usable by hand');
 });
 
+test('three stacks, the first does not start: the other two are in the list too (not started), not lost', async () => {
+  use(A); failUp = true;
+  const p = await prepare('trio');
+  const plan = { createNets: [], stacks: [stack('trio', rootOf(p)), stack('trio-infra', fileOf(p, 'infra')), stack('trio-api', fileOf(p, 'api'))] };
+  const f = await post('/deploy-folder-finish', { uploadId: p.body.uploadId, up: true, plan });
+  const job = await waitJob(f.body.jobId);
+  failUp = false;
+  assert.strictEqual(job.status, 'error');
+  for (const n of ['trio', 'trio-infra', 'trio-api']) assert.ok(rec(n, '.dockgate-deploy.json'), `${n} is recorded`);
+  assert.strictEqual(rec('trio-api', '.dockgate-deploy.json').remotePath, '/home/deploy/.dockgate/projects/trio/api');
+});
+
 module.exports = { app, post, prepare, stack, rootOf, fileOf, waitJob, rec, calls, folders, pendingMarker, A, B, setActive: use, setFailUp: (v) => { failUp = v; }, key };
