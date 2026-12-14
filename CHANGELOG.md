@@ -2,6 +2,14 @@
 
 ---
 
+## [2.93.153] - 2026-12-15
+
+### Fixed
+- **Deploy from Git: a refused choice no longer throws the clone away.** When step 2 was refused for something small - a stack name that exists already, two stacks with one name, a compose file that does not parse - DockGate removed the clone, and the corrected choice answered *Upload session expired - start over*. The clone and the session now stay: the picker opens again and the same step is sent with the fix.
+- **Deploy from Git: pressing Deploy again after a lost answer goes on.** The clone is made inside step 1's request. When its answer never reached the browser (a proxy timeout, a closed tab, a network drop) the clone stayed on the server and the same deploy again was refused with *The folder ... is not empty* - for 30 minutes, or for good after a restart of DockGate. The same request (project, repository, branch, access, folder) now continues with the clone that is there. A clone that no session knows any more is recognized by a marker DockGate leaves inside its `.git` until the deploy is recorded, and is replaced by a fresh one. A folder without that marker - anything DockGate did not clone for this project - is refused as before and never touched.
+
+---
+
 ## [2.93.152] - 2026-12-15
 
 ### Fixed

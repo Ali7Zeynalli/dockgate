@@ -200,4 +200,57 @@ test('this host, kept in DockGate: the stack at the top is deleted, the files an
   } finally { use(A); }
 });
 
+test('step 2 refused for a name that exists: the clone and the session stay, and the same step works with the name fixed', async () => {
+  use(A); calls.removed.length = 0; calls.git.length = 0;
+  const p = await prepare('k1');
+  const bad = { createNets: [], stacks: [stack('k1', rootOf(p)), stack('r2', fileOf(p, 'infra'))] }; // r2 is a project already
+  const f1 = await post('/deploy-folder-finish', { uploadId: p.body.uploadId, up: true, plan: bad });
+  assert.strictEqual(f1.status, 409, JSON.stringify(f1.body));
+  assert.strictEqual(f1.body.sessionKept, true, 'the answer says the choice can be made again');
+  assert.deepStrictEqual(calls.removed, [], 'the clone is not removed for a name');
+  bad.stacks[1].name = 'k1-infra';
+  const f2 = await post('/deploy-folder-finish', { uploadId: p.body.uploadId, up: true, plan: bad });
+  assert.strictEqual(f2.status, 200, JSON.stringify(f2.body));
+  assert.strictEqual((await waitJob(f2.body.jobId)).status, 'done');
+  assert.strictEqual(calls.git.filter(c => c.args.startsWith('clone')).length, 1, 'cloned once');
+});
+
+test('the answer of step 1 never reached the browser: the same request again continues with the clone that is there', async () => {
+  use(A); calls.git.length = 0;
+  const p1 = await prepare('k2');
+  assert.strictEqual(p1.status, 200);
+  const p2 = await prepare('k2'); // the user presses Deploy again
+  assert.strictEqual(p2.status, 200, JSON.stringify(p2.body));
+  assert.strictEqual(p2.body.uploadId, p1.body.uploadId);
+  assert.strictEqual(p2.body.resumed, true);
+  assert.strictEqual(p2.body.files.length, 3);
+  assert.strictEqual(p2.body.webhookSecret, p1.body.webhookSecret);
+  assert.strictEqual(calls.git.filter(c => c.args.startsWith('clone')).length, 1, 'no second clone');
+  // another repository for the same name is not the same request: refused, as a folder that is not empty
+  const other = await prepare('k2', { repoUrl: 'git@github.com:acme/other.git' });
+  assert.strictEqual(other.status, 409, JSON.stringify(other.body));
+  await post('/deploy-folder-abort', { uploadId: p1.body.uploadId });
+});
+
+test('a clone left by a deploy that never finished (DockGate restarted) is recognized by its marker and replaced; any other folder is never touched', async () => {
+  use(A); calls.removed.length = 0; calls.git.length = 0;
+  const left = '/home/deploy/.dockgate/projects/k3';
+  folders.set(key(A, left), ['.git', 'docker-compose.yml']); pendingMarker.set(key(A, left), 'k3'); // no session knows it
+  const p = await prepare('k3');
+  assert.strictEqual(p.status, 200, JSON.stringify(p.body));
+  assert.deepStrictEqual(calls.removed, [key(A, left)], 'the unfinished clone is removed');
+  assert.strictEqual(calls.git.filter(c => c.args.startsWith('clone')).length, 1, 'and cloned again');
+  assert.strictEqual(pendingMarker.get(key(A, left)), 'k3', 'the new clone is marked until its deploy is recorded');
+  const f = await post('/deploy-folder-finish', { uploadId: p.body.uploadId, up: true, plan: { createNets: [], stacks: [stack('k3', rootOf(p))] } });
+  assert.strictEqual((await waitJob(f.body.jobId)).status, 'done');
+  assert.strictEqual(pendingMarker.has(key(A, left)), false, 'a recorded project is not "unfinished" any more');
+  // a folder with files and no marker, or the marker of another project: refused, nothing removed
+  calls.removed.length = 0;
+  folders.set(key(A, '/home/deploy/.dockgate/projects/k4'), ['data.db']);
+  assert.strictEqual((await prepare('k4')).status, 409);
+  folders.set(key(A, '/home/deploy/.dockgate/projects/k5'), ['.git']); pendingMarker.set(key(A, '/home/deploy/.dockgate/projects/k5'), 'someone-else');
+  assert.strictEqual((await prepare('k5')).status, 409);
+  assert.deepStrictEqual(calls.removed, []);
+});
+
 module.exports = { app, post, prepare, stack, rootOf, fileOf, waitJob, rec, calls, folders, pendingMarker, A, B, setActive: use, setFailUp: (v) => { failUp = v; }, key };

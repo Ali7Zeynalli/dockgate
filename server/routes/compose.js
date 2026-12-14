@@ -1582,6 +1582,52 @@ function dropKeptOwner(serverId, around, project) {
   try { require('../git-access').remove(serverId, around.owner); } catch (e) { console.warn('[git-access]', `${around.owner}: the saved access was not removed (${e.message})`); }
 }
 
+// ---- a Git deploy that stopped between its two steps
+// Step 1 clones inside the request and its session lives in memory. When the answer never reached the browser (a
+// proxy timeout, a closed tab) the clone stayed and the same deploy again was refused: "the folder is not empty" -
+// for 30 minutes, or for good after a restart of DockGate. Two answers to that:
+//  - the same request again (project, repository, branch, access, folder) continues with the session that is there;
+//  - a clone carries a marker inside .git until its deploy is recorded: a marked clone of this project that no
+//    session and no project knows is an unfinished deploy, and is replaced. A folder without it is never touched.
+const PENDING_MARK = '.git/dockgate-pending';
+/** The wizard session that already cloned this - { id, u } - or null. q: { project, repoUrl, branch, keyId, token, serverId, folder }. */
+function sameGitSession(q) {
+  for (const [id, u] of folderUploads) {
+    const g = u.git;
+    if (!g || u.project !== q.project || !u.scanFiles) continue;
+    if (g.repoUrl !== q.repoUrl || (g.branch || '') !== (q.branch || '') || String(g.keyId || '') !== String(q.keyId || '') || (g.token || '') !== (q.keyId ? '' : (q.token || ''))) continue;
+    const here = q.serverId === 'local'
+      ? (u.inPlace && u.dir === q.folder)
+      : (u.remoteReady && u.deploy && u.deploy.serverId === q.serverId && u.deploy.remotePath === q.folder);
+    if (here) return { id, u };
+  }
+  return null;
+}
+/** A wizard session (any repository) still holds a clone in that folder: it is that session's, not an unfinished deploy's. */
+function sessionHoldsFolder(serverId, dir) {
+  for (const u of folderUploads.values()) {
+    if (serverId === 'local' ? (u.inPlace && u.dir === dir) : (u.remoteReady && u.deploy && u.deploy.serverId === serverId && u.deploy.remotePath === dir)) return true;
+  }
+  return false;
+}
+/** Remove the clone an unfinished deploy of `project` left in `dir` on the server; false when dir is not one. */
+async function dropUnfinishedRemoteClone(server, dir, project) {
+  if (sessionHoldsFolder(server.id, dir)) return false;
+  const r = await remoteCompose.execRemote(server, `cat ${remoteCompose.shq(`${dir}/${PENDING_MARK}`)} 2>/dev/null`);
+  if (r.code !== 0 || String(r.stdout || '').trim() !== project || folderInUse(server.id, dir)) return false;
+  await remoteCompose.removeRemoteDir(server, dir);
+  return true;
+}
+/** The same on this host, for a folder inside STACKS_DIR. */
+function dropUnfinishedLocalClone(dir, project) {
+  if (!dir.startsWith(STACKS_DIR + path.sep) || sessionHoldsFolder('local', dir)) return false;
+  let mark = '';
+  try { mark = fs.readFileSync(path.join(dir, PENDING_MARK), 'utf8').trim(); } catch (e) { return false; } // no marker: not ours to remove
+  if (mark !== project || folderInUse('local', dir)) return false;
+  fs.rmSync(dir, { recursive: true, force: true });
+  return true;
+}
+
 function gcFolderUploads() {
   const now = Date.now();
   for (const [id, u] of folderUploads) {
@@ -1817,6 +1863,11 @@ async function runDeployJob(job, u, composeFile, up, reqIp) {
       const root = isMirror ? managedDir(u.project) : baseDir;
       await recordGit({ first: true, where, root });
       if (u.git.keyId) await persistSshConfigForRepo(where, root, u.git.keyId);
+      // recorded: the clone is a project's now, not an unfinished deploy's (PENDING_MARK)
+      try {
+        if (where) await remoteCompose.execRemote(where, `rm -f ${remoteCompose.shq(`${root}/${PENDING_MARK}`)}`);
+        else fs.rmSync(path.join(root, PENDING_MARK), { force: true });
+      } catch (e) { console.warn('[deploy]', `${u.project}: the unfinished-deploy marker stayed in ${root} (${e.message})`); }
     }
 
     // --- 2/3. PLAN (multi-stack) OR the classic single-compose path ---
@@ -2072,7 +2123,13 @@ router.post('/deploy-folder-finish', async (req, res) => {
     runDeployJob(job, u, composeFile, up, req.ip); // not awaited - runs in the background
     res.json({ jobId: job.id, project: u.project });
   } catch (err) {
-    // Validation/setup failure -> clean the staging dir so a retry starts fresh.
+    // A refusal the user can fix in the same window - a name that exists, two stacks with one name, a compose file
+    // that does not parse - keeps the clone and the session: the step is sent again. It used to remove the clone,
+    // and the corrected choice then answered "Upload session expired - start over". The window's Cancel (abort) and
+    // the session's time limit still clean up.
+    const fixable = !!u && (err.statusCode === 400 || err.statusCode === 409);
+    if (fixable) return res.status(err.statusCode).json({ error: (err.stderr || err.message || '').toString(), sessionKept: true, ...(err.projectExists ? { projectExists: true } : {}) });
+    // Any other failure -> clean the staging dir so a retry starts fresh.
     if (u) {
       if (u.dir) try { fs.rmSync(u.dir, { recursive: true, force: true }); } catch (e) { }
       if (u.remoteReady && u.deploy && u.deploy.server && u.deploy.remotePath) {
@@ -2352,6 +2409,15 @@ router.post('/deploy-git-prepare', async (req, res) => {
       const remotePath = pl.folder;
       const deploy = { mode: 'remote', server, remotePath, source: 'git', serverId: server.id };
 
+      if (pl.place !== 'dockgate') {
+        // this same deploy again (its answer was lost): go on with the clone that is there
+        const again = sameGitSession({ project, repoUrl, branch, keyId, token, serverId: server.id, folder: remotePath });
+        if (again) {
+          again.u.created = Date.now();
+          return res.json({ uploadId: again.id, files: again.u.scanFiles, target: 'remote', remotePath, webhookSecret: again.u.git.secret, resumed: true });
+        }
+        await dropUnfinishedRemoteClone(server, remotePath, project); // a clone no session knows any more (DockGate restarted)
+      }
       // Clone only into a missing or empty folder - never rm -rf what is there (Deploy Phase 0)
       await assertRemoteFolderFree(server, remotePath);
       // made by this clone (missing before): only such a folder is removed again when the deploy is abandoned
@@ -2380,13 +2446,30 @@ router.post('/deploy-git-prepare', async (req, res) => {
       let deployedCommit = '';
       try { deployedCommit = (await remoteCompose.runGitOnRemote(server, null, remotePath, ['rev-parse', 'HEAD'])).trim(); } catch (e) { }
 
-      folderUploads.set(uploadId, { project, remoteReady: true, madeHere, total: 0, files: 1, created: Date.now(), deploy, git: { repoUrl, branch, keyId: keyId || '', token: keyId ? '' : token, secret, deployedCommit, serverId: server.id } });
+      // marked until the deploy is recorded (runDeployJob): see PENDING_MARK
+      const marked = await remoteCompose.execRemote(server, `printf %s ${remoteCompose.shq(project)} > ${remoteCompose.shq(`${remotePath}/${PENDING_MARK}`)}`);
+      if (marked.code !== 0) console.warn('[deploy]', `${project}: the clone was not marked as unfinished (${String(marked.stderr || '').trim()})`);
+      folderUploads.set(uploadId, { project, remoteReady: true, madeHere, scanFiles: files, total: 0, files: 1, created: Date.now(), deploy, git: { repoUrl, branch, keyId: keyId || '', token: keyId ? '' : token, secret, deployedCommit, serverId: server.id } });
       return res.json({ uploadId, files, target: deploy.mode, remotePath: deploy.remotePath, webhookSecret: secret });
     }
 
     // This host, "On the server" (STACKS_DIR): clone straight into the project's folder - it is another mount, so
     // no staging + rename; the job then runs there in place (Deploy Phase 2a).
-    const pl = await placeFor(target, null, project);
+    let pl;
+    try { pl = await placeFor(target, null, project); }
+    catch (e) {
+      // the folder is not empty: this same deploy again, or the clone of one that never finished? (see PENDING_MARK)
+      const t = target || {};
+      const wanted = e.statusCode === 409 && t.place !== 'dockgate' && stacksAvailable() ? (t.folder ? path.resolve(String(t.folder)) : localStacksFolder(project)) : '';
+      if (!wanted) throw e;
+      const again = sameGitSession({ project, repoUrl, branch, keyId, token, serverId: 'local', folder: wanted });
+      if (again) {
+        again.u.created = Date.now();
+        return res.json({ uploadId: again.id, files: again.u.scanFiles, target: 'local', place: 'server', folder: wanted, webhookSecret: again.u.git.secret, resumed: true });
+      }
+      if (!dropUnfinishedLocalClone(wanted, project)) throw e;
+      pl = await placeFor(target, null, project);
+    }
     if (pl.place === 'server') {
       fs.mkdirSync(path.dirname(pl.folder), { recursive: true });
       // claim the folder: made here (removed again on failure), or an empty one that was there (left as it is)
@@ -2406,7 +2489,9 @@ router.post('/deploy-git-prepare', async (req, res) => {
       let deployedCommit = '';
       try { deployedCommit = (await gitRun(['-C', pl.folder, 'rev-parse', 'HEAD'])).stdout.trim(); } catch (e) { /* the record says nothing */ }
       // dir = the folder itself (validation reads it there); inPlace: the job does not copy or remove it
-      folderUploads.set(uploadId, { project, dir: pl.folder, inPlace: true, madeHere, workingDir: pl.folder, total: 0, files: 1, created: Date.now(), deploy: { mode: 'local', source: 'git', serverId: 'local', localDir: pl.folder }, git: { repoUrl, branch, keyId: keyId || '', token: keyId ? '' : token, secret, deployedCommit, serverId: 'local', localDir: pl.folder } });
+      try { fs.writeFileSync(path.join(pl.folder, PENDING_MARK), project); } // marked until the deploy is recorded
+      catch (e) { console.warn('[deploy]', `${project}: the clone was not marked as unfinished (${e.message})`); }
+      folderUploads.set(uploadId, { project, dir: pl.folder, inPlace: true, madeHere, scanFiles: scanned, workingDir: pl.folder, total: 0, files: 1, created: Date.now(), deploy: { mode: 'local', source: 'git', serverId: 'local', localDir: pl.folder }, git: { repoUrl, branch, keyId: keyId || '', token: keyId ? '' : token, secret, deployedCommit, serverId: 'local', localDir: pl.folder } });
       return res.json({ uploadId, files: scanned, target: 'local', place: 'server', folder: pl.folder, webhookSecret: secret });
     }
 
