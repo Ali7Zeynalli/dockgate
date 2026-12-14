@@ -1036,8 +1036,11 @@ Router.register('compose', async (content, params = {}) => {
       const vols = root.querySelector('#del-vols').checked ? 1 : 0;
       const files = root.querySelector('#del-files').checked ? 1 : 0;
       try {
-        await API.del(`/compose/${project}?volumes=${vols}&files=${files}`);
-        showToast(`Deleted "${project}"`);
+        const done = await API.del(`/compose/${project}?volumes=${vols}&files=${files}`);
+        // a clone shared by the stacks of one deploy stays for the others: say so, it was asked to be removed
+        const kept = done && done.keptFiles;
+        if (kept) showToast(`Deleted "${project}". Its files stay in ${kept.folder}: ${kept.sharedWith.join(', ')} ${kept.sharedWith.length === 1 ? 'uses' : 'use'} them - they go with the last of these stacks.`, 'info', 14000);
+        else showToast(`Deleted "${project}"`);
         m.close();
         render();
       } catch (e) { showToast(e.message, 'error', 11000); btn.disabled = false; btn.textContent = 'Delete'; }

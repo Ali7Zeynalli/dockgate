@@ -21,8 +21,10 @@ const B = { id: 'srvb', name: 'Server B', host: '203.0.113.42' };
 stmts.insertServer.run('srva', 'ssh', A.host, 22, 'deploy', null, null, null, '', 'Server A', 0);
 stmts.insertServer.run('srvb', 'ssh', B.host, 22, 'deploy', null, null, null, '', 'Server B', 0);
 let active = A;
-remoteCompose.getActiveRemoteServer = () => active;
-dockerService.getActiveServerId = () => active.id;
+/** Pick the server of the top bar (what another tab or person can change at any time). */
+const use = (srv) => { active = srv; dockerService.setActiveServer(srv.id); };
+use(A);
+remoteCompose.getActiveRemoteServer = () => (active.id === 'local' ? null : active);
 dockerService.getComposeProject = async () => ({ total: 0 });
 remoteCompose.resolveRemotePath = async (s, p) => String(p).replace(/^~\//, '/home/deploy/');
 remoteCompose.checkComposeAvailable = async () => true;
@@ -77,7 +79,7 @@ const rootOf = (p) => p.body.files.find(f => f.path === 'docker-compose.yml').ab
 const fileOf = (p, dir) => p.body.files.find(f => f.path === `${dir}/docker-compose.yml`).absFile;
 
 test('a first start that fails still leaves the Git record, the key and the webhook secret - Update from Git and Up work afterwards', async () => {
-  active = A; failUp = true; calls.sshConfig.length = 0;
+  use(A); failUp = true; calls.sshConfig.length = 0;
   const p = await prepare('r1');
   assert.strictEqual(p.status, 200, JSON.stringify(p.body));
   const f = await post('/deploy-folder-finish', { uploadId: p.body.uploadId, up: true, plan: { createNets: [], stacks: [stack('r1', rootOf(p))] } });
@@ -95,7 +97,7 @@ test('a first start that fails still leaves the Git record, the key and the webh
 });
 
 test('a first start that works writes the same record', async () => {
-  active = A; calls.sshConfig.length = 0;
+  use(A); calls.sshConfig.length = 0;
   const p = await prepare('r2', { branch: 'develop' });
   const f = await post('/deploy-folder-finish', { uploadId: p.body.uploadId, up: true, plan: { createNets: [], stacks: [stack('r2', rootOf(p))] } });
   const job = await waitJob(f.body.jobId);
@@ -106,16 +108,96 @@ test('a first start that works writes the same record', async () => {
 });
 
 test('the server in the top bar changes between step 1 and step 2: the project is recorded on the server it was cloned to', async () => {
-  active = A; calls.compose.length = 0;
+  use(A); calls.compose.length = 0;
   const p = await prepare('r3');
-  active = B; // another tab, or another person, picked another server
+  use(B); // another tab, or another person, picked another server
   const f = await post('/deploy-folder-finish', { uploadId: p.body.uploadId, up: true, plan: { createNets: [], stacks: [stack('r3', rootOf(p))] } });
   const job = await waitJob(f.body.jobId);
-  active = A;
+  use(A);
   assert.strictEqual(job.status, 'done', job.log);
   assert.strictEqual(rec('r3', '.dockgate-deploy.json').serverId, 'srva');
   assert.strictEqual(rec('r3', '.dockgate-git.json').serverId, 'srva');
   assert.deepStrictEqual(calls.compose.map(c => c.server), ['srva'], 'Compose ran where the files are');
 });
 
-module.exports = { app, post, prepare, stack, rootOf, fileOf, waitJob, rec, calls, folders, pendingMarker, A, B, setActive: (s) => { active = s; }, setFailUp: (v) => { failUp = v; }, key };
+async function threeStacks(name) {
+  const p = await prepare(name);
+  const plan = { createNets: [], stacks: [stack(name, rootOf(p)), stack(`${name}-infra`, fileOf(p, 'infra')), stack(`${name}-api`, fileOf(p, 'api'))] };
+  const f = await post('/deploy-folder-finish', { uploadId: p.body.uploadId, up: true, plan });
+  const job = await waitJob(f.body.jobId);
+  assert.strictEqual(job.status, 'done', job.log);
+  return `/home/deploy/.dockgate/projects/${name}`;
+}
+const del = (name, q = '') => request(app).delete(`/api/compose/${name}${q}`).send({});
+
+test('deleting the stack at the top of a clone keeps the files while other stacks of the deploy use them - and their Git access', async () => {
+  use(A); calls.removed.length = 0;
+  const root = await threeStacks('shop');
+  const r = await del('shop'); // "Remove the project files" is ticked by default
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.deepStrictEqual(calls.removed, [], 'nothing is removed on the server');
+  assert.deepStrictEqual(r.body.keptFiles.sharedWith.sort(), ['shop-api', 'shop-infra']);
+  assert.strictEqual(r.body.keptFiles.folder, root);
+  assert.strictEqual(rec('shop', '.dockgate-deploy.json'), null, 'the stack itself is gone from the list');
+  assert.strictEqual(rec('shop', '.dockgate-git.json').keyId, '7', 'the Git record stays: the other stacks fetch with it');
+  assert.ok(rec('shop-infra', '.dockgate-deploy.json') && rec('shop-api', '.dockgate-deploy.json'));
+});
+
+test('deleting a stack in a subfolder of a shared clone does not cut that folder out of the checkout', async () => {
+  use(A); calls.removed.length = 0;
+  const r = await del('shop-api');
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.deepStrictEqual(calls.removed, []);
+  assert.deepStrictEqual(r.body.keptFiles.sharedWith, ['shop-infra']);
+});
+
+test('deleting the last stack of a clone removes the whole clone and the Git record that was kept for it', async () => {
+  use(A); calls.removed.length = 0;
+  const r = await del('shop-infra');
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.deepStrictEqual(calls.removed, [key(A, '/home/deploy/.dockgate/projects/shop')], 'the clone root, not only the subfolder');
+  assert.strictEqual(r.body.keptFiles, undefined);
+  assert.ok(!fs.existsSync(path.join(COMPOSE_DIR, 'shop')), 'the kept Git record goes with the last stack');
+  assert.ok(!fs.existsSync(path.join(COMPOSE_DIR, 'shop-infra')));
+});
+
+test('a project that shares nothing is deleted with its folder, as before', async () => {
+  use(A); calls.removed.length = 0;
+  const p = await prepare('solo');
+  await waitJob((await post('/deploy-folder-finish', { uploadId: p.body.uploadId, up: true, plan: { createNets: [], stacks: [stack('solo', rootOf(p))] } })).body.jobId);
+  const r = await del('solo');
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.deepStrictEqual(calls.removed, [key(A, '/home/deploy/.dockgate/projects/solo')]);
+  assert.ok(!fs.existsSync(path.join(COMPOSE_DIR, 'solo')));
+  // and with "Remove the project files" unticked nothing on the server goes
+  calls.removed.length = 0;
+  const q = await prepare('solo2');
+  await waitJob((await post('/deploy-folder-finish', { uploadId: q.body.uploadId, up: true, plan: { createNets: [], stacks: [stack('solo2', rootOf(q))] } })).body.jobId);
+  await del('solo2', '?files=0');
+  assert.deepStrictEqual(calls.removed, []);
+});
+
+test('this host, kept in DockGate: the stack at the top is deleted, the files and the Git record stay for the stack in its subfolder; the last one takes them', async () => {
+  const { managedDir, writeDeployMeta } = require('../../server/routes/compose-shared');
+  use({ id: 'local' });
+  try {
+    const top = managedDir('loc');
+    fs.mkdirSync(path.join(top, 'api'), { recursive: true });
+    fs.writeFileSync(path.join(top, 'docker-compose.yml'), 'services:\n  web:\n    image: nginx\n');
+    fs.writeFileSync(path.join(top, 'api', 'docker-compose.yml'), 'services:\n  api:\n    image: node\n');
+    writeDeployMeta('loc', { mode: 'local', serverId: 'local', workingDir: top, composeFile: 'docker-compose.yml', source: 'git' });
+    fs.writeFileSync(path.join(top, '.dockgate-git.json'), JSON.stringify({ repoUrl: REPO, branch: 'main', keyId: '7', serverId: 'local', secret: 's' }));
+    writeDeployMeta('loc-api', { mode: 'local', serverId: 'local', workingDir: path.join(top, 'api'), composeFile: 'docker-compose.yml', source: 'git' });
+    let r = await del('loc');
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    assert.deepStrictEqual(r.body.keptFiles.sharedWith, ['loc-api']);
+    assert.ok(fs.existsSync(path.join(top, 'api', 'docker-compose.yml')), 'the other stack keeps its files');
+    assert.strictEqual(rec('loc', '.dockgate-deploy.json'), null);
+    assert.strictEqual(rec('loc', '.dockgate-git.json').keyId, '7');
+    r = await del('loc-api');
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    assert.ok(!fs.existsSync(top) && !fs.existsSync(managedDir('loc-api')), 'the last stack takes the clone and the kept record');
+  } finally { use(A); }
+});
+
+module.exports = { app, post, prepare, stack, rootOf, fileOf, waitJob, rec, calls, folders, pendingMarker, A, B, setActive: use, setFailUp: (v) => { failUp = v; }, key };

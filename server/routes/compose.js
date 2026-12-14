@@ -14,7 +14,7 @@ const fileManager = require('../file-manager');
 const sshKeys = require('../ssh-keys');
 const {
   COMPOSE_DIR, COMPOSE_FILENAMES, validateProjectName, managedDir, safeRelPath, findComposeFile, findComposeFiles,
-  readDeployMeta, writeDeployMeta, remoteProjectCtx, STACKS_DIR, stacksAvailable, localStacksFolder, projectFilesDir, mirrorOf, filesLiveOf,
+  readDeployMeta, writeDeployMeta, deployMetaPath, remoteProjectCtx, STACKS_DIR, stacksAvailable, localStacksFolder, projectFilesDir, mirrorOf, filesLiveOf,
 } = require('./compose-shared');
 const Mirror = require('../mirror');
 const { sshAdapter } = require('../mirror-ssh');
@@ -1244,7 +1244,8 @@ router.delete('/:project', async (req, res) => {
     // the access DockGate kept for it goes with it: a new project of this name - perhaps from another host - must
     // never be given its token (Phase 4 review I2). The records name the server; read them before they go.
     const accessSids = [...new Set([sidAtStart, (readGitMeta(project) || {}).serverId, (readDeployMeta(project) || {}).serverId].filter(Boolean))];
-    res.on('finish', () => { if (res.statusCode < 300) { try { for (const sid of accessSids) require('../git-access').remove(sid, project); } catch (e) { console.warn('[git-access]', `${project}: the saved access was not removed (${e.message})`); } } });
+    let keepAccess = false; // set below: other stacks of the deploy still fetch with this project's key or token
+    res.on('finish', () => { if (res.statusCode < 300 && !keepAccess) { try { for (const sid of accessSids) require('../git-access').remove(sid, project); } catch (e) { console.warn('[git-access]', `${project}: the saved access was not removed (${e.message})`); } } });
     const removeVolumes = req.query.volumes === '1' || req.query.volumes === 'true';
     const removeFiles = !(req.query.files === '0' || req.query.files === 'false'); // default: remove files
     const downArgs = removeVolumes ? ['down', '-v'] : ['down'];
@@ -1263,8 +1264,15 @@ router.delete('/:project', async (req, res) => {
       const remoteDir = (meta && meta.mode === 'remote' && meta.serverId === dockerService.getActiveServerId() ? meta.remotePath : null) || proj.workingDir;
       if (!server || !remoteDir) return res.status(400).json({ error: 'Cannot resolve the remote project to delete.' });
       try { await remoteCompose.runComposeInRemoteDir(server, remoteDir, project, downArgs); } catch (e) { /* may already be down */ }
-      let removedPath = null, keptCopy = null;
-      if (removeFilesEff) removedPath = await remoteCompose.removeRemoteDir(server, remoteDir);
+      let removedPath = null, keptCopy = null, keptFiles = null;
+      // A clone shared by the stacks of one deploy goes with its LAST stack, and then whole. Deleting the stack at its
+      // top removed the whole clone (the other stacks then read "folder gone" and could not restart); deleting one in
+      // a subfolder cut that folder out of the Git checkout.
+      const around = checkoutAround(sidAtStart, remoteDir);
+      const scope = around ? around.root : remoteDir;
+      const sharing = projectsSharing(sidAtStart, project, scope);
+      if (removeFilesEff && sharing.length) keptFiles = { folder: scope, sharedWith: sharing };
+      else if (removeFilesEff) removedPath = await remoteCompose.removeRemoteDir(server, scope);
       else if (mirrorOf(project)) {
         // kept in DockGate: its folder is the primary copy (.git, edits not copied yet) - "keep the files" keeps it,
         // outside the compose folder so the name is free again
@@ -1272,9 +1280,10 @@ router.delete('/:project', async (req, res) => {
         fs.mkdirSync(keptCopy, { recursive: true });
         for (const n of PM.movableEntries(mDir)) fs.renameSync(path.join(mDir, n), path.join(keptCopy, n));
       }
-      fs.rmSync(mDir, { recursive: true, force: true }); // drop the local pointer -> untrack
-      logAction({ req, server: dockerService.getActiveServerId(), resourceId: project, resourceType: 'compose', resourceName: project, action: 'delete', details: { removeVolumes, removeFiles: removeFilesEff, adopted: isAdopted, remoteDir: removedPath || remoteDir, ...(keptCopy ? { keptCopy } : {}) } });
-      return res.json({ success: true, removedPath, ...(keptCopy ? { keptCopy } : {}) });
+      keepAccess = dropProjectRecords(project, { sharing }); // drop the local pointer -> untrack
+      if (!sharing.length) dropKeptOwner(sidAtStart, around, project);
+      logAction({ req, server: dockerService.getActiveServerId(), resourceId: project, resourceType: 'compose', resourceName: project, action: 'delete', details: { removeVolumes, removeFiles: removeFilesEff && !keptFiles, adopted: isAdopted, remoteDir: removedPath || remoteDir, ...(keptCopy ? { keptCopy } : {}), ...(keptFiles ? { keptFiles } : {}) } });
+      return res.json({ success: true, removedPath, ...(keptCopy ? { keptCopy } : {}), ...(keptFiles ? { keptFiles } : {}) });
     }
 
     // Local daemon.
@@ -1283,6 +1292,18 @@ router.delete('/:project', async (req, res) => {
     // mDir is always managedDir(project) - i.e. under COMPOSE_DIR - so removing the whole managed folder is
     // safe. The old `findComposeFile(mDir)` guard skipped subdir / non-standard-named compose layouts (e.g. a
     // repo whose compose file is deploy/docker-compose.greennec.yaml), leaving the folder behind.
+    // the same rule as on an SSH server: a clone shared by the stacks of one deploy goes with its last stack
+    const ownDir = meta && meta.workingDir ? path.resolve(meta.workingDir) : mDir;
+    const lAround = checkoutAround('local', ownDir);
+    const lScope = lAround ? lAround.root : ownDir;
+    const lSharing = projectsSharing('local', project, lScope);
+    if (lSharing.length) {
+      const inOwnFolder = ownDir === mDir || ownDir.startsWith(mDir + path.sep); // its files are DockGate's folder itself
+      keepAccess = dropProjectRecords(project, { sharing: lSharing, keepFiles: inOwnFolder });
+      const keptFiles = removeFilesEff ? { folder: lScope, sharedWith: lSharing } : null;
+      logAction({ req, resourceId: project, resourceType: 'compose', resourceName: project, action: 'delete', details: { removeVolumes, removeFiles: false, adopted: isAdopted, ...(keptFiles ? { keptFiles } : {}) } });
+      return res.json({ success: true, ...(keptFiles ? { keptFiles } : {}) });
+    }
     if (removeFilesEff && fs.existsSync(mDir)) fs.rmSync(mDir, { recursive: true, force: true });
     else if (meta && meta.workingDir && fs.existsSync(mDir)) {
       // the files are kept (or adopted) in a folder of their own: DockGate's folder holds only its records - they go,
@@ -1296,6 +1317,13 @@ router.delete('/:project', async (req, res) => {
     if (removeFilesEff && meta && meta.mode === 'local' && meta.createdFolder && meta.workingDir) {
       const wd = path.resolve(meta.workingDir);
       if (wd.startsWith(STACKS_DIR + path.sep) && fs.existsSync(wd)) { fs.rmSync(wd, { recursive: true, force: true }); removedStack = wd; }
+    }
+    // the last stack of a clone was one in a subfolder: the clone DockGate made goes whole (a folder inside STACKS_DIR,
+    // or the record owner's folder in DockGate - dropKeptOwner), not only that subfolder
+    if (removeFilesEff && !isAdopted && lAround && lAround.root !== ownDir) {
+      const r = path.resolve(lAround.root);
+      if (r.startsWith(STACKS_DIR + path.sep) && fs.existsSync(r)) { fs.rmSync(r, { recursive: true, force: true }); removedStack = r; }
+      dropKeptOwner('local', lAround, project);
     }
     logAction({ req, resourceId: project, resourceType: 'compose', resourceName: project, action: 'delete', details: { removeVolumes, removeFiles: removeFilesEff, adopted: isAdopted, ...(removedStack ? { folder: removedStack } : {}) } });
     res.json({ success: true });
@@ -1493,6 +1521,65 @@ function folderInUse(serverId, dir) {
     if ((gm.serverId || 'local') === serverId && [gm.remotePath, gm.localDir].some(near)) return true;
   }
   return false;
+}
+
+/**
+ * The Git checkout DockGate recorded on a server that `dir` is, or is inside: { root, owner } - owner is the project
+ * that holds the Git record (the name typed in the wizard; its stacks may all have other names). null when none.
+ */
+function checkoutAround(serverId, dir) {
+  const d = String(dir || '').replace(/\/+$/, '');
+  if (!d || !fs.existsSync(COMPOSE_DIR)) return null;
+  let best = null;
+  for (const name of fs.readdirSync(COMPOSE_DIR)) {
+    if (!validateProjectName(name)) continue;
+    const gm = readGitMeta(name);
+    if (!gm || (gm.serverId || 'local') !== serverId) continue;
+    const root = String((serverId === 'local' ? (gm.localDir || managedDir(name)) : gm.remotePath) || '').replace(/\/+$/, '');
+    if (!root || !(d === root || d.startsWith(root + '/'))) continue;
+    if (!best || root.length < best.root.length) best = { root, owner: name };
+  }
+  return best;
+}
+/**
+ * The other projects of a server whose folder is `dir`, inside it or around it. The stacks of one deploy share one
+ * clone (the stack at its top and the ones in its subfolders): what one of them is deleted with must not take the
+ * others' files.
+ */
+function projectsSharing(serverId, project, dir) {
+  const d = String(dir || '').replace(/\/+$/, '');
+  if (!d || !fs.existsSync(COMPOSE_DIR)) return [];
+  const near = (p) => { const q = String(p || '').replace(/\/+$/, ''); return !!q && (q === d || q.startsWith(d + '/') || d.startsWith(q + '/')); };
+  const out = [];
+  for (const name of fs.readdirSync(COMPOSE_DIR)) {
+    if (name === project || !validateProjectName(name)) continue;
+    const dm = readDeployMeta(name);
+    if (!dm || (dm.serverId || 'local') !== serverId) continue;
+    const places = [dm.remotePath, dm.workingDir, dm.mirrorRoot];
+    if (serverId === 'local' && !dm.workingDir) places.push(managedDir(name)); // kept in DockGate's own folder
+    if (places.some(near)) out.push(name);
+  }
+  return out.sort();
+}
+/**
+ * Drop a deleted project's records. While other stacks share its clone, its Git record stays (they fetch with its
+ * key, token and webhook secret) and only the rest goes - returns true then, and the saved access must stay too.
+ * keepFiles: the project's files are in DockGate's folder itself and stay for the others.
+ */
+function dropProjectRecords(project, { sharing = [], keepFiles = false } = {}) {
+  const mDir = managedDir(project);
+  if (!fs.existsSync(mDir)) return false;
+  const keepGit = sharing.length > 0 && !!readGitMeta(project);
+  if (keepFiles) { fs.rmSync(deployMetaPath(project), { force: true }); return keepGit; }
+  if (!keepGit) { fs.rmSync(mDir, { recursive: true, force: true }); return false; }
+  for (const n of fs.readdirSync(mDir)) if (n !== path.basename(gitMetaPath(project))) fs.rmSync(path.join(mDir, n), { recursive: true, force: true });
+  return true;
+}
+/** The last stack of a clone is gone: the Git record kept under a project name that has no stack goes with it. */
+function dropKeptOwner(serverId, around, project) {
+  if (!around || around.owner === project || readDeployMeta(around.owner)) return;
+  fs.rmSync(managedDir(around.owner), { recursive: true, force: true });
+  try { require('../git-access').remove(serverId, around.owner); } catch (e) { console.warn('[git-access]', `${around.owner}: the saved access was not removed (${e.message})`); }
 }
 
 function gcFolderUploads() {

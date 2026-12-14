@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.152] - 2026-12-15
+
+### Fixed
+- **Deleting one stack no longer takes the files of the others.** Several stacks deployed from one repository share one clone: the stack at its top and the ones in its subfolders. Deleting the stack at the top (with *Remove the project files*, ticked by default) removed the whole clone - the other stacks then read *folder gone* and could not restart; deleting one in a subfolder cut that folder out of the Git checkout. Now a stack that shares its clone is stopped and taken off the list, and the files stay for the others (the window says which stacks use them); the clone goes, whole, with the last of them. The Git record, the key or token and the webhook secret that the other stacks fetch with stay as long as they do. The same holds on DockGate's own host.
+
+---
+
 ## [2.93.151] - 2026-12-15
 
 ### Fixed
