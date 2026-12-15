@@ -18,7 +18,12 @@
    */
   function defaultStackNames(files, project) {
     const base = files.map((f) => {
-      const seg = f.dir === '.' || !f.dir ? '' : (String(f.dir).split('/').pop() || '');
+      // the folder INSIDE the project. A clone on an SSH server is scanned there and comes with an absolute dir
+      // (/root/.dockgate/projects/shop): its last part is the project's own folder, and the stack at the top was
+      // named shop-shop - no stack had the project's name then. The path relative to the clone says where the file is.
+      const rel = String(f.path || '');
+      const dir = rel && !rel.startsWith('/') ? (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '.') : f.dir;
+      const seg = dir === '.' || !dir ? '' : (String(dir).split('/').pop() || '');
       return clean(f.suggestedName || (seg ? `${project}-${seg}` : project) || 'project') || 'project';
     });
     const count = base.reduce((m, b) => m.set(b, (m.get(b) || 0) + 1), new Map());

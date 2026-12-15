@@ -2,6 +2,51 @@
 
 ---
 
+## [2.93.155] - 2026-12-15
+
+### Fixed
+- **Deploy from Git on an SSH server: the stack at the top of the repository gets the project's name.** In *Choose what to deploy* it was offered as `shop-shop` (the project's name twice), so no stack had the project's own name. It is `shop` again, as on DockGate's own host.
+- **A deploy of several stacks whose first stack does not start no longer loses the others.** Each stack was recorded just before its own start: after a failure the stacks behind it were in the clone but nowhere in DockGate. Every chosen stack is recorded before any of them starts; the ones that did not run read *not deployed* and can be started with **Up**.
+- **The project list is right as soon as a deploy ends.** It was drawn when the deploy started and read *not deployed* until the next automatic refresh - which waits while the deploy's window is open.
+
+---
+
+## [2.93.154] - 2026-12-15
+
+### Fixed
+- **`git pull` typed by hand on the server works for a project deployed with an SSH key.** The key chosen in DockGate sits on the server, but the clone was told to use it (`core.sshCommand`) only by a webhook, a schedule or a sync - never by the deploy (fixed in 2.93.151), by **Git > Access** or by the **Update from Git** window. Whether git by hand worked depended on which button had been pressed before. Saving a key in Git > Access and every update from the window now set it too.
+- **Other branches by hand.** The clone is `--depth 1` of one branch and followed only that one: `git fetch` brought no other branch and `git checkout develop` answered *pathspec did not match*. The clone stays shallow but knows every branch of the repository.
+- **A pull by hand is shown as what it is.** After a `git pull` on the server the list offered the project as an update while the Update from Git window said there was nothing new. The checkout is asked for its commit: such a project reads **pulled, not started** - its files are new, its containers are not.
+
+---
+
+## [2.93.153] - 2026-12-15
+
+### Fixed
+- **Deploy from Git: a refused choice no longer throws the clone away.** When step 2 was refused for something small - a stack name that exists already, two stacks with one name, a compose file that does not parse - DockGate removed the clone, and the corrected choice answered *Upload session expired - start over*. The clone and the session now stay: the picker opens again and the same step is sent with the fix.
+- **Deploy from Git: pressing Deploy again after a lost answer goes on.** The clone is made inside step 1's request. When its answer never reached the browser (a proxy timeout, a closed tab, a network drop) the clone stayed on the server and the same deploy again was refused with *The folder ... is not empty* - for 30 minutes, or for good after a restart of DockGate. The same request (project, repository, branch, access, folder) now continues with the clone that is there. A clone that no session knows any more is recognized by a marker DockGate leaves inside its `.git` until the deploy is recorded, and is replaced by a fresh one. A folder without that marker - anything DockGate did not clone for this project - is refused as before and never touched.
+
+---
+
+## [2.93.152] - 2026-12-15
+
+### Fixed
+- **Deleting one stack no longer takes the files of the others.** Several stacks deployed from one repository share one clone: the stack at its top and the ones in its subfolders. Deleting the stack at the top (with *Remove the project files*, ticked by default) removed the whole clone - the other stacks then read *folder gone* and could not restart; deleting one in a subfolder cut that folder out of the Git checkout. Now a stack that shares its clone is stopped and taken off the list, and the files stay for the others (the window says which stacks use them); the clone goes, whole, with the last of them. The Git record, the key or token and the webhook secret that the other stacks fetch with stay as long as they do. The same holds on DockGate's own host.
+
+---
+
+## [2.93.151] - 2026-12-15
+
+### Fixed
+- **Deploy from Git: a first start that fails no longer loses the project's Git.** The Git record (repository, branch, the SSH key or token chosen in the wizard, the webhook secret) was written only at the very end, after `docker compose up` had worked. When the first start failed - a wrong image, a port in use, a missing `.env` - the clone stayed on the server and the project was in the list, but without that record: **Update from Git** answered *Permission denied (publickey)*, **Git > Access** showed no key, the webhook the wizard had shown answered 403, and a later **Up** never brought any of it back. The record is now written as soon as the files are in place, before anything starts.
+- **A Git deploy belongs to the server it was started for.** The records took the server picked in the top bar at step 2. When that changed between the two steps (another tab, another person), the files were on one server and the records named another - the project then read *folder gone*. The server of step 1 is used to the end.
+- **An empty branch field is recorded as the branch that was cloned.** The Git card showed `HEAD` in place of `main`.
+
+### Changed
+- **The clone of a Git deploy knows its key at once.** With an SSH key chosen in the wizard, the clone's `core.sshCommand` is set right after the clone, so `git pull` typed by hand on the server (as the SSH user) uses that key. Before, it was set only by the first webhook, schedule or sync - never by the deploy or by the Update from Git window - so git by hand answered *Permission denied (publickey)*.
+
+---
+
 ## [2.93.150] - 2026-12-12
 
 ### Fixed

@@ -833,12 +833,14 @@ Router.register('compose', async (content, params = {}) => {
         btnDeploy.innerHTML = '🚀 Clone &amp; Deploy...';
       };
 
+      let stagedId = null; // the clone of step 1: given back when the window gives up on it
       try {
         const target = remote ? { mode: 'remote', remotePath: (root.querySelector('#gd-rpath')?.value || '').trim(), ...(readPlace() || {}) } : readPlace();
         const prep = await API.post('/compose/deploy-git-prepare', {
           project, repoUrl, branch: root.querySelector('#gd-branch').value.trim(),
           token: useKey ? '' : root.querySelector('#gd-token').value, keyId, target,
         });
+        stagedId = prep.uploadId;
         const files = prep.files || [];
         if (!files.length) {
           if (!autoUp) {
@@ -873,19 +875,30 @@ Router.register('compose', async (content, params = {}) => {
         if (autoUp) btnDeploy.textContent = 'Choose...';
         else btnCloneOnly.textContent = 'Choose...';
 
-        const plan = await chooseDeployPlan(files, project);
-        if (!plan) {
-          API.post('/compose/deploy-folder-abort', { uploadId: prep.uploadId }).catch(() => {});
-          reset();
-          return;
+        // A choice the server refuses for a reason that can be fixed here (a stack name that exists, a compose file
+        // that does not parse) keeps the clone: the picker opens again. It used to end in "Upload session expired".
+        let plan, fin;
+        for (;;) {
+          plan = await chooseDeployPlan(files, project);
+          if (!plan) {
+            API.post('/compose/deploy-folder-abort', { uploadId: prep.uploadId }).catch(() => {});
+            reset();
+            return;
+          }
+          try { fin = await API.post('/compose/deploy-folder-finish', { uploadId: prep.uploadId, up: plan.up, plan }); break; }
+          catch (e) {
+            if (!(e.data && e.data.sessionKept)) throw e;
+            showToast(`${e.message} - choose again, the repository is already cloned.`, 'error', 12000);
+          }
         }
-
-        const fin = await API.post('/compose/deploy-folder-finish', { uploadId: prep.uploadId, up: plan.up, plan });
+        stagedId = null; // the deploy job owns the clone now
         m.close();
         if (fin && fin.jobId) openDeployLog(fin.jobId, project);
         showToast(plan.up ? 'Deploying - watch the live console. Auto-redeploy webhook ready.' : `✓ Cloned & staged "${project}". Start stacks from list when ready.`, 'info', 7000);
         render();
       } catch (e) {
+        // a step-2 refusal outside the picker keeps the clone on the server: this window gives it back
+        if (stagedId && e.data && e.data.sessionKept) { API.post('/compose/deploy-folder-abort', { uploadId: stagedId }).catch(() => {}); stagedId = null; }
         if (e.data?.projectExists || /already exists/i.test(e.message)) {
           showConfirm('Project Already Exists', `Project "<strong>${escapeHtml(project)}</strong>" is already registered in DockGate.<br><br>Pull the newest commit of this project and start it again now?`, async () => {
             m.close();
@@ -1036,8 +1049,11 @@ Router.register('compose', async (content, params = {}) => {
       const vols = root.querySelector('#del-vols').checked ? 1 : 0;
       const files = root.querySelector('#del-files').checked ? 1 : 0;
       try {
-        await API.del(`/compose/${project}?volumes=${vols}&files=${files}`);
-        showToast(`Deleted "${project}"`);
+        const done = await API.del(`/compose/${project}?volumes=${vols}&files=${files}`);
+        // a clone shared by the stacks of one deploy stays for the others: say so, it was asked to be removed
+        const kept = done && done.keptFiles;
+        if (kept) showToast(`Deleted "${project}". Its files stay in ${kept.folder}: ${kept.sharedWith.join(', ')} ${kept.sharedWith.length === 1 ? 'uses' : 'use'} them - they go with the last of these stacks.`, 'info', 14000);
+        else showToast(`Deleted "${project}"`);
         m.close();
         render();
       } catch (e) { showToast(e.message, 'error', 11000); btn.disabled = false; btn.textContent = 'Delete'; }
@@ -1860,6 +1876,9 @@ Router.register('compose', async (content, params = {}) => {
         if (job.status !== 'running') {
           jobRunning = false; m.setStatus(job.status === 'done' ? 'done' : 'failed', job.status === 'done' ? 'finished' : (job.error || job.status));
           renderDeploys();
+          // the list was drawn when the deploy started (one stack recorded, nothing running): it read "not deployed"
+          // until the next automatic refresh - which waits while this window is open
+          if (!params.project) render();
           if (job.status === 'done' && /^[\w.-]+$/.test(project || '') && !params.project && !root.querySelector('[data-dl-open]')) { // a finished deploy -> its page
             const b = document.createElement('button'); b.className = 'btn btn-primary'; b.dataset.dlOpen = '1'; b.textContent = 'Open the project';
             b.onclick = () => { m.close(); Router.navigate('deploy', { tab: 'compose', project }); };
