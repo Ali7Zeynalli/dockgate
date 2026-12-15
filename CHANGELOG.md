@@ -2,6 +2,16 @@
 
 ---
 
+## [2.93.159] - 2026-12-15
+
+### Added
+- **Git on the server...** - can you run `git pull` on the server, in a stack's folder, and if not, why and how to put it right. On the Git card and the Git tab of a stack kept on an SSH server, and as a column (*git pull on the server*) of **Git > Git health check**. The check is read only: who DockGate logs in as and who owns the clone, its settings, the key file - and then `git ls-remote` the way a person would type it, with the clone's own settings and nothing from DockGate. **Fix** shows first what it would change - only the clone's own `core.sshCommand`, `remote.origin.fetch` (every branch) and, for a key, origin's SSH address, plus DockGate's key file in `~/.dockgate/keys` - then checks again the same way; if it still fails (most often: the key is not in the repository's Deploy keys yet), every setting it wrote is put back. It never touches the files, the branch or commits, the server's `~/.ssh`, `sshd` or another user, and never writes an access token to the server: for a clone of another user, or a project reached with a token, it says what to do instead. Clones made before 2.93.151 (where git by hand answered *Permission denied (publickey)*) are put right this way.
+
+### Fixed
+- **Git > Access no longer points a clone at another key than the one DockGate fetches with.** Since 2.93.154, saving a key there also set the clone's `core.sshCommand` - also for a stack DockGate cloned with a key of its own, which keeps fetching with that key. Git by hand and DockGate then used two different keys.
+
+---
+
 ## [2.93.158] - 2026-12-15
 
 ### Changed

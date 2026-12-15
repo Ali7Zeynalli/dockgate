@@ -117,10 +117,11 @@ async function checkGitAvailable(server) {
 // Provision an SSH private key from Dockgate store to the remote server at ~/.dockgate/keys/dg_key_<id> (mode 0600)
 // Written once per server and key for a while (it was written again before every git command - one more login each)
 const keyWritten = new Map(); // server key + key id -> time
-async function ensureRemoteKey(server, keyId) {
+// opts.force: write it even when it was written a moment ago (the file was seen missing on the server)
+async function ensureRemoteKey(server, keyId, { force = false } = {}) {
   if (!keyId) return null;
   const wk = `${serverKey(server)}|${keyId}`, at = keyWritten.get(wk);
-  if (at && Date.now() - at < GIT_SEEN_MS) return `$HOME/.dockgate/keys/dg_key_${keyId}`;
+  if (!force && at && Date.now() - at < GIT_SEEN_MS) return `$HOME/.dockgate/keys/dg_key_${keyId}`;
   const { getDecryptedPrivateKey } = require('./ssh-keys');
   const { privateKey } = getDecryptedPrivateKey(keyId);
   const remoteDir = '$HOME/.dockgate/keys';
