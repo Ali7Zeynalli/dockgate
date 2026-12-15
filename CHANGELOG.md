@@ -2,6 +2,24 @@
 
 ---
 
+## [2.93.156] - 2026-12-15
+
+### Changed
+- **An SSH server's Docker runs over a connection that stays open - not a new SSH login for every request.** Every container list, inspect, stats or log request to a remote server opened its own SSH connection, ran `docker system dial-stdio` and closed it again. Measured on a test server 40 ms away: a dashboard refresh was 18 logins and 4.5 s; an open Containers page logged in about 29 times a minute, the Projects page 28, the Dashboard 46 - each one a line in the server's auth log. Now DockGate keeps up to 4 connections per server and each request is a channel of one of them, straight to the server's Docker socket (the socket its own `docker` CLI uses, also rootless). On the same test server:
+
+  | | before | now |
+  |---|---|---|
+  | Container list | 630 ms, 1 login | 86 ms, none |
+  | Project list | 1.9 s, 4 logins | 0.4 s, none |
+  | Images / Volumes / Networks | 1.3 s / 1.9 s / 0.6 s | 0.2 s / 0.3 s / 0.2 s |
+  | Dashboard | 4.5 s, 18 logins | 2.6 s, none (what is left is Docker measuring each container's CPU) |
+  | Logins a minute with the page open: Containers / Projects / Dashboard | 29 / 28 / 46 | 2 / 4 / 15 |
+
+  A server whose `sshd` refuses the channel to the socket (`AllowTcpForwarding no`) is served by `docker system dial-stdio` on the kept connection: 125 ms for the container list, still without a login. A connection nobody used for 10 minutes is closed; a server that is edited or removed is cut off at once.
+- **Files and commands keep their connection for 10 minutes, not 60 seconds.** After reading a file for a minute, the next folder paid a whole SSH login again: 955 ms on that test server, now 290 ms.
+
+---
+
 ## [2.93.155] - 2026-12-15
 
 ### Fixed

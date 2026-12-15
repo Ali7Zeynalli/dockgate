@@ -93,6 +93,7 @@ Installs and updates run as **agent jobs** with a log; closing the window does n
 - **Local** needs no SSH: DockGate talks to the Docker socket mounted into its container.
 - A server's host key is pinned on first connection. If you rebuild a server with the same address, re-trust its new key in **Server > Security > Access & SSH**.
 - For servers with many containers, the Edge agent is lighter than reading everything over SSH.
+- **DockGate keeps its SSH connections to a server open** and runs everything through them: Docker requests, commands, files. A connection nobody used for 10 minutes is closed; a server you edit or remove is cut off at once. You see a few `sshd` sessions of DockGate's user on the server while it is in use (at most 4 for Docker and 8 for commands and files) - not a new login for every click. Docker requests go straight to the server's Docker socket through that connection; when the server's `sshd` refuses it (`AllowTcpForwarding no`, as on Alpine or a hardened server) DockGate runs `docker system dial-stdio` on the same connection instead - a little slower, nothing to set up.
 
 ## Errors and fixes
 

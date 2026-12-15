@@ -12,7 +12,9 @@ const { decrypt } = require('./auth/secrets');
 
 const paths = require('./paths');
 const POOL_MAX = 8;               // max live connections per server (the real concurrency cap - a few, FileZilla-style)
-const IDLE_TTL_MS = 60 * 1000;    // close a connection left idle this long
+// close a connection left idle this long. It was 60 s: reading a file for a minute in Files and then opening the next
+// folder paid a whole SSH login again (about a second on a server 40 ms away, against 0.2 s on a warm connection).
+const IDLE_TTL_MS = 10 * 60 * 1000;
 const ACQUIRE_TIMEOUT_MS = 25000; // fail a borrow if no connection frees up in time (never hang forever)
 const CONNECT_OPTS = { readyTimeout: 20000, keepaliveInterval: 15000, keepaliveCountMax: 3 };
 
@@ -113,6 +115,7 @@ function release(lease) {
   if (!lease.alive) { endLease(lease); serveWaiters(p); return; }
   p.idle.push(lease);
   lease.idleTimer = setTimeout(() => { const i = p.idle.indexOf(lease); if (i >= 0) { p.idle.splice(i, 1); endLease(lease); } }, IDLE_TTL_MS);
+  if (lease.idleTimer.unref) lease.idleTimer.unref(); // the timer alone must not keep the process (or a test run) alive
 }
 
 function destroyLease(lease) {
@@ -149,6 +152,7 @@ async function withSftp(server, fn) {
 // Drop all pooled connections for a server (call on server edit/delete so a live connection can't keep talking
 // to the OLD host/credentials). In-use leases are marked dead so they're destroyed on release.
 function invalidate(serverId) {
+  require('./ssh-docker-agent').invalidate(serverId); // the kept connections of its Docker API too
   for (const [key, p] of [...pools]) {
     if (key.split('|')[0] !== String(serverId)) continue;
     p.idle.forEach((l) => { if (l.idleTimer) clearTimeout(l.idleTimer); endLease(l); });
@@ -160,8 +164,9 @@ function invalidate(serverId) {
 
 // Close every connection (call on process shutdown so DockGate leaves no zombie SSH sessions on hosts).
 function drainAll() {
+  require('./ssh-docker-agent').drainAll();
   for (const [, p] of pools) { [...p.idle, ...p.busy].forEach(endLease); p.waiters.forEach((w) => { clearTimeout(w.timer); try { w.reject(new Error('shutting down')); } catch (e) {} }); }
   pools.clear();
 }
 
-module.exports = { withSftp, acquire, release, destroyLease, isTransportError, invalidate, drainAll, authFor, POOL_MAX };
+module.exports = { withSftp, acquire, release, destroyLease, isTransportError, invalidate, drainAll, authFor, keyOf, POOL_MAX };

@@ -1,7 +1,5 @@
 const Docker = require('dockerode');
-const fs = require('fs');
 const path = require('path');
-const paths = require('./paths');
 const { decrypt } = require('./auth/secrets');
 
 // ============ DYNAMIC DOCKER CLIENT ============
@@ -15,31 +13,20 @@ function createLocalClient() {
   return new Docker({ socketPath: '/var/run/docker.sock' });
 }
 
+/**
+ * A Docker client for an SSH server. Its requests are channels of a kept SSH connection (ssh-docker-agent.js):
+ * docker-modem's own `protocol: 'ssh'` logged in again for every request. Auth is the pool's (key > password > SSH
+ * agent, the pinned host key); a missing key file or a secret that can not be read still fails here, when the client
+ * is made - as it always did - and not at the first request.
+ */
 function createSshClient(server) {
-  const opts = {
-    protocol: 'ssh',
+  require('./ssh-pool').authFor(server);
+  return new Docker({
+    protocol: 'http', // carried by the agent's channel; host and port only make the Host header, as before
     host: server.host,
     port: server.port || 22,
-    username: server.username,
-  };
-  // Auth precedence: key > password > SSH agent.
-  // IMPORTANT: docker-modem forwards only host/port/username/password to ssh2 at the top level.
-  // privateKey/passphrase MUST live inside sshOptions or they are silently dropped, which makes
-  // ssh2 fall back to the (absent) agent -> "All configured authentication methods failed".
-  if (server.key_path) {
-    const keyPath = paths.keyPath(server.key_path);
-    if (!fs.existsSync(keyPath)) throw new Error(`SSH key not found: ${keyPath}`);
-    opts.sshOptions = {
-      privateKey: fs.readFileSync(keyPath),
-      ...(server.passphrase ? { passphrase: decrypt(server.passphrase) } : {}),
-    };
-  } else if (server.password) {
-    opts.password = decrypt(server.password); // docker-modem forwards top-level password to ssh2
-  }
-  // Pinned host key (docker-modem merges sshOptions into the ssh2 connect options).
-  opts.sshOptions = { ...(opts.sshOptions || {}), hostVerifier: require('./ssh-hostkey').verifierFor(server) };
-  // If neither is set, ssh2 falls back to the SSH agent.
-  return new Docker(opts);
+    agent: require('./ssh-docker-agent').agentFor(server),
+  });
 }
 
 /**
