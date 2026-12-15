@@ -682,8 +682,59 @@ async function gitHealthOf(project) {
     out.reach = 'failed';
     out.problem = require('../git-access').explain(redactToken(String(e.stderr || e.message || e), ctx.token)) + (out.keyConflict ? `\n > ${out.keyConflict}` : '');
   }
+  // can a person on the server run git there (read only here; the window's Fix puts it right)
+  try {
+    const b = await byHandOf(ctx);
+    out.byHand = b.applicable ? { works: !!b.works, blocked: b.blocked || null, reason: b.reason || '', canFix: !b.works && !b.blocked && b.plan.length > 0 } : { applicable: false };
+  } catch (e) { out.byHand = { works: false, blocked: 'error', reason: e.message, canFix: false }; }
   return out;
 }
+// ---------------------------------------------------------------- git by hand on the server (git-by-hand.js)
+/** Why "git by hand on the server" does not apply to this project, or '' when it does. */
+function byHandNotApplicable(ctx) {
+  if (ctx.mirror) return 'Kept in DockGate: the server gets the files only, with no .git - its Git runs in DockGate (Update from Git).';
+  if (!ctx.server) return "On DockGate's own host git by hand uses that host user's own setup; DockGate's keys stay inside its container.";
+  return '';
+}
+/** git-by-hand's io for a project on an SSH server: its kept connection, its key. */
+function byHandIo(ctx) {
+  return {
+    root: ctx.repoRoot, keyId: ctx.keyId || '', token: ctx.keyId ? '' : (ctx.token || ''),
+    run: (cmd) => require('../ssh-read').readOnServer(ctx.server, cmd, 45000, 'git by hand'),
+    writeKey: () => remoteCompose.ensureRemoteKey(ctx.server, ctx.keyId, { force: true }),
+  };
+}
+async function byHandOf(ctx) {
+  const na = byHandNotApplicable(ctx);
+  if (na) return { applicable: false, reason: na, plan: [] };
+  return require('../git-by-hand').check(byHandIo(ctx));
+}
+// GET -> what check() says (read only). POST -> fix(): only the clone's .git/config and DockGate's key file.
+router.get('/:project/git/by-hand', async (req, res) => {
+  try {
+    if (!validateProjectName(req.params.project)) return res.status(400).json({ error: 'Invalid project name' });
+    const ctx = await resolveProjectGitContext(req.params.project);
+    if (!ctx || !ctx.isGit) return res.status(400).json({ error: notGitMessage(ctx) });
+    res.json(await byHandOf(ctx));
+  } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
+});
+router.post('/:project/git/by-hand', async (req, res) => {
+  const project = req.params.project;
+  let release = () => {};
+  try {
+    if (!validateProjectName(project)) return res.status(400).json({ error: 'Invalid project name' });
+    const ctx = await resolveProjectGitContext(project);
+    if (!ctx || !ctx.isGit) return res.status(400).json({ error: notGitMessage(ctx) });
+    const na = byHandNotApplicable(ctx);
+    if (na) return res.status(400).json({ error: na });
+    release = takeGitLock(ctx.serverId, project); // not while an update moves the same checkout
+    const r = await require('../git-by-hand').fix(byHandIo(ctx));
+    logAction({ req, server: ctx.serverId, resourceId: project, resourceType: 'compose', resourceName: project, action: 'git-by-hand', details: { works: r.works, changed: r.changed.map(p => p.id), rolledBack: r.rolledBack } });
+    res.json(r);
+  } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
+  finally { release(); }
+});
+
 router.get('/git-health', async (req, res) => {
   try {
     const sid = staleServer(req);
@@ -3390,8 +3441,9 @@ router.put('/:project/git-access', async (req, res) => {
     // the stack's own access now: a token Connect to Git (Tasks) kept for its folder goes
     if (ctx.repoRoot) GA.remove(ctx.serverId || 'local', `dir:${String(ctx.repoRoot).replace(/\/+$/, '')}`);
     // the clone is told which key to use, so git typed by hand in it works too (it was set only by a webhook,
-    // a schedule or a sync - never here, nor by the Update window)
-    if (r.method === 'key' && r.keyId && ctx.repoRoot) await persistSshConfigForRepo(ctx.server, ctx.repoRoot, r.keyId);
+    // a schedule or a sync - never here, nor by the Update window). Not for a stack DockGate cloned with a key or
+    // token of its own: that one stays what it fetches with, and the clone must not be pointed at another key.
+    if (r.method === 'key' && r.keyId && ctx.repoRoot && !ctx.keyId && !ctx.token) await persistSshConfigForRepo(ctx.server, ctx.repoRoot, r.keyId);
     invalidateExternalGit(project);
     logAction({ req, server: ctx.serverId || 'local', resourceId: project, resourceType: 'compose', resourceName: project, action: 'git-access', details: { method: r.method, keyId: r.keyId } });
     res.json(r);

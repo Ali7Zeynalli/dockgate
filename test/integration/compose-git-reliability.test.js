@@ -284,9 +284,19 @@ test('a `git pull` typed by hand on the server reads "pulled, not started" - not
 
 test('Git > Access with an SSH key tells the clone which key to use; so does an update from the Update from Git window', async () => {
   use(A); calls.sshConfig.length = 0;
-  const a = await request(app).put('/api/compose/m1/git-access').send({ method: 'key', keyId: '9' });
+  // a stack DockGate did not clone (no key of its own): the key chosen in Access is the one it fetches with
+  const { writeDeployMeta } = require('../../server/routes/compose-shared');
+  folders.set(key(A, '/srv/adopted'), ['.git', 'docker-compose.yml']);
+  writeDeployMeta('adopted1', { mode: 'remote', serverId: 'srva', remotePath: '/srv/adopted', composeFile: 'docker-compose.yml', source: 'adopt' });
+  const a = await request(app).put('/api/compose/adopted1/git-access').send({ method: 'key', keyId: '9' });
   assert.strictEqual(a.status, 200, JSON.stringify(a.body));
-  assert.deepStrictEqual(calls.sshConfig, [{ server: 'srva', root: '/home/deploy/.dockgate/projects/m1', keyId: '9' }]);
+  assert.deepStrictEqual(calls.sshConfig, [{ server: 'srva', root: '/srv/adopted', keyId: '9' }]);
+  // a stack DockGate cloned with its own key: that key stays the one it fetches with - Access must not point the
+  // clone at another one (git by hand and DockGate would then use two different keys)
+  calls.sshConfig.length = 0;
+  const b = await request(app).put('/api/compose/m1/git-access').send({ method: 'key', keyId: '9' });
+  assert.strictEqual(b.status, 200, JSON.stringify(b.body));
+  assert.deepStrictEqual(calls.sshConfig, [], 'the clone stays on the key it was cloned with');
   calls.sshConfig.length = 0;
   const pv = await post('/m1/git/preview', {});
   assert.strictEqual(pv.status, 200, JSON.stringify(pv.body));
@@ -310,3 +320,29 @@ test('three stacks, the first does not start: the other two are in the list too 
 });
 
 module.exports = { app, post, prepare, stack, rootOf, fileOf, waitJob, rec, calls, folders, pendingMarker, A, B, setActive: use, setFailUp: (v) => { failUp = v; }, key };
+
+test('git by hand: the window checks a project on the server, Fix runs on that project\'s server, clone and key - and a project kept in DockGate is told why it does not apply', async () => {
+  const GBH = require('../../server/git-by-hand');
+  const SR = require('../../server/ssh-read');
+  const seen = [];
+  const origCheck = GBH.check, origFix = GBH.fix, origRead = SR.readOnServer;
+  GBH.check = async (io) => { seen.push({ op: 'check', root: io.root, keyId: io.keyId, token: io.token }); await io.run('echo hi'); return { applicable: true, works: false, blocked: null, plan: [{ id: 'sshCommand' }] }; };
+  GBH.fix = async (io) => { seen.push({ op: 'fix', root: io.root, keyId: io.keyId }); return { works: true, changed: [{ id: 'sshCommand' }], rolledBack: false, problem: '' }; };
+  SR.readOnServer = async (server, cmd) => { seen.push({ op: 'run', server: server.id, cmd }); return { code: 0, stdout: '', stderr: '', out: '' }; };
+  try {
+    use(A);
+    const g = await request(app).get('/api/compose/m1/git/by-hand');
+    assert.strictEqual(g.status, 200, JSON.stringify(g.body));
+    // the key DockGate itself fetches with: the one m1 was cloned with (Git > Access does not replace it, by design)
+    assert.deepStrictEqual(seen[0], { op: 'check', root: '/home/deploy/.dockgate/projects/m1', keyId: '7', token: '' });
+    assert.deepStrictEqual(seen[1], { op: 'run', server: 'srva', cmd: 'echo hi' }, 'on the project\'s own server, over the kept connection');
+    const f = await post('/m1/git/by-hand');
+    assert.strictEqual(f.status, 200, JSON.stringify(f.body));
+    assert.strictEqual(f.body.works, true);
+    // Git health check: a column for it
+    const h = await request(app).get('/api/compose/git-health?server=srva');
+    const row = (h.body.projects || []).find(p => p.project === 'm1');
+    assert.ok(row && row.byHand, JSON.stringify(h.body).slice(0, 300));
+    assert.strictEqual(row.byHand.canFix, true);
+  } finally { GBH.check = origCheck; GBH.fix = origFix; SR.readOnServer = origRead; }
+});
