@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.157] - 2026-12-15
+
+### Fixed
+- **Monitoring: the live numbers of an SSH server without the Edge agent work again.** The page asked for them every 5 seconds and got *500 - resolveKeyPath is not a function* every time (the route took a helper from a module that has none), so the server read 0 % CPU and memory. The host is read over SSH as intended.
+
+---
+
 ## [2.93.156] - 2026-12-15
 
 ### Changed
