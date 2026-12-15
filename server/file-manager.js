@@ -4,11 +4,10 @@
 // (Phase 3, deferred) - the route returns a "switch to a remote server" message for local.
 const fs = require('fs');
 const path = require('path');
-const { Client } = require('ssh2');              // still used by archiveDirTo's own exec (tar) connection
 const remoteExec = require('./remote-compose');  // execRemote + shq - reused so SSH-exec/quoting isn't duplicated
 const pool = require('./ssh-pool');
 const fast = require('./sftp-stream');           // many SFTP requests in flight: uploads/downloads at line speed
-const { withSftp, authFor } = pool;              // metadata ops go through the pooled connection
+const { withSftp } = pool;                       // metadata ops go through the pooled connection
 const crypto = require('crypto');
 
 // SFTP status 3 = PERMISSION_DENIED. The UI then offers to do the same with sudo.
@@ -377,27 +376,31 @@ async function move(server, src, dest) {
 }
 
 // Stream a .tar.gz of a remote directory to an HTTP response so whole folders can be downloaded.
-function archiveDirTo(server, dir, res) {
+async function archiveDirTo(server, dir, res) {
   const target = normRemote(dir);
   const parent = target.replace(/\/[^/]+$/, '') || '/';
   const base = target.split('/').pop() || 'archive';
+  // on a connection of the server's pool (it opened one of its own - a login per download). Given back when tar has
+  // sent everything; dropped when the download stops halfway, so the next job never gets a connection still busy.
+  const lease = await pool.acquire(server);
   return new Promise((resolve, reject) => {
-    const conn = new Client();
-    let settled = false;
-    const done = (err) => { if (settled) return; settled = true; try { conn.end(); } catch (e) {} err ? reject(err) : resolve(); };
-    conn.on('ready', () => {
-      conn.exec(`tar czf - -C ${remoteExec.shq(parent)} ${remoteExec.shq(base)}`, (err, stream) => {
-        if (err) return done(err);
-        res.setHeader('Content-Disposition', `attachment; filename="${base.replace(/"/g, '')}.tar.gz"`);
-        res.setHeader('Content-Type', 'application/gzip');
-        stream.on('error', done);
-        stream.on('end', () => done());
-        stream.stderr.on('data', () => {}); // ignore tar's "Removing leading /" notices
-        stream.pipe(res);
-      });
+    let settled = false, tar = null;
+    const finish = (err, giveBack) => {
+      if (settled) return; settled = true;
+      if (giveBack && lease.alive) pool.release(lease); else pool.destroyLease(lease);
+      err ? reject(err) : resolve();
+    };
+    res.on('close', () => { if (!settled) { try { tar && tar.destroy(); } catch (e) { /* already closed */ } finish(new Error('the download was stopped'), false); } });
+    lease.conn.exec(`tar czf - -C ${remoteExec.shq(parent)} ${remoteExec.shq(base)}`, (err, stream) => {
+      if (err) return finish(err, pool.isTransportError(err) ? false : true);
+      tar = stream;
+      res.setHeader('Content-Disposition', `attachment; filename="${base.replace(/"/g, '')}.tar.gz"`);
+      res.setHeader('Content-Type', 'application/gzip');
+      stream.on('error', (e) => finish(e, false));
+      stream.on('end', () => finish(null, true));
+      stream.stderr.on('data', () => {}); // ignore tar's "Removing leading /" notices
+      stream.pipe(res);
     });
-    conn.on('error', done);
-    try { conn.connect(authFor(server)); } catch (e) { done(e); }
   });
 }
 

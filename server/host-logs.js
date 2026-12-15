@@ -20,8 +20,20 @@ const VALID_UNIT = /^[A-Za-z0-9@:._-]+$/;                         // systemd uni
 const isValidUnit = (u) => typeof u === 'string' && VALID_UNIT.test(u);
 const isLogFile = (p) => typeof p === 'string' && /^\/var\/log\/[A-Za-z0-9._/-]+$/.test(p) && !p.includes('..');
 
-// Run a SERVER-BUILT command through the isolated worker and resolve its stdout.
-function runWorkerCmd(server, cmd) {
+const READ_TIMEOUT_MS = 25000; // as the worker's own limit
+
+// Run a SERVER-BUILT command and resolve its output: on DockGate's own machine directly, on a server DockGate keeps
+// over its kept SSH connection (ssh-read.js), otherwise through the isolated worker (a login of its own).
+async function runWorkerCmd(server, cmd) {
+  const SR = require('./ssh-read');
+  const row = server && server.id !== 'local' && server.host !== 'local' ? SR.storedRowOf(server) : null;
+  if (row) {
+    return (await SR.readOnServer(row, cmd, READ_TIMEOUT_MS, 'host logs')).out; // both streams, as the worker gave them
+  }
+  return runOutsidePool(server, cmd);
+}
+
+function runOutsidePool(server, cmd) {
   if (server && (server.id === 'local' || server.host === 'local')) {
     const { exec } = require('child_process');
     return new Promise((resolve, reject) => {

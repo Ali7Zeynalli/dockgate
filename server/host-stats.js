@@ -1,5 +1,6 @@
 // Host metrics - PURE parsers for /proc + df/ps/ss output, plus collectHostStats() which gathers one
-// snapshot over SSH via an isolated worker (host-stats-worker.js). CPU% and net rate need two reads
+// snapshot over SSH (the server's kept connection, ssh-read.js; the isolated worker host-stats-worker.js for a server
+// DockGate does not keep). CPU% and net rate need two reads
 // ~0.6s apart, so the remote command samples /proc/stat and /proc/net/dev twice.
 const { execFile } = require('child_process');
 const path = require('path');
@@ -93,8 +94,24 @@ function parseSnapshot(out) {
   };
 }
 
-// Gather one snapshot over SSH via the isolated worker. server: { host,port,username,keyPath?,password?,passphrase? }.
-function collectHostStats(server) {
+const limits = { TIMEOUT_MS: 25000 }; // one snapshot, as the worker's watchdog had it
+
+/**
+ * Gather one snapshot of an SSH server. server: what the routes pass (its row, secrets decrypted). A server DockGate
+ * keeps is read on its kept SSH connection (ssh-read.js); anything else through the isolated worker, as before.
+ */
+async function collectHostStats(server) {
+  const SR = require('./ssh-read');
+  const row = SR.storedRowOf(server);
+  if (!row) return collectWithWorker(server);
+  const r = await SR.readOnServer(row, STATS_CMD, limits.TIMEOUT_MS, 'host stats');
+  // the worker parsed what came back whatever the exit code (one missing tool fails the line, not the snapshot)
+  if (!String(r.stdout || '').trim()) throw new Error(String(r.stderr || '').trim() || `host stats failed (exit ${r.code})`);
+  return parseSnapshot(r.stdout);
+}
+
+// One snapshot through the isolated worker (its own login). server: { host,port,username,keyPath?,password?,passphrase? }.
+function collectWithWorker(server) {
   return new Promise((resolve, reject) => {
     const cfg = { host: server.host, port: server.port, username: server.username, keyPath: server.keyPath || null, password: server.password || null, passphrase: server.passphrase || null, hostKey: server.host_key || null };
     const child = execFile(process.execPath, [path.join(__dirname, 'host-stats-worker.js'), JSON.stringify(cfg)], { maxBuffer: 8 * 1024 * 1024 });
@@ -122,5 +139,5 @@ function collectLocalStats() {
   });
 }
 
-module.exports = { parseCpu, parseMem, parseLoad, parseUptime, parseDf, parseNet, parsePs, parsePorts, parseSnapshot, STATS_CMD, collectHostStats, collectLocalStats };
+module.exports = { parseCpu, parseMem, parseLoad, parseUptime, parseDf, parseNet, parsePs, parsePorts, parseSnapshot, STATS_CMD, collectHostStats, collectLocalStats, limits };
 

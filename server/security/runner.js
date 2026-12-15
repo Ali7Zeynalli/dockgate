@@ -17,8 +17,25 @@ function workerCfg(server) {
   };
 }
 
-/** Run a read script; resolves the raw output text. Rejects with the worker's error. */
-function read(server, script) {
+const READ_TIMEOUT_MS = 60000; // the worker's limit for one read script
+
+/**
+ * Run a read script; resolves the raw output text (stdout and stderr, as they came). A server DockGate keeps is read
+ * on its kept SSH connection - the Security pages and the 5-minute firewall / honeypot monitors read often, and each
+ * read was a worker process with a login of its own. {{S}} is "sudo -n " unless the SSH user is root, as in the
+ * worker. A PLAN (what changes sshd, the firewall, users) keeps its own worker and connection: see startPlan.
+ */
+async function read(server, script) {
+  const SR = require('../ssh-read');
+  const row = SR.storedRowOf(server);
+  if (!row) return readWithWorker(server, script);
+  const prefix = (await SR.isRootOn(row, READ_TIMEOUT_MS)) ? '' : 'sudo -n ';
+  const r = await SR.readOnServer(row, String(script).split('{{S}}').join(prefix), READ_TIMEOUT_MS, 'security read');
+  return r.out;
+}
+
+/** The same through the worker (a login of its own) - a server that is not stored in DockGate. */
+function readWithWorker(server, script) {
   return new Promise((resolve, reject) => {
     const child = execFile(process.execPath, [WORKER], { maxBuffer: 16 * 1024 * 1024, timeout: 90000 }, (err, stdout, stderr) => {
       if (err) return reject(new Error(String(stderr || err.message || 'read failed').trim()));

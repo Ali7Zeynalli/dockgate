@@ -3,7 +3,10 @@ const router = express.Router();
 const http = require('http');
 const fs = require('fs');
 const { stmts } = require('../db');
-const { resolveKeyPath } = require('../ssh-keys');
+const paths = require('../paths');
+// the key file of a server row (ssh-keys.js has no such helper - importing one from it made every live read of an SSH
+// server answer 500 "resolveKeyPath is not a function")
+const resolveKeyPath = (server) => (server && server.key_path ? paths.keyPath(server.key_path) : null);
 const { decrypt } = require('../auth/secrets');
 const remoteCompose = require('../remote-compose');
 const hostStats = require('../host-stats');

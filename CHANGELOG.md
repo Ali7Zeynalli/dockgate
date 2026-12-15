@@ -2,6 +2,21 @@
 
 ---
 
+## [2.93.158] - 2026-12-15
+
+### Changed
+- **The live monitor, host logs, the service list, the Security pages and folder downloads use the server's kept SSH connections too.** Each of them started a worker process that logged in on its own: the live monitor every 5 seconds while a page showed it, the health monitor once a minute for every server, the firewall and honeypot monitors every 5 minutes, and every Security page (Access, Users, fail2ban, Firewall, System) on each open. They now run on the connections DockGate keeps for the server. Measured on a test server: with nothing open, 3 logins a minute became none; with the Dashboard open, 15 became none; with Monitoring open, none - the host numbers come every 5 seconds without a login. A Security page opened again reads in 125 ms.
+- What **changes** a server - a service start / stop / restart, a config write, a firewall or fail2ban rule, a Security or System change, Provision - still runs in its own process with a connection of its own, on purpose: such a change can cut SSH or the firewall, and it is checked with a fresh login before it is kept.
+
+---
+
+## [2.93.157] - 2026-12-15
+
+### Fixed
+- **Monitoring: the live numbers of an SSH server without the Edge agent work again.** The page asked for them every 5 seconds and got *500 - resolveKeyPath is not a function* every time (the route took a helper from a module that has none), so the server read 0 % CPU and memory. The host is read over SSH as intended.
+
+---
+
 ## [2.93.156] - 2026-12-15
 
 ### Changed
