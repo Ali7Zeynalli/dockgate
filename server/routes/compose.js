@@ -3492,6 +3492,18 @@ const COMMIT_RE = /^[0-9a-f]{7,40}$/i;
  * through the credential helper, once gitSourceFor has set ctx.cred (read at each call).
  */
 function engineGitFor(ctx) { return (args) => gitInDir(ctx.server, ctx.repoRoot, args, null, ctx.keyId || null, ctx.cred || null).then(String); }
+/**
+ * A shell script in the checkout's top folder (the engine's set-aside of files in the way): over the kept SSH
+ * connection on a server, as the checkout's owner here. Resolves { code, stdout, stderr }.
+ */
+function checkoutShell(ctx) {
+  return (script) => {
+    const cdThere = `cd ${remoteCompose.shq(ctx.repoRoot)} || exit 2\n${script}`;
+    if (ctx.server) return remoteCompose.execRemote(ctx.server, cdThere);
+    return new Promise((resolve) => execFile('sh', ['-c', cdThere], { ...asOwner(ctx.repoRoot), env: { ...process.env, ...(asOwner(ctx.repoRoot).env || {}) }, maxBuffer: 8 * 1024 * 1024 },
+      (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: String(stdout || ''), stderr: String(stderr || '') })));
+  };
+}
 
 /**
  * Where to fetch from: origin - or its https form with a token, its SSH form with a key (Git > Access). Sets ctx.cred:
@@ -3722,7 +3734,7 @@ router.post('/:project/git/preview', async (req, res) => {
     if (bulk && !p.upToDate) { const h = gitHoldOf(ctx.serverId, project); if (h) Object.assign(p, { canPull: false, held: true, reason: heldMessage(h) }); }
     const previewId = crypto.randomBytes(12).toString('hex');
     for (const [id, v] of gitPreviews) if (Date.now() - v.at > GIT_PREVIEW_TTL_MS) gitPreviews.delete(id);
-    gitPreviews.set(previewId, { project, serverId: ctx.serverId, head: p.head, fetched, branch, switching, target, files: p.files, bulk, at: Date.now() });
+    gitPreviews.set(previewId, { project, serverId: ctx.serverId, head: p.head, fetched, branch, switching, target, files: p.files, inTheWay: p.untrackedInTheWay || [], bulk, at: Date.now() });
     // files the user kept from the server when the folder was connected (Connect to Git) - still changed here on purpose
     const keptFromServer = require('../git-connect').keptFiles(ctx.serverId || 'local', [ctx.repoRoot, ctx.workingDir]).filter(f => (p.changedHere || []).includes(f));
     res.json({ filesInDockGate: !!ctx.mirror, previewId, branch, currentBranch, switching, target, repoUrl: redactRemoteUrl(ctx.repoUrl || ''), managed: ctx.type === 'managed', ...p, keptFromServer });
@@ -3749,6 +3761,11 @@ router.post('/:project/git/update', async (req, res) => {
     if (projectBusy(project)) { release(); return res.status(409).json({ error: `A job for ${project} is running - wait for it to finish` }); }
     if ((await git(['rev-parse', 'HEAD'])).trim() !== pv.head) { release(); return res.status(409).json({ error: 'The checkout changed since the preview - preview again' }); }
     const redeploy = !!b.redeploy;
+    // "Move them to a backup and continue": the files in the way that the person saw and confirmed - the same number,
+    // or the checkout changed since and it is previewed again. Only for Pull / Force pull of the branch it is on.
+    const moveAside = !!b.moveAside && (pv.inTheWay || []).length > 0;
+    if (moveAside && (pv.switching || pv.target)) { release(); return res.status(400).json({ error: 'Files in the way can be set aside for Pull and Force pull only' }); }
+    if (moveAside && Number(b.moveCount) !== pv.inTheWay.length) { release(); return res.status(409).json({ error: 'The files in the way changed since the preview - preview again' }); }
     // the preview fetched read-only and wrote nothing; an update may: the clone learns its key (git by hand works)
     if (ctx.keyId) await persistSshConfigForRepo(ctx.server, ctx.repoRoot, ctx.keyId);
     gcDeployJobs();
@@ -3759,11 +3776,20 @@ router.post('/:project/git/update', async (req, res) => {
     started = true;
     (async () => {
       const kind = pv.switching ? 'branch' : (pv.target ? 'back' : mode);
-      let hid = null, r = null;
+      let hid = null, r = null, aside = null;
+      const io = { git, sh: checkoutShell(ctx) };
       try {
+        if (moveAside) {
+          // a backup branch first (Undo needs it, also after a Pull), then the files under its name in .git
+          const bk = await GE.backup(git);
+          aside = bk;
+          const n = await GE.setAside(io, pv.inTheWay, bk.branch);
+          jobLog(job, `Set aside ${n} file${n === 1 ? '' : 's'} that were in the way: .git/dockgate-aside/${bk.branch} (Undo puts them back)\n`);
+        }
         if (pv.switching) r = await GE.switchBranch(git, { branch: pv.branch, fetched: pv.fetched, force: mode === 'force' });
-        else if (mode === 'force') r = await GE.forcePull(git, { target: pv.fetched });
+        else if (mode === 'force') r = await GE.forcePull(git, { target: pv.fetched, backup: aside });
         else r = await GE.pull(git, { fetched: pv.fetched });
+        if (aside && !r.backup) r.backup = aside; // a Pull that set files aside can be undone too
         if (r.backup) jobLog(job, `Backup: branch ${r.backup.branch}${r.backup.patch ? `, uncommitted changes in ${r.backup.patch}` : ''}\n`);
         await logGitChanges(job, ctx.server, ctx.repoRoot, r.before, r.after, ctx.keyId);
         if (ctx.type === 'managed') writeManagedGitMeta(project, { checkoutCommit: r.after, ...(pv.switching ? { branch: pv.branch } : {}) });
@@ -3782,6 +3808,11 @@ router.post('/:project/git/update', async (req, res) => {
         job.status = 'done'; job.phase = 'done'; job.result = { before: r.before, after: r.after, historyId: hid }; jobLog(job, '\n✓ Done'); job.finishedAt = Date.now();
       } catch (err) {
         const msg = redactToken(String(err.message || err), ctx.token);
+        // the update did not happen: the files set aside go back where they were
+        if (aside && !r) {
+          try { if (await GE.restoreAside(io, aside.branch)) jobLog(job, 'The files that were set aside are back where they were.\n'); }
+          catch (e) { jobLog(job, `${e.message}\n`); }
+        }
         if (!hid) gitHistoryAdd(ctx, project, { mode: kind, branch: pv.branch, from: pv.head, to: pv.fetched, files: pv.files, result: 'error', message: msg, ip: req.ip, user: req.userId });
         const cur = (job.steps || []).find(st => st.status === 'running'); if (cur) cur.status = 'failed';
         job.status = 'error'; job.phase = 'error'; job.error = msg; jobLog(job, '\n✗ ' + msg); job.finishedAt = Date.now();
@@ -3814,6 +3845,8 @@ router.post('/:project/git/undo', async (req, res) => {
       let hid = null;
       try {
         const r = await GE.undo(git, { backup: { branch: row.backup_branch, patch: row.backup_patch } });
+        // files that were in the way of that update and set aside under its backup's name: back where they were
+        if (await GE.restoreAside({ git, sh: checkoutShell(ctx) }, row.backup_branch)) jobLog(job, 'The files that were set aside by that update are back where they were.\n');
         await logGitChanges(job, ctx.server, ctx.repoRoot, r.before, r.after, ctx.keyId);
         if (ctx.type === 'managed') writeManagedGitMeta(project, { checkoutCommit: r.after });
         setGitHold(ctx, project, r.after, `Undo of update #${row.id}`);

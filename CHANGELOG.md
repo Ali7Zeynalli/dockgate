@@ -2,6 +2,17 @@
 
 ---
 
+## [2.93.160] - 2026-12-16
+
+### Added
+- **Update from Git: files in the way can be moved to a backup on your word.** When an update brings files that are on the server already outside Git - copied there by hand or by another deploy - Pull and Force pull were both refused (*move them away first*), with no way to say "I know, go on"; a copy 500 commits behind with 300 such files could not be updated at all. The window now:
+  - tells **the same** files (exactly what the update brings) from the ones that **differ**;
+  - offers **I know these files - move them to a backup and continue**. Ticked, Pull (when nothing else is in its way) and Force pull go on: the files are moved into the checkout's own `.git/dockgate-aside/<backup branch>` with their paths, never deleted, and a backup branch is kept - so **Undo** in the Git tab works also after a Pull, and puts those files back where they were;
+  - puts the files back at once when the update fails, and refuses (preview again) when the files in the way changed since the preview.
+  Other files outside Git (`.env`, data) are not touched, and a schedule, a webhook or Update all never sets files aside.
+
+---
+
 ## [2.93.159] - 2026-12-15
 
 ### Added

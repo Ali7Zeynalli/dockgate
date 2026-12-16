@@ -610,3 +610,50 @@ test('Git health check: every Git project of the server - where, access, a key o
     assert.ok(by.ghbad.problem, 'says why');
   } finally { ds.listComposeProjects = orig; }
 });
+
+test('git window: files in the way (copied here outside Git) - set aside on the person\'s word, Pull goes on, Undo puts them back', async () => {
+  const p = managed('gwaside');
+  // the repository gains two files; one was copied here by hand already (same content), one differs
+  const bareOf = JSON.parse(fs.readFileSync(path.join(p.dir, '.dockgate-git.json'), 'utf8')).repoUrl.replace('file://', '');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-gw-w-'));
+  sh(work, `git clone -q file://${bareOf} w`);
+  const w = path.join(work, 'w');
+  fs.mkdirSync(path.join(w, 'apps', '(panel)', '[ws]'), { recursive: true });
+  fs.writeFileSync(path.join(w, 'apps', '(panel)', '[ws]', 'page.tsx'), 'export default 1\n');
+  fs.writeFileSync(path.join(w, 'new.txt'), 'from repo\n');
+  sh(w, `${G} add -A && ${G} commit -qm 'two new files' && git push -q origin main`);
+  fs.mkdirSync(path.join(p.dir, 'apps', '(panel)', '[ws]'), { recursive: true });
+  fs.writeFileSync(path.join(p.dir, 'apps', '(panel)', '[ws]', 'page.tsx'), 'export default 1\n'); // same as the update
+  fs.writeFileSync(path.join(p.dir, 'new.txt'), 'mine\n');                                        // differs
+
+  let pv = await request(app).post(api('gwaside/git/preview')).send({});
+  assert.strictEqual(pv.body.canPull, false);
+  assert.deepStrictEqual(pv.body.inTheWaySame, ['apps/(panel)/[ws]/page.tsx']);
+  assert.deepStrictEqual(pv.body.inTheWayDifferent, ['new.txt']);
+  // without the person's word nothing moves
+  let u = await update('gwaside', { previewId: pv.body.previewId, mode: 'pull' });
+  assert.strictEqual(u.status, 200); assert.strictEqual(u.job.status, 'error');
+  assert.strictEqual(p.read('new.txt'), 'mine\n');
+  // a count that is not what the preview showed: refused
+  pv = await request(app).post(api('gwaside/git/preview')).send({});
+  u = await update('gwaside', { previewId: pv.body.previewId, mode: 'pull', moveAside: true, moveCount: 1 });
+  assert.strictEqual(u.status, 409);
+  // with it: the files are set aside, Pull goes on
+  pv = await request(app).post(api('gwaside/git/preview')).send({});
+  u = await update('gwaside', { previewId: pv.body.previewId, mode: 'pull', moveAside: true, moveCount: 2 });
+  assert.strictEqual(u.job.status, 'done', u.job && u.job.log);
+  assert.match(u.job.log, /Set aside 2 files/);
+  assert.strictEqual(p.read('new.txt'), 'from repo\n');
+  assert.strictEqual(p.read('.env'), 'SECRET=keep\n', 'other files outside Git are not touched');
+  const row = (await history('gwaside'))[0];
+  assert.ok(row.backup_branch, 'a Pull that set files aside can be undone');
+  assert.strictEqual(fs.readFileSync(path.join(p.dir, '.git', 'dockgate-aside', row.backup_branch, 'new.txt'), 'utf8'), 'mine\n');
+  // Undo: the commit before, and the files back where they were
+  const un = await request(app).post(api('gwaside/git/undo')).send({ historyId: row.id });
+  assert.strictEqual(un.status, 200, JSON.stringify(un.body));
+  const uj = await waitJob(un.body.jobId);
+  assert.strictEqual(uj.status, 'done', uj.log);
+  assert.strictEqual(p.head(), p.c1);
+  assert.strictEqual(p.read('new.txt'), 'mine\n');
+  assert.strictEqual(p.read('apps/(panel)/[ws]/page.tsx'), 'export default 1\n');
+});

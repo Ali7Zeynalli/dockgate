@@ -25,7 +25,9 @@
       ...(p.ahead || []).map(c => (p.target && !c.local
         ? { level: 'info', text: `commit ${short(c.hash)} ${c.subject} - left out by going back (it stays in the repository)` }
         : { level: 'warn', text: `commit ${short(c.hash)} ${c.subject} - only in this copy` })),
-      ...(p.untrackedInTheWay || []).map(f => ({ level: 'bad', text: `${f} - exists here outside Git, the update would write over it` })),
+      ...(p.untrackedInTheWay || []).map(f => ((p.inTheWaySame || []).includes(f)
+        ? { level: 'info', text: `${f} - exists here outside Git, the same as in the update` }
+        : { level: 'bad', text: `${f} - exists here outside Git and differs from the update - it would be written over` })),
       ...(p.untracked ? [{ level: 'info', text: `${p.untracked} file${p.untracked === 1 ? '' : 's'} outside Git - never touched` }] : []),
     ];
     return {
@@ -37,6 +39,9 @@
       forceLabel: p.switching ? 'Force change branch...' : p.target ? 'Go back (force)...' : 'Force pull...',
       forceLoses,
       forceBlocked: (p.untrackedInTheWay || []).length ? `Move these away first: ${p.untrackedInTheWay.slice(0, 10).join(', ')}` : '',
+      // files in the way can be set aside on the user's word (then Pull / Force pull go on); not for a branch change
+      inTheWay: (p.untrackedInTheWay || []).length, inTheWaySame: (p.inTheWaySame || []).length, canSetAside: !p.switching && !p.target && (p.untrackedInTheWay || []).length > 0,
+      onlyInTheWay: !p.switching && !p.target && (p.untrackedInTheWay || []).length > 0 && !(p.changedHere || []).length && !(p.ahead || []).length,
       sections: [
         { key: 'incoming', title: `Incoming commits (${(p.incoming || []).length})`, items: (p.incoming || []).map(c => `${short(c.hash)} ${c.subject}${c.author ? ` - ${c.author}` : ''}`) },
         { key: 'files', title: `Files that change (${(p.files || []).length})`, items: (p.files || []).map(f => `${STATUS[f.status] || f.status} ${f.path}`) },
@@ -85,10 +90,12 @@
 
     const run = async (mode) => {
       const redeploy = !!(ov.querySelector('#gw-redeploy') || {}).checked;
+      const aside = ov.querySelector('#gw-aside');
+      const moveAside = !!(aside && aside.checked);
       pull.disabled = force.disabled = true;
       busy = true;
       try {
-        const r = await API.post(`/compose/${enc}/git/update`, { previewId: pv.previewId, mode, redeploy });
+        const r = await API.post(`/compose/${enc}/git/update`, { previewId: pv.previewId, mode, redeploy, ...(moveAside ? { moveAside: true, moveCount: (pv.untrackedInTheWay || []).length } : {}) });
         busy = false; m.setStatus('done', 'the update started - its log is open'); m.close();
         if (opts.openLog) opts.openLog(r.jobId, project);
         if (opts.onDone) opts.onDone();
@@ -104,6 +111,7 @@
       const v = gitPreviewView(pv);
       showConfirm(v.forceLabel.replace(/\.\.\.$/, ''), `This copy becomes <b>${escapeHtml(pv.branch)}</b> at <span class="td-mono">${escapeHtml(short(pv.fetched))}</span>.
         ${v.forceLoses.length ? `Replaced here, and kept in a backup branch (Undo in the Git tab):${list(v.forceLoses, x => `<li>${escapeHtml(x)}</li>`)}` : 'Nothing of this copy is lost.'}
+        ${(ov.querySelector('#gw-aside') || {}).checked ? `<div style="margin-top:6px">${v.inTheWay} file${v.inTheWay === 1 ? '' : 's'} in the way ${v.inTheWay === 1 ? 'is' : 'are'} set aside into <span class="td-mono">.git/dockgate-aside</span> first - Undo puts them back.</div>` : ''}
         <div class="text-xs text-muted" style="margin-top:6px">Files outside Git (.env, data) are never touched.</div>`, () => run('force'), true);
     };
 
@@ -128,6 +136,9 @@
         ${v.sections.filter(s => s.items.length).map(s => `<div class="card" style="padding:10px 12px;margin-bottom:8px"><div style="font-weight:600;font-size:13px">${escapeHtml(s.title)}</div>
           ${s.key === 'here' ? list(s.items, i => `<li style="color:${LEVEL_COLOR[i.level]}">${escapeHtml(i.text)}</li>`) : list(s.items, i => `<li class="td-mono" style="font-size:12px">${escapeHtml(i)}</li>`)}</div>`).join('')}
         ${!v.canPull && !v.upToDate && v.pullTitle ? `<div class="insight-card warning" style="margin-bottom:8px">${escapeHtml(v.pullTitle)}</div>` : ''}
+        ${v.canSetAside ? `<label class="text-sm" style="display:flex;gap:6px;align-items:flex-start;margin-bottom:8px"><input type="checkbox" id="gw-aside" style="margin-top:3px">
+          <span>I know these files - <b>move the ${v.inTheWay} file${v.inTheWay === 1 ? '' : 's'} in the way to a backup</b> and continue.
+          <span class="ui-sub" style="display:block">${v.inTheWaySame === v.inTheWay ? `All of them are exactly what the update brings (copied here outside Git) - nothing is lost.` : `${v.inTheWaySame} of them are the same as in the update, ${v.inTheWay - v.inTheWaySame} differ.`} They are kept in <span class="td-mono">.git/dockgate-aside</span>, never deleted; <b>Undo</b> in the Git tab puts them back. Other files outside Git (.env, data) are not touched.</span></span></label>` : ''}
         ${branchRow(pv.switching ? pv.branch : (pv.currentBranch || pv.branch))}
         <label class="text-sm" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="gw-redeploy" ${opts.redeploy === false ? '' : 'checked'}> Start the stack again after the update (docker compose up --build)</label>${pv.filesInDockGate ? '<div class="text-sm" data-gw-copynote style="color:var(--warning);margin-top:4px"></div>' : ''}`;
       wireBranch();
@@ -137,8 +148,15 @@
         const say = () => { copyNote.textContent = out.querySelector('#gw-redeploy').checked ? '' : 'The files are kept in DockGate: without a start they are not copied to the server - it keeps the old ones (Settings > Files live > Copy to the server now copies them).'; };
         out.querySelector('#gw-redeploy').addEventListener('change', say); say();
       }
-      pull.textContent = v.pullLabel; pull.hidden = v.upToDate; pull.disabled = !v.canPull; pull.title = v.pullTitle;
-      force.textContent = v.forceLabel; force.hidden = v.upToDate || v.canPull && !pv.target; force.disabled = !!v.forceBlocked; force.title = v.forceBlocked;
+      const asideBox = out.querySelector('#gw-aside');
+      const setButtons = () => {
+        const aside = !!(asideBox && asideBox.checked);
+        // set aside: Pull goes on when nothing but those files was in its way; Force pull always
+        pull.textContent = v.pullLabel; pull.hidden = v.upToDate; pull.disabled = !(v.canPull || (aside && v.onlyInTheWay)); pull.title = pull.disabled ? v.pullTitle : '';
+        force.textContent = v.forceLabel; force.hidden = v.upToDate || v.canPull && !pv.target; force.disabled = !!v.forceBlocked && !aside; force.title = force.disabled ? v.forceBlocked : '';
+      };
+      if (asideBox) asideBox.addEventListener('change', setButtons);
+      setButtons();
     }
     const branchRow = (b) => `<div style="display:flex;gap:6px;align-items:center;margin-top:8px;flex-wrap:wrap">
         <label for="gw-branch" class="text-sm">Branch</label>

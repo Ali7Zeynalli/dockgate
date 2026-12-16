@@ -235,3 +235,82 @@ test('review: going back - a later commit that is in no remote branch (made by h
   assert.deepEqual([byHash['pushed'], byHash['hotfix here']], [false, true]);
   assert.ok(c2);
 });
+
+// ---- files in the way, set aside on the user's word (Update from Git: "Move them to a backup and continue")
+/** The engine's sh(script): runs a shell script in the checkout, resolves { code, stdout, stderr }. */
+const shIn = (dir) => (script) => new Promise((resolve) => execFile('sh', ['-c', script], { cwd: dir }, (err, stdout, stderr) => resolve({ code: err ? (err.code || 1) : 0, stdout, stderr })));
+
+test('in the way: the preview tells the files that are the same as the update from the ones that differ', async () => {
+  const r = setup();
+  fs.mkdirSync(path.join(r.src, 'dir', 'deep (x)'), { recursive: true });
+  r.commit('same.txt', 'S\n', 'adds same.txt'); r.commit('dir/deep (x)/[y].txt', 'D\n', 'adds a deep file'); r.commit('other.txt', 'repo\n', 'adds other.txt');
+  fs.writeFileSync(path.join(r.co, 'same.txt'), 'S\n');                       // copied here by hand, same as the update
+  fs.mkdirSync(path.join(r.co, 'dir', 'deep (x)'), { recursive: true });
+  fs.writeFileSync(path.join(r.co, 'dir', 'deep (x)', '[y].txt'), 'D\n');      // the same, at an awkward path
+  fs.writeFileSync(path.join(r.co, 'other.txt'), 'mine\n');                   // differs
+  const f = await E.fetch(r.git, { src: 'origin', branch: '' });
+  const p = await E.preview(r.git, { fetched: f.fetched });
+  assert.equal(p.canPull, false);
+  assert.deepEqual([...p.inTheWaySame].sort(), ['dir/deep (x)/[y].txt', 'same.txt']);
+  assert.deepEqual(p.inTheWayDifferent, ['other.txt']);
+});
+
+test('in the way, set aside: Pull goes on, the files are kept in .git, and Undo puts every one of them back', async () => {
+  const r = setup();
+  fs.mkdirSync(path.join(r.src, 'dir', 'deep (x)'), { recursive: true });
+  r.commit('same.txt', 'S\n'); r.commit('dir/deep (x)/[y].txt', 'D\n'); r.commit('other.txt', 'repo\n');
+  fs.writeFileSync(path.join(r.co, 'same.txt'), 'S\n');
+  fs.mkdirSync(path.join(r.co, 'dir', 'deep (x)'), { recursive: true }); fs.writeFileSync(path.join(r.co, 'dir', 'deep (x)', '[y].txt'), 'D\n');
+  fs.writeFileSync(path.join(r.co, 'other.txt'), 'mine\n');
+  fs.writeFileSync(path.join(r.co, '.env'), 'SECRET=1\n');                   // outside Git, not in the update: never touched
+  const before = r.head();
+  const f = await E.fetch(r.git, { src: 'origin', branch: '' });
+  const p = await E.preview(r.git, { fetched: f.fetched });
+  const io = { git: r.git, sh: shIn(r.co) };
+  const b = await E.backup(r.git, NOW);
+  const moved = await E.setAside(io, p.untrackedInTheWay, b.branch);
+  assert.equal(moved, 3);
+  const u = await E.pull(r.git, { fetched: f.fetched });
+  assert.equal(u.after, f.fetched);
+  assert.equal(r.read('other.txt'), 'repo\n'); assert.equal(r.read('.env'), 'SECRET=1\n');
+  assert.equal(fs.readFileSync(path.join(r.co, '.git', 'dockgate-aside', b.branch, 'other.txt'), 'utf8'), 'mine\n', 'kept in .git');
+  // Undo: back to the commit before, and the files that were set aside are back where they were
+  await E.undo(r.git, { backup: b, now: new Date(NOW.getTime() + 1000) });
+  assert.equal(await E.restoreAside(io, b.branch), true);
+  assert.equal(r.head(), before);
+  assert.equal(r.read('other.txt'), 'mine\n'); assert.equal(r.read('same.txt'), 'S\n'); assert.equal(r.read('dir/deep (x)/[y].txt'), 'D\n');
+  assert.ok(!fs.existsSync(path.join(r.co, '.git', 'dockgate-aside', b.branch)), 'the kept copy goes once it is back');
+});
+
+test('in the way, set aside: Force pull reuses the backup it was given - one backup branch, one Undo', async () => {
+  const r = setup();
+  r.commit('other.txt', 'repo\n');
+  fs.writeFileSync(path.join(r.co, 'other.txt'), 'mine\n');
+  const f = await E.fetch(r.git, { src: 'origin', branch: '' });
+  const p = await E.preview(r.git, { fetched: f.fetched });
+  const io = { git: r.git, sh: shIn(r.co) };
+  const b = await E.backup(r.git, NOW);
+  await E.setAside(io, p.untrackedInTheWay, b.branch);
+  const u = await E.forcePull(r.git, { target: f.fetched, now: NOW, backup: b });
+  assert.equal(u.backup.branch, b.branch);
+  assert.deepEqual(run(r.co, 'branch', '--list', 'dockgate-backup-*').split('\n').map(s => s.trim()).filter(Boolean), [b.branch]);
+});
+
+test('in the way, set aside: a move that fails halfway puts back what it moved and says why', async () => {
+  const r = setup();
+  r.commit('a1.txt', 'repo\n'); r.commit('a2.txt', 'repo\n');
+  fs.writeFileSync(path.join(r.co, 'a1.txt'), 'mine1\n'); fs.writeFileSync(path.join(r.co, 'a2.txt'), 'mine2\n');
+  const io = { git: r.git, sh: shIn(r.co) };
+  // a2.txt is not there any more when the move runs (someone removed it): the move fails at it
+  await assert.rejects(E.setAside(io, ['a1.txt', 'a2.txt', 'gone.txt'], 'dockgate-backup-x'), e => e.statusCode === 409 && /gone\.txt/.test(e.message));
+  assert.equal(r.read('a1.txt'), 'mine1\n'); assert.equal(r.read('a2.txt'), 'mine2\n');
+  assert.ok(!fs.existsSync(path.join(r.co, '.git', 'dockgate-aside', 'dockgate-backup-x')));
+});
+
+test('in the way: a name that is not a backup branch of DockGate is refused (no path out of .git)', async () => {
+  const r = setup();
+  const io = { git: r.git, sh: shIn(r.co) };
+  await assert.rejects(E.setAside(io, ['x'], '../../etc'), /backup name/);
+  await assert.rejects(E.restoreAside(io, 'dockgate-backup-1/../../x'), /backup name/);
+  assert.equal(await E.restoreAside(io, 'dockgate-backup-20260101-000000'), false, 'nothing kept: nothing to put back');
+});

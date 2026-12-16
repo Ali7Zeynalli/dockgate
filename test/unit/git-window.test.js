@@ -160,3 +160,17 @@ test('keyUsageNote: says where a key is used already; empty without a key or a r
   await Promise.all([p1, p2]);
   assert.equal(el.textContent, '', 'the later choice (key 8, used nowhere) wins');
 });
+
+test('git window view: files in the way - the same ones are said to be the same, and setting them aside is offered for Pull / Force pull only', () => {
+  const W = load();
+  const p = { branch: 'main', head: 'a'.repeat(40), fetched: 'b'.repeat(40), incoming: [{ hash: 'b'.repeat(40), subject: 'x' }], files: [], changedHere: [], ahead: [], untracked: 0,
+    untrackedInTheWay: ['same.ts', 'diff.ts'], inTheWaySame: ['same.ts'], inTheWayDifferent: ['diff.ts'], canPull: false, reason: 'The update adds files that exist here outside Git' };
+  const v = W.gitPreviewView(p);
+  const here = v.sections.find(s => s.key === 'here').items.map(i => i.text);
+  assert.ok(here.some(t => /same\.ts - exists here outside Git, the same as in the update/.test(t)), here.join('\n'));
+  assert.ok(here.some(t => /diff\.ts - .*differs from the update/.test(t)), here.join('\n'));
+  assert.strictEqual(v.canSetAside, true); assert.strictEqual(v.onlyInTheWay, true);
+  assert.strictEqual(v.inTheWay, 2); assert.strictEqual(v.inTheWaySame, 1);
+  assert.strictEqual(W.gitPreviewView({ ...p, switching: true }).canSetAside, false, 'not for a branch change');
+  assert.strictEqual(W.gitPreviewView({ ...p, changedHere: ['x'] }).onlyInTheWay, false, 'Pull also blocked by a change here: only Force pull');
+});
