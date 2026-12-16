@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.161] - 2026-12-16
+
+### Fixed
+- **Guide search: "Move files" is found again.** The 2.93.160 text about files in the way in *Update from Git* used the words of the *Move files* section, so a search for moving a project's files led to Update from Git first (and the test of it failed in CI). The text says the same with other words.
+
+---
+
 ## [2.93.160] - 2026-12-16
 
 ### Added
