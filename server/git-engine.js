@@ -102,6 +102,74 @@ async function untrackedInTheWay(git, files) {
 }
 
 /**
+ * Of the files in the way, the ones whose content is exactly what the update brings (copied here by hand, an
+ * earlier copy of the newer code) and the ones that differ. A folder in the way counts as different.
+ */
+async function sameAsUpdate(git, fetched, paths) {
+  const want = new Set(paths);
+  const files = [];
+  for (let i = 0; i < paths.length; i += MAX_IN_THE_WAY_CHECK) {
+    for (const f of zParts(await git(['ls-files', '--others', '-z', '--', ...paths.slice(i, i + MAX_IN_THE_WAY_CHECK)]))) if (want.has(f)) files.push(f);
+  }
+  const blobs = new Map();
+  for (let i = 0; i < files.length; i += MAX_IN_THE_WAY_CHECK) {
+    for (const e of zParts(await git(['ls-tree', '-z', fetched, '--', ...files.slice(i, i + MAX_IN_THE_WAY_CHECK)]))) {
+      const m = /^\d+ blob ([0-9a-f]+)\t(.*)$/s.exec(e); if (m) blobs.set(m[2], m[1]);
+    }
+  }
+  const same = new Set();
+  const withBlob = files.filter(f => blobs.has(f));
+  for (let i = 0; i < withBlob.length; i += MAX_IN_THE_WAY_CHECK) {
+    const part = withBlob.slice(i, i + MAX_IN_THE_WAY_CHECK);
+    const hashes = lines(await git(['hash-object', '--', ...part]));
+    part.forEach((f, k) => { if (hashes[k] && hashes[k].trim() === blobs.get(f)) same.add(f); });
+  }
+  return { same: paths.filter(p => same.has(p)), different: paths.filter(p => !same.has(p)) };
+}
+
+// ---- files in the way, set aside on the user's word ("Move them to a backup and continue" in Update from Git)
+// They go into the checkout's own .git (<git dir>/dockgate-aside/<backup branch>/, their paths kept), never deleted;
+// Undo of that update puts them back. io: { git, sh } - sh(script) runs a shell script in the checkout's top folder
+// and resolves { code, stdout, stderr }.
+const ASIDE_NAME = /^dockgate-backup-[\w.-]+$/;
+const qs = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+const asideDir = 'A="$(git rev-parse --absolute-git-dir)/dockgate-aside/';
+function assertAsideName(name) {
+  if (!ASIDE_NAME.test(String(name || '')) || String(name).includes('..')) throw httpError(400, `Not a backup name of DockGate: ${name}`);
+}
+
+/** Move `paths` (relative to the checkout) into the kept copy `name`; resolves how many were moved. */
+async function setAside(io, paths, name) {
+  assertAsideName(name);
+  if (!paths.length) return 0;
+  for (const p of paths) if (!p || p.startsWith('/') || p.split('/').includes('..')) throw httpError(400, `Not a path inside the checkout: ${p}`);
+  const lines2 = [`${asideDir}${name}"`, 'mkdir -p "$A" || exit 3'];
+  for (const p of paths) {
+    const dir = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '';
+    lines2.push(`[ -e ${qs(p)} ] || [ -L ${qs(p)} ] || { echo "@@missing ${p.replace(/[\n"$`\\]/g, '')}"; exit 4; }`);
+    lines2.push(`${dir ? `mkdir -p "$A"/${qs(dir)} && ` : ''}mv -- ${qs(p)} "$A"/${qs(p)} || { echo "@@failed ${p.replace(/[\n"$`\\]/g, '')}"; exit 5; }`);
+  }
+  const r = await io.sh(lines2.join('\n'));
+  if (r.code !== 0) {
+    await restoreAside(io, name).catch(() => { /* the error below says what failed; what moved is in .git/dockgate-aside */ });
+    const what = /@@(missing|failed) (.*)/.exec(String(r.stdout || ''));
+    throw httpError(409, what
+      ? `${what[2]} ${what[1] === 'missing' ? 'is not there any more' : 'could not be moved'} - nothing was set aside, preview again`
+      : `The files could not be set aside: ${String(r.stderr || r.stdout || `exit ${r.code}`).trim()}`);
+  }
+  return paths.length;
+}
+
+/** Put the kept copy `name` back into the checkout and remove it. false when there is none. */
+async function restoreAside(io, name) {
+  assertAsideName(name);
+  const r = await io.sh([`${asideDir}${name}"`, '[ -d "$A" ] || { echo @@none; exit 0; }',
+    'top="$(pwd)"', '(cd "$A" && tar cf - .) | (cd "$top" && tar xf -) || exit 6', 'rm -rf "$A"'].join('\n'));
+  if (r.code !== 0) throw httpError(500, `The files kept for ${name} could not be put back (they are still in .git/dockgate-aside/${name}): ${String(r.stderr || r.stdout).trim()}`);
+  return !/@@none/.test(String(r.stdout || ''));
+}
+
+/**
  * What an update to `fetched` would do, without changing anything.
  * canPull: fast-forward possible, no file changed here is in the update, nothing untracked in the way.
  */
@@ -119,6 +187,7 @@ async function preview(git, { fetched }) {
   }
   const { changedHere, untracked } = await localState(git);
   const inTheWay = await untrackedInTheWay(git, files);
+  const { same: inTheWaySame, different: inTheWayDifferent } = inTheWay.length ? await sameAsUpdate(git, fetched, inTheWay) : { same: [], different: [] };
   const fastForward = head === fetched || await isAncestor(git, head, fetched);
   const touched = new Set(files.map(f => f.path));
   const conflict = changedHere.filter(p => touched.has(p));
@@ -127,7 +196,7 @@ async function preview(git, { fetched }) {
   else if (!fastForward) reason = `This copy has ${ahead.length} commit${ahead.length === 1 ? '' : 's'} the repository does not have - Pull can only move forward`;
   else if (conflict.length) reason = `Changed here and in the update: ${conflict.slice(0, 10).join(', ')}${conflict.length > 10 ? ` and ${conflict.length - 10} more` : ''}`;
   else if (inTheWay.length) reason = `The update adds files that exist here outside Git: ${inTheWay.slice(0, 10).join(', ')} - move them away first`;
-  return { head, fetched, incoming, ahead, files, changedHere, untracked, untrackedInTheWay: inTheWay, upToDate: head === fetched, canPull: !reason, reason };
+  return { head, fetched, incoming, ahead, files, changedHere, untracked, untrackedInTheWay: inTheWay, inTheWaySame, inTheWayDifferent, upToDate: head === fetched, canPull: !reason, reason };
 }
 
 /** Pull: fast-forward only. Refused (409) with the preview's reason when that is not possible. */
@@ -165,10 +234,10 @@ async function backup(git, now) {
  * Force pull: back up, then make the checkout exactly `target` (tracked files). Untracked / ignored files stay;
  * an update that would write over one is refused (409).
  */
-async function forcePull(git, { target, now }) {
+async function forcePull(git, { target, now, backup: given = null }) {
   const p = await preview(git, { fetched: target });
   if (p.untrackedInTheWay.length) throw httpError(409, `The update adds files that exist here outside Git: ${p.untrackedInTheWay.slice(0, 10).join(', ')} - move them away first, nothing was changed`);
-  const b = await backup(git, now);
+  const b = given || await backup(git, now); // given: made before the files in the way were set aside under its name
   try { await git(['reset', '--hard', target]); } catch (e) { throw httpError(500, `Force pull failed (backup kept as ${b.branch}): ${gitText(e)}`); }
   return { before: p.head, after: (await git(['rev-parse', 'HEAD'])).trim(), backup: b };
 }
@@ -219,4 +288,4 @@ async function switchBranch(git, { branch, fetched, force = false, now }) {
   return { before, after: (await git(['rev-parse', 'HEAD'])).trim(), branch, backup: b, branchBackup };
 }
 
-module.exports = { assertRoot, fetch, preview, pull, forcePull, undo, switchBranch, stamp };
+module.exports = { assertRoot, fetch, preview, pull, forcePull, undo, switchBranch, stamp, backup, setAside, restoreAside, sameAsUpdate };
