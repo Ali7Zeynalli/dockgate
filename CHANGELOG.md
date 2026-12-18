@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.164] - 2026-12-18
+
+### Fixed
+- **Sign-in and first-run screen:** the words on the wide **Log in** / **Create & sign in** button are in the middle, not at its left edge.
+
+---
+
 ## [2.93.163] - 2026-12-18
 
 ### Added

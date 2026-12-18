@@ -18,3 +18,6 @@ function expired(formOnScreen) {
 
 test('a 401 while the sign-in screen is shown does not load the page again', () => assert.equal(expired(true), 0));
 test('a 401 in the panel (the session ended) goes to the sign-in screen', () => assert.equal(expired(false), 1));
+test('the full-width sign-in button has its words in the middle', () => {
+  assert.match(src.match(/<button[^>]*>\$\{btnLabel\}<\/button>/)[0], /width:100%[^"]*justify-content:center/);
+});
