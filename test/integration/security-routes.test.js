@@ -863,3 +863,39 @@ test('offboard: runs the plan; guards; a partial failure says which steps finish
     assert.match(r.body.error, /Done: Lock bob, End every session of bob\. Failed: Remove the SSH keys of bob \(tee: failed\)/);
   } finally { runner.runAndWait = orig; }
 });
+
+test('honeypot page: it names the address DockGate sees for this browser, to keep it from being banned - only a public one', async () => {
+  fixture = { sshdPort: '22', listen22: '', docker: '29.0.1', f2b: 'installed\nactive' };
+  let r = await request(app).get('/api/servers/srv/honeypot').set('X-Forwarded-For', '185.12.64.10');
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  // the test app does not trust a proxy: the socket's own address (loopback) is what DockGate sees - not suggested
+  assert.strictEqual(r.body.yourIp, null);
+  const appP = express(); appP.set('trust proxy', true); appP.use(express.json()); appP.use('/api/servers', require('../../server/routes/security'));
+  r = await request(appP).get('/api/servers/srv/honeypot').set('X-Forwarded-For', '185.12.64.10');
+  assert.strictEqual(r.body.yourIp, '185.12.64.10');
+  r = await request(appP).get('/api/servers/srv/honeypot').set('X-Forwarded-For', '192.168.1.9');
+  assert.strictEqual(r.body.yourIp, null, 'a private address is never banned anyway');
+  r = await request(appP).get('/api/servers/srv/honeypot').set('X-Forwarded-For', '198.51.100.23');
+  assert.strictEqual(r.body.yourIp, null, 'nor a documentation / reserved one');
+  r = await request(appP).get('/api/servers/srv/honeypot').set('X-Forwarded-For', '::ffff:185.12.64.11');
+  assert.strictEqual(r.body.yourIp, '185.12.64.11');
+});
+
+test('SSH port: a port another program listens on is refused before anything changes, and says who has it', async () => {
+  started.length = 0;
+  fixture = { ...SSH_FIXTURE(), portInUse: 'LISTEN 0 4096 0.0.0.0:8080 0.0.0.0:* users:(("docker-proxy",pid=812,fd=4))' };
+  let r = await request(app).post('/api/servers/srv/access').send({ setting: 'sshPort', value: 8080, confirm: true });
+  assert.strictEqual(r.status, 400, JSON.stringify(r.body));
+  assert.match(r.body.error, /8080/); assert.match(r.body.error, /docker-proxy/);
+  assert.strictEqual(started.length, 0, 'no job started');
+  // a free port goes on as before
+  fixture = { ...SSH_FIXTURE(), portInUse: '' };
+  r = await request(app).post('/api/servers/srv/access').send({ setting: 'sshPort', value: 2299, confirm: true });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.strictEqual(started.length, 1, 'the change goes on as before');
+  // sshd itself on the port (it listens on two) is no reason to refuse
+  started.length = 0;
+  fixture = { ...SSH_FIXTURE(), portInUse: 'LISTEN 0 128 0.0.0.0:2300 0.0.0.0:* users:(("sshd",pid=9,fd=3))' };
+  r = await request(app).post('/api/servers/srv/access').send({ setting: 'sshPort', value: 2300, confirm: true });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+});

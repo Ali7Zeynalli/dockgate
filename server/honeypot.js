@@ -126,7 +126,7 @@ function parseStatus(out, { serverPort = 22 } = {}) {
   const jail = S.jail || '';
   const banned = ((/Banned IP list:\s*(.*)$/m.exec(jail) || [])[1] || '').trim().split(/\s+/).filter(Boolean);
   const f2b = String(S.f2b || '');
-  const sshdPorts = String(S.sshdPort || '').split('\n').map(Number).filter(Boolean);
+  const sshdPorts = [...new Set(String(S.sshdPort || '').split('\n').map(Number).filter(Boolean))]; // sshd -T can list one twice
   const listen = String(S.listen22 || '').trim();
   const running = state === 'running';
   const events = parseLog(S.log);
@@ -134,7 +134,7 @@ function parseStatus(out, { serverPort = 22 } = {}) {
   const checks = [
     { id: 'ssh-moved', ok: sshdPorts.length ? !sshdPorts.includes(22) : null, label: 'Real SSH is not on port 22', fix: 'Change the SSH port first: Security > Access & SSH', value: sshdPorts.length ? `sshd listens on ${sshdPorts.join(', ')}` : 'could not read sshd\'s port (needs sudo)' },
     { id: 'dockgate-port', ok: Number(serverPort) !== 22, label: 'DockGate connects on the new port', fix: 'DockGate still connects on 22 - change the SSH port in Access & SSH (DockGate follows it)', value: `port ${serverPort}` },
-    { id: 'port-free', ok: !listen || /docker-proxy/.test(listen) || running, label: 'Port 22 is free', fix: 'Something else listens on port 22 - stop it first', value: listen ? listen.split('\n')[0].replace(/\s+/g, ' ').slice(0, 120) : 'free' },
+    { id: 'port-free', ok: !listen || /docker-proxy/.test(listen) || running, label: 'Port 22 is free', fix: /"sshd"/.test(listen) ? 'It is the real SSH - moving SSH to another port frees it (Turn on... does that first)' : 'Something else listens on port 22 - stop it first', value: listen ? listen.split('\n')[0].replace(/\s+/g, ' ').slice(0, 120) : 'free' },
     { id: 'docker', ok: !!String(S.docker || '').trim(), label: 'Docker is installed', fix: 'Install Docker: Server Console > Setup', value: String(S.docker || '').trim() || 'not found' },
     { id: 'fail2ban', ok: /installed/.test(f2b) && /^active$/m.test(f2b), label: 'fail2ban is running', fix: 'Install fail2ban: Server Console > Setup > Fail2ban', value: /installed/.test(f2b) ? (/^active$/m.test(f2b) ? 'running' : 'installed, not running') : 'not installed' },
   ];

@@ -61,7 +61,7 @@ How people log in. Every change tests a new SSH login and rolls back if it fails
 
 | Setting | Meaning |
 |---|---|
-| **SSH port** | The new port is opened in the firewall first; the old one closes after DockGate logs in on the new one |
+| **SSH port** | The new port is opened in the firewall first; the old one closes after DockGate logs in on the new one. A port another program listens on is refused before anything changes |
 | **Password login** | Off is safer: keys only |
 | **Root login** | Who may log in as root over SSH. Blocking it does not remove root: `sudo` still works |
 | **Login attempts per connection**, **Time to log in** | Limits for wrong passwords or keys, and for slow logins |
@@ -144,7 +144,9 @@ A fake SSH server on port 22, for a server whose real SSH listens on another por
 - nothing else listens on port 22
 - Docker is installed, and fail2ban is running (**Setup > Fail2ban**)
 
-**Turn on...** asks for a ban time (one day, a week, 30 days) and addresses that are never banned (your office, a monitoring service). Loopback, private networks (10.x, 172.16-31.x, 192.168.x) and fail2ban's own allowlist (DockGate's address) are never banned anyway. Then one job:
+**While SSH is still on port 22**, **Turn on...** moves it first: step 1 asks for the new port (1024-65535, not 22; a port another program listens on, such as a container's published port, is refused with its name) and says what to check outside DockGate - a cloud firewall (AWS Lightsail Networking, a security group, Hetzner, DigitalOcean) must allow the new port, and you and your tools (`ssh -p`, `~/.ssh/config`, CI, backups) use it from now on. The move is the same as **Access & SSH > SSH port**: the new port is opened, DockGate logs in on it with a fresh connection, and only then is 22 closed - if that login fails, it is rolled back by itself. Step 2 then opens on its own.
+
+**Turn on...** asks for a ban time (one day, a week, 30 days) and addresses that are never banned (your office, a monitoring service). The address DockGate sees for your browser is put in that list when it is a public one. Loopback, private networks (10.x, 172.16-31.x, 192.168.x) and fail2ban's own allowlist (DockGate's address) are never banned anyway. Then one job:
 
 | Step | What |
 |---|---|

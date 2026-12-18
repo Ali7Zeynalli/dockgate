@@ -131,3 +131,13 @@ test('honeypot behind Docker port isolation: opens its own port, and every UFW r
   const on = plans.ufwEnablePlan({ id: 'x', sshPorts: [2299], webPorts: [80], test: { username: 'root' } });
   assert.match(on.steps.find(s => /Switch the firewall on/.test(s.label)).cmd, /reload --restart dockgate-honeypot/);
 });
+
+test('status: the real SSH on 22 is named as such (moving SSH frees the port), and a port read twice is listed once', () => {
+  const st = HP.parseStatus(READ_OUT({ sshd: '22', listen: 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=9,fd=8))' }), { serverPort: 22 });
+  const free = st.checks.find(c => c.id === 'port-free');
+  assert.equal(free.ok, false);
+  assert.match(free.fix, /real SSH/i); assert.doesNotMatch(free.fix, /stop it/i);
+  const other = HP.parseStatus(READ_OUT({ listen: 'LISTEN 0 4096 0.0.0.0:22 users:(("gitea",pid=7,fd=3))' }), { serverPort: 2299 }).checks.find(c => c.id === 'port-free');
+  assert.match(other.fix, /stop it/i, 'another program: stop it first, as before');
+  assert.deepEqual(HP.parseStatus(READ_OUT({ sshd: '2222\n2222' }), { serverPort: 2222 }).sshPorts, [2222]);
+});

@@ -155,6 +155,14 @@ router.post('/:id/access', send(async (req) => {
     const to = P.assertPort(value);
     if (to === state.sshPort) throw P.httpError(400, `SSH already listens on ${to}`);
     if (to === 22) { const hp = await honeypotOf(row).catch(() => null); if (hp && (hp.running || hp.jailFile)) throw P.httpError(400, 'The SSH honeypot uses port 22 - turn it off first (Security > Honeypot)'); }
+    // a port another program listens on (a container's published port, a web server): sshd could not bind it - the
+    // fresh login would fail and the change roll back only after a while, with no reason given. Said now instead.
+    const inUse = String((await readState(row, `echo @@portInUse; {{S}}ss -Htlnp 'sport = :${to}' 2>/dev/null || ss -Htln 'sport = :${to}' 2>/dev/null; true`)).portInUse || '').trim();
+    const holder = inUse.split('\n').map(l => l.trim()).find(l => l && !/"sshd"/.test(l));
+    if (holder) {
+      const who = (/users:\(\("([^"]+)"/.exec(holder) || [])[1];
+      throw P.httpError(400, `Port ${to} is in use on this server${who ? ` by ${who}` : ''} - choose another port for SSH`);
+    }
     next.ports = [to];
     portChange = { from: state.sshPort, to };
     testPort = to;
@@ -971,9 +979,20 @@ router.post('/:id/reboot', send(async (req) => {
 const HP = require('../honeypot');
 async function honeypotOf(row) { return HP.parseStatus(await runner.read(cfgOf(row), HP.READ), { serverPort: row.port || 22 }); }
 
+/**
+ * The address DockGate sees for this browser, when it is a public one - the Turn on window offers it for the
+ * never-banned list (whoever connects to port 22 is banned; your own slip should not lock you out). null for a
+ * private or loopback address (never banned anyway) or one that can not be read.
+ */
+function publicAddressOf(req) {
+  try {
+    const a = require('ipaddr.js').process(String(req.ip || (req.socket && req.socket.remoteAddress) || ''));
+    return a.range() === 'unicast' ? a.toString() : null;
+  } catch (e) { return null; }
+}
 router.get('/:id/honeypot', send(async (req) => {
   const row = loadServer(req);
-  return { ...(await honeypotOf(row)), bantimes: HP.BANTIMES, dockgatePort: row.port || 22 };
+  return { ...(await honeypotOf(row)), bantimes: HP.BANTIMES, dockgatePort: row.port || 22, yourIp: publicAddressOf(req) };
 }));
 // Turn on, or apply new settings. body { bantime: '1d'|'7d'|'30d', allow: [ip | cidr] }
 router.post('/:id/honeypot', send(async (req) => {
