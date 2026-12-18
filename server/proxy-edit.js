@@ -821,7 +821,7 @@ function forget(rowId) { q.delCert.run(Number(rowId)); return { ok: true }; }
 
 let timer = null; let busy = false;
 async function renewDue() {
-  if (busy) return; busy = true;
+  if (busy || require('./automation-hold').allPaused()) return; busy = true;
   try {
     const st = acmeSettings();
     for (const row of q.allCerts.all()) {

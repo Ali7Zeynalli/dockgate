@@ -723,6 +723,7 @@ async function connectToTwin(bridge, twin, log = () => {}, { except = null } = {
 let keeper = null;
 async function keepTwins() {
   try {
+    if (require('./automation-hold').allPaused()) return;
     const st = await swarm.status();
     if (st.state !== 'active' || !st.manager) return;
     for (const r of qb.all.all(serverId())) await connectToTwin(r.bridge, r.overlay).catch(() => {});

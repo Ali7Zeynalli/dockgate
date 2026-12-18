@@ -6,10 +6,10 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/DockGate-v2.93.162-00d4aa?style=for-the-badge&logo=docker&logoColor=white" alt="DockGate">
+  <img src="https://img.shields.io/badge/DockGate-v2.93.163-00d4aa?style=for-the-badge&logo=docker&logoColor=white" alt="DockGate">
   <img src="https://img.shields.io/badge/Node.js-22-339933?style=for-the-badge&logo=node.js&logoColor=white" alt="Node">
   <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="License">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Changelog-v2.93.162-orange?style=for-the-badge" alt="Changelog"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Changelog-v2.93.163-orange?style=for-the-badge" alt="Changelog"></a>
   <img src="https://img.shields.io/badge/RAM-≤256MB-success?style=for-the-badge" alt="RAM">
 </p>
 
@@ -389,7 +389,7 @@ Grouped as in the sidebar. Every group links to its page in the [guide](guide/RE
 
 ### System
 
-- **Settings** - theme, timezone, default shell, start with Docker; admin password and sign out everywhere; notification channels, muted servers and the 36 rules; registry logins (test the login, browse repositories and tags); software update.
+- **Settings** - theme, timezone, default shell, start with Docker; admin password and sign out everywhere; notification channels, muted servers and the 36 rules; registry logins (test the login, browse repositories and tags); **backup**: export DockGate's own data to an encrypted file, restore it on a new DockGate, or import it into one in use; software update.
 - **Activity** - the audit log (what, on which server, from where) and the notifications sent.
 - **Help** - this guide, inside DockGate.
 

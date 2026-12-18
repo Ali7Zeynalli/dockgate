@@ -92,7 +92,9 @@ Self-update works for the DockGate container on its own host. Your data in `./da
 
 ## 6. Back up
 
-Everything DockGate knows is in the **`data/`** folder next to `docker-compose.yml`:
+The easy way is **[Settings > Backup](settings.md#backup)**: one file, locked with a password. A new DockGate offers **Restore from a backup...** on its first screen.
+
+Or copy the folder yourself. Everything DockGate knows is in the **`data/`** folder next to `docker-compose.yml`:
 
 | In `data/` | What it is |
 |---|---|

@@ -42,6 +42,7 @@ async function tick(now = Date.now()) {
     const rows = db.prepare('SELECT * FROM compose_scaling WHERE keep_running = 1').all();
     for (const r of rows) {
       if (control.executorFor(r.server_id) === 'agent') continue; // the agent does it (and keeps its own config)
+      if (require('./automation-hold').projectPaused(r.server_id, r.project)) continue; // came in with a backup, not turned on yet
       if (require('./routes/compose').composeHelpers.busy(r.project)) continue; // a deploy is running
       const docker = clientFor(r.server_id); if (!docker) continue;
       let st = states.get(r.server_id);

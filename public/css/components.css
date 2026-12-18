@@ -1598,6 +1598,10 @@ tr.pv-open .pv-chev { transform: rotate(90deg); }
 .pv-table tr.pv-detail td { max-width: none; white-space: normal; }
 .sch-table td .ui-sub { max-width: 280px; overflow-wrap: anywhere; }
 .sch-table td:last-child { white-space: nowrap; }
+/* Settings > Backup: what an import brings in is read before it is confirmed, so nothing is cut off */
+.dgb-lists { min-width: 0; } /* on a phone a wide list scrolls by itself, not the whole dialog */
+.dgb-lists td { white-space: normal; max-width: none; overflow-wrap: anywhere; }
+.dgb-lists td:last-child .select { width: 170px; }
 
 /* ---- Log viewer (public/js/log-viewer.js): one look for every log ---- */
 .lv { position: relative; display: grid; gap: 8px; min-width: 0; }

@@ -84,5 +84,26 @@ function fingerprint(value) {
   return crypto.createHmac('sha256', k).update(String(value)).digest('hex');
 }
 
-module.exports = { encrypt, decrypt, decryptStrict, isEncrypted, fingerprint };
+/** The key every stored secret is encrypted with, hex. Only for DockGate's own backup, which is encrypted itself. */
+function masterKeyHex() { return getKey().toString('hex'); }
+
+const TOKEN = /enc:v1:([0-9a-f]+):([0-9a-f]+):([0-9a-f]+)/g;
+/**
+ * Encrypt every stored secret inside a text (a column, a JSON record) again: from the key of another DockGate
+ * (fromHex) to the key of this one. One that fromHex can not read stays as it is and is reported to unreadable().
+ */
+function rekey(text, fromHex, unreadable = () => {}) {
+  if (typeof text !== 'string' || !text.includes(PREFIX)) return text;
+  const from = Buffer.from(fromHex, 'hex');
+  if (from.equals(getKey())) return text;
+  return text.replace(TOKEN, (whole, iv, tag, data) => {
+    try {
+      const d = crypto.createDecipheriv('aes-256-gcm', from, Buffer.from(iv, 'hex'));
+      d.setAuthTag(Buffer.from(tag, 'hex'));
+      return encrypt(Buffer.concat([d.update(Buffer.from(data, 'hex')), d.final()]).toString('utf8'));
+    } catch (e) { unreadable(e); return whole; }
+  });
+}
+
+module.exports = { encrypt, decrypt, decryptStrict, isEncrypted, fingerprint, masterKeyHex, rekey };
 

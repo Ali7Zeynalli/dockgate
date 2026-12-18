@@ -25,7 +25,7 @@ const navItems = {
   // TOOLS
   tools: { label: 'Tools', icon: Icons.terminal, tabs: [['terminal', 'Terminal'], ['files', 'Files']], default: 'terminal' },
   // SYSTEM - DockGate itself
-  settings: { label: 'Settings', icon: Icons.settings, tabs: [['general', 'General'], ['security', 'Security'], ['notifications', 'Notifications'], ['registries', 'Registry logins'], ['update', 'Software update']], default: 'general' },
+  settings: { label: 'Settings', icon: Icons.settings, tabs: [['general', 'General'], ['security', 'Security'], ['notifications', 'Notifications'], ['registries', 'Registry logins'], ['backup', 'Backup'], ['update', 'Software update']], default: 'general' },
   help: { label: 'Help', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>' },
   activity: { label: 'Activity', icon: SRV_ICONS.activity, tabs: [['audit', 'Audit log'], ['notification-log', 'Notifications sent']], default: 'audit' },
 };
@@ -218,10 +218,14 @@ function renderAuthScreen(mode, { tokenRequired = false } = {}) {
         ${isSetup && tokenRequired ? '<input class="input" id="auth-token" type="text" placeholder="Setup token" autocomplete="off" spellcheck="false" style="width:100%;margin-top:8px;font-family:var(--font-mono,monospace);"><div style="color:var(--text-muted,#8b949e);font-size:11px;margin-top:6px;text-align:left;">You are connecting from outside the local network. The setup token is printed in DockGate\'s log: <code>docker logs dockgate-control-panel</code></div>' : ''}
         <button class="btn btn-primary" type="submit" style="width:100%;margin-top:14px;">${btnLabel}</button>
         <div id="auth-error" style="color:var(--danger,#f85149);font-size:12px;margin-top:10px;min-height:14px;"></div>
-        ${isSetup ? '<div style="color:var(--text-muted,#8b949e);font-size:11px;margin-top:6px;">Minimum 8 characters, stored as a scrypt hash.</div>' : ''}
+        ${isSetup ? '<div style="color:var(--text-muted,#8b949e);font-size:11px;margin-top:6px;">Minimum 8 characters, stored as a scrypt hash.</div><button class="btn btn-secondary btn-sm" type="button" id="auth-restore" style="margin-top:14px">Restore from a backup...</button>' : ''}
       </form>
     </div>`;
   const err = root.querySelector('#auth-error');
+  root.querySelector('#auth-restore')?.addEventListener('click', () => {
+    const old = root.querySelector('#auth-form'), form = old.cloneNode(false); old.replaceWith(form); // without the listener below
+    DgBackup.renderFirstRun(form, { tokenRequired, back: () => renderAuthScreen('setup', { tokenRequired }) });
+  });
   root.querySelector('#auth-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     err.textContent = '';
@@ -249,8 +253,9 @@ async function logout() {
   location.reload();
 }
 
-// A 401 on any data call (expired session) bounces back to the login screen.
-window.__authExpired = () => { try { location.reload(); } catch (e) {} };
+// A 401 on any data call (expired session) bounces back to the login screen. On that screen itself (also setup and
+// restore) background calls get a 401 too: loading the page again would clear what the user is typing.
+window.__authExpired = () => { if (document.getElementById('auth-form')) return; try { location.reload(); } catch (e) {} };
 
 // Boot application
 async function boot() {

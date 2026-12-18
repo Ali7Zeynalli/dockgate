@@ -310,7 +310,7 @@ async function tickRule(row, now) {
 }
 
 async function tick(now = Date.now()) {
-  if (busy || isPaused()) return;
+  if (busy || isPaused() || require('./automation-hold').allPaused()) return;
   busy = true;
   try {
     for (const row of q.enabled.all()) {
