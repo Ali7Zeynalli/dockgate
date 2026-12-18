@@ -2,6 +2,17 @@
 
 ---
 
+## [2.93.162] - 2026-12-18
+
+### Added
+- **Security > Honeypot: Turn on moves SSH off port 22 first.** The honeypot needs port 22, and the page used to stop at its checks - *move SSH first*, in another tab - and leave you to come back. Now, while SSH is still on 22, **Turn on...** opens step 1: the new port (2222 offered; 1024-65535, not 22) and what to check outside DockGate before moving it - a cloud firewall (AWS Lightsail Networking, a security group, Hetzner, DigitalOcean) must allow the new port, and you and your tools (`ssh -p`, `~/.ssh/config`, CI, backups) use it from then on. The move is the same as Access & SSH > SSH port: the new port is opened, DockGate logs in on it with a fresh connection, and only then is 22 closed; a failed login rolls it back by itself. Step 2 - the ban time and the addresses never banned - opens on its own, and the address DockGate sees for your browser is put in that list when it is a public one.
+
+### Fixed
+- **SSH port: a port another program listens on is refused before anything changes.** Moving SSH to a port a container publishes (or a web server holds) let sshd fail to bind it; the fresh login then failed and the change rolled back after a while, with no reason given. It now says *Port 8080 is in use on this server by docker-proxy - choose another port for SSH*.
+- **Honeypot checks:** with the real SSH on port 22, *Port 22 is free* said "something else listens - stop it"; it now says it is the real SSH and that moving it frees the port. A port sshd reports twice is listed once.
+
+---
+
 ## [2.93.161] - 2026-12-16
 
 ### Fixed

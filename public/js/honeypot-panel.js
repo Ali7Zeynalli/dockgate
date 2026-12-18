@@ -1,5 +1,30 @@
 // Server Console > Security > Honeypot: a fake SSH server on port 22 once the real one has moved. It records who
 // connects and what they try, refuses every login, and fail2ban bans each address on every port (server/honeypot.js).
+// Turn on...: when the only thing in the way is SSH on port 22, the window moves SSH first (the same change as
+// Access & SSH > SSH port: a fresh login on the new port is tested before it is kept), then the honeypot's settings.
+window.HoneypotSteps = (function () {
+  const PORT_CHECKS = ['ssh-moved', 'dockgate-port'];
+  /** 'settings' (ready), 'port' (only SSH on 22 is in the way) or 'blocked' (something else first). */
+  // sshd itself on 22 also fails "Port 22 is free": moving SSH frees it - another program there does not go away
+  const isPortStep = (c) => PORT_CHECKS.includes(c.id) || (c.id === 'port-free' && /"sshd"/.test(String(c.value || '')));
+  function nextStep(checks) {
+    const bad = (checks || []).filter(c => c.ok === false);
+    if (!bad.length) return 'settings';
+    return bad.every(isPortStep) ? 'port' : 'blocked';
+  }
+  /** '' for a port SSH can move to, else why not. */
+  function portProblem(v) {
+    const n = Number(v);
+    if (String(v).trim() === '' || !Number.isInteger(n)) return 'Enter a port number';
+    if (n === 22) return 'Port 22 is where the honeypot goes - choose another port for SSH';
+    if (n < 1024 || n > 65535) return 'Choose a port from 1024 to 65535';
+    return '';
+  }
+  /** The never-banned list with your own address added once. */
+  const withYourIp = (allow, ip) => { const l = [...(allow || [])]; if (ip && !l.includes(ip)) l.push(ip); return l; };
+  return { nextStep, portProblem, withYourIp };
+})();
+
 async function renderHoneypotPanel(serverId, container) {
   const esc = (s) => escapeHtml(String(s == null ? '' : s));
   container.innerHTML = '<div class="card"><div class="skeleton" style="width:100%;height:160px"></div></div>';
@@ -13,6 +38,7 @@ async function renderHoneypotPanel(serverId, container) {
   const fixLink = { 'ssh-moved': 'srv-access', 'dockgate-port': 'srv-access', docker: 'setup', fail2ban: 'setup' };
   const topTable = (title, rows, mono = true) => `<div class="card" style="padding:12px 14px"><b style="font-size:13px">${title}</b>${rows.length ? rows.map(r => `<div style="display:flex;gap:8px;justify-content:space-between;margin-top:6px;font-size:12.5px"><span class="${mono ? 'td-mono' : ''}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.value)}</span><span class="ui-sub">${r.count}</span></div>`).join('') : '<div class="ui-sub" style="margin-top:6px">nothing yet</div>'}</div>`;
 
+  const step = d.on ? 'settings' : window.HoneypotSteps.nextStep(d.checks);
   const status = d.on ? UI.pill('ok', 'on') : d.running || d.jailFile ? UI.pill('warn', 'half set up') : UI.pill('off', 'off');
   container.innerHTML = `
     ${UI.header('Honeypot', 'A fake SSH server on port 22, once the real SSH listens on another port. Nobody with a reason to be there connects to 22, so every address that does is banned on every port of this server (fail2ban) - before it finds the real SSH. It records the user names and passwords tried; every login is refused, there is no shell.',
@@ -30,7 +56,7 @@ async function renderHoneypotPanel(serverId, container) {
       ${UI.table([{ label: 'Check' }, { label: 'Now' }, { label: '' }], d.checks.map(c => ({ cells: [
         `${c.ok === false ? UI.pill('bad', '✗') : c.ok ? UI.pill('ok', '✓') : UI.pill('warn', '?')} ${esc(c.label)}`, `<span class="ui-sub">${esc(c.value)}</span>`,
         c.ok === false ? `<span class="ui-sub">${esc(c.fix)}</span> ${fixLink[c.id] ? UI.btn('Open', `data-hp-go="${fixLink[c.id]}"`) : ''}` : ''] })), { minWidth: 700 })}
-      <div style="margin:10px 0 14px">${UI.btn('Turn on...', `data-hp-set${d.ready ? '' : ' disabled'}`, d.ready ? 'btn-primary' : 'btn-secondary')} <span class="ui-sub">${d.ready ? 'Builds a small image on the server (node:22-alpine + the honeypot, ~2 MB on top of it), starts it on port 22, adds a fail2ban jail, then tests it. Uses about 50 MB of RAM.' : 'Fix the checks above first.'}</span></div>` : ''}
+      <div style="margin:10px 0 14px">${UI.btn('Turn on...', `data-hp-set${step !== 'blocked' ? '' : ' disabled'}`, step !== 'blocked' ? 'btn-primary' : 'btn-secondary')} <span class="ui-sub">${step === 'port' ? 'SSH is on port 22: <b>Turn on...</b> moves it to another port first (tested with a fresh login before it is kept), then sets up the honeypot.' : d.ready ? 'Builds a small image on the server (node:22-alpine + the honeypot, ~2 MB on top of it), starts it on port 22, adds a fail2ban jail, then tests it. Uses about 50 MB of RAM.' : 'Fix the checks above first.'}</span></div>` : ''}
 
     ${d.on || s.events ? `
       ${UI.header('What it saw', `${s.events ? `The last ${s.events} events in its log (${kb(d.logBytes)}) since ${esc(when(s.since))}.` : 'Nothing yet - bots usually find port 22 within minutes.'}`)}
@@ -49,18 +75,48 @@ async function renderHoneypotPanel(serverId, container) {
   container.querySelectorAll('[data-hp-go]').forEach(b => b.addEventListener('click', () => srvGo(b.dataset.hpGo)));
   const f2b = container.querySelector('[data-hp-f2b]'); if (f2b) f2b.addEventListener('click', () => srvGo('srv-fail2ban'));
   const setBtn = container.querySelector('[data-hp-set]');
-  if (setBtn) setBtn.addEventListener('click', () => {
-    if (setBtn.disabled) return;
-    UI.dialog({ title: d.on ? 'Honeypot settings' : 'Turn on the SSH honeypot', saveLabel: d.on ? 'Apply' : 'Turn on', wide: true,
-      body: `${d.on ? '' : `<div class="text-sm" style="margin-bottom:10px">Port 22 will answer like an SSH server. <b>Every address that connects to it is banned on every port of this server</b> - so do not use port 22 yourself: the real SSH is on <b>${esc(d.sshPorts.join(', ') || d.dockgatePort)}</b>.</div>`}
-        <label class="ui-field"><span class="ui-label">Ban for</span><select class="input" id="hp-bt">${Object.entries(d.bantimes).map(([k, v]) => `<option value="${k}" ${k === (d.bantime || '30d') ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
-        <label class="ui-field"><span class="ui-label">Never ban these addresses (optional)</span><textarea class="input td-mono" id="hp-allow" rows="3" placeholder="203.0.113.7&#10;198.51.100.0/24">${esc(d.allow.join('\n'))}</textarea>
-          <span class="ui-sub">Your office or home address, a monitoring service. Loopback, private networks and fail2ban's allowlist (DockGate's address) are never banned anyway.</span></label>`,
+  /** The honeypot's own settings (for Turn on: step 2, with your address offered for the never-banned list). */
+  const openSettings = (dd, { afterPort = false } = {}) => {
+    const allow = dd.on ? dd.allow : window.HoneypotSteps.withYourIp(dd.allow, dd.yourIp);
+    UI.dialog({ title: dd.on ? 'Honeypot settings' : `Turn on the SSH honeypot${afterPort ? ' - step 2 of 2' : ''}`, saveLabel: dd.on ? 'Apply' : 'Turn on', wide: true,
+      body: `${dd.on ? '' : `${afterPort ? `<div class="insight-card success" style="margin-bottom:10px">SSH now listens on <b>${esc(dd.sshPorts.join(', ') || dd.dockgatePort)}</b>. Connect with <span class="td-mono">ssh -p ${esc(dd.sshPorts[0] || dd.dockgatePort)} ...</span> from now on.</div>` : ''}<div class="text-sm" style="margin-bottom:10px">Port 22 will answer like an SSH server. <b>Every address that connects to it is banned on every port of this server</b> - so do not use port 22 yourself: the real SSH is on <b>${esc(dd.sshPorts.join(', ') || dd.dockgatePort)}</b>.</div>`}
+        <label class="ui-field"><span class="ui-label">Ban for</span><select class="input" id="hp-bt">${Object.entries(dd.bantimes).map(([k, v]) => `<option value="${k}" ${k === (dd.bantime || '30d') ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
+        <label class="ui-field"><span class="ui-label">Never ban these addresses (optional)</span><textarea class="input td-mono" id="hp-allow" rows="3" placeholder="203.0.113.7&#10;198.51.100.0/24">${esc(allow.join('\n'))}</textarea>
+          <span class="ui-sub">Your office or home address, a monitoring service. Loopback, private networks and fail2ban's allowlist (DockGate's address) are never banned anyway.${!dd.on && dd.yourIp ? ` <b>${esc(dd.yourIp)}</b> is the address DockGate sees for you now - it is in the list; take it out if your address changes often.` : ''}</span></label>`,
       onSave: async (ov) => {
         const body = { bantime: ov.querySelector('#hp-bt').value, allow: ov.querySelector('#hp-allow').value.split(/[\s,]+/).filter(Boolean) };
         const r = await API.post(`/servers/${serverId}/honeypot`, body);
-        setTimeout(async () => { const ok = await runLifelineJob(serverId, r.jobId, d.on ? 'Honeypot settings' : 'Turn on the SSH honeypot'); if (ok !== null) reload(); }, 0);
+        setTimeout(async () => { const ok = await runLifelineJob(serverId, r.jobId, dd.on ? 'Honeypot settings' : 'Turn on the SSH honeypot'); if (ok !== null) reload(); }, 0);
       } });
+  };
+  /** Turn on, step 1 of 2: move SSH off port 22, with what to check outside DockGate first. */
+  const openPortStep = () => UI.dialog({ title: 'Turn on the SSH honeypot - step 1 of 2: move SSH off port 22', saveLabel: 'Move SSH', wide: true,
+    body: `<div class="text-sm" style="margin-bottom:10px">The honeypot takes port 22, so the real SSH moves to another port first. This is the same change as <b>Access &amp; SSH &gt; SSH port</b>: the new port is opened in this server's firewall, DockGate logs in on it with a fresh connection, and only then is the old one closed. If that login fails, the change is rolled back by itself.</div>
+      <div class="ui-field"><label for="hp-port" class="ui-label">New SSH port</label><input class="input" id="hp-port" type="number" min="1024" max="65535" value="2222" style="width:140px"></div>
+      <div class="insight-card warning" style="margin-top:6px"><b>Before you move it</b><ul style="margin:6px 0 0;padding-left:18px">
+        <li><b>A firewall outside the server</b> - AWS Lightsail (Networking), an AWS security group, Hetzner, DigitalOcean, OVH: open the new port there too (TCP). DockGate can not see it; without it the fresh login fails and the change is rolled back.</li>
+        <li><b>You and your tools</b> connect on the new port from now on: <span class="td-mono">ssh -p &lt;port&gt;</span>, <span class="td-mono">Port &lt;port&gt;</span> in <span class="td-mono">~/.ssh/config</span>, and any CI / deploy / backup that logs in over SSH. Anything still trying port 22 is banned once the honeypot is on.</li>
+        <li><b>Back to 22</b> later: turn the honeypot off first, then change the port in Access &amp; SSH.</li>
+      </ul></div>`,
+    onSave: async (ov) => {
+      const port = ov.querySelector('#hp-port').value;
+      const problem = window.HoneypotSteps.portProblem(port);
+      if (problem) throw new Error(problem);
+      const { jobId } = await API.post(`/servers/${serverId}/access`, { setting: 'sshPort', value: Number(port), confirm: true });
+      setTimeout(async () => {
+        const moved = await runLifelineJob(serverId, jobId, 'Move SSH off port 22', { successText: `SSH now listens on ${port}.` });
+        if (!moved) { reload(); return; }
+        // step 2: the honeypot's own settings, once the checks say it can go on
+        let d2; try { d2 = await API.get(`/servers/${serverId}/honeypot`); } catch (e) { showToast(e.message, 'error', 8000); reload(); return; }
+        reload();
+        if (window.HoneypotSteps.nextStep(d2.checks) === 'settings') openSettings(d2, { afterPort: true });
+        else showToast('SSH moved, but something else is still in the way of the honeypot - see the checks', 'warning', 9000);
+      }, 0);
+    } });
+  if (setBtn) setBtn.addEventListener('click', () => {
+    if (setBtn.disabled) return;
+    if (step === 'port') return openPortStep();
+    openSettings(d);
   });
   const offBtn = container.querySelector('[data-hp-off]');
   if (offBtn) offBtn.addEventListener('click', () => UI.dialog({ title: 'Turn off the SSH honeypot', saveLabel: 'Turn off', danger: true,
