@@ -94,6 +94,7 @@ app.use('/api/agent', require('./routes/agent'));
 app.use('/api/monitoring', require('./routes/monitoring'));
 app.use('/api/templates', require('./routes/templates'));
 app.use('/api/meta', require('./routes/settings'));
+app.use('/api/dg-backup', require('./routes/dg-backup')); // Settings > Backup: DockGate's own data
 app.use('/api/schedules', require('./routes/schedules')); // Tools > Schedules
 app.use('/api/uptime', require('./routes/uptime')); // Observe > Uptime
 app.use('/api/databases', require('./routes/databases')); // Tools > Databases (PostgreSQL)

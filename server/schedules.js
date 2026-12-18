@@ -231,6 +231,7 @@ async function runOne(id, { manual = false } = {}) {
 
 let timer = null;
 function tick() {
+  if (require('./automation-hold').allPaused()) return; // a backup came in: nothing starts until it is turned on
   const now = Date.now();
   for (const s of q.all.all()) {
     if (!s.enabled) continue;
@@ -241,4 +242,4 @@ function tick() {
 function start() { if (!timer) { timer = setInterval(tick, 30000); setTimeout(tick, 5000); } }
 function stop() { if (timer) clearInterval(timer); timer = null; }
 
-module.exports = { q, KINDS, FREQS, PRUNE_KEYS, validate, nextRun, partsIn, zoned, runOne, start, stop, timezone, isRunning: (id) => running.has(id) };
+module.exports = { q, KINDS, FREQS, PRUNE_KEYS, validate, nextRun, partsIn, zoned, runOne, tick, start, stop, timezone, isRunning: (id) => running.has(id) };

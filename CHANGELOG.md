@@ -2,6 +2,21 @@
 
 ---
 
+## [2.93.163] - 2026-12-18
+
+### Added
+- **Settings > Backup: export, restore and import DockGate's own data.** Until now DockGate could not be moved: its servers, login keys, projects and Git access lived only in its data folder.
+  - **Export** makes one encrypted file (`.dgbackup`: AES-256-GCM, the key made from your password with scrypt). It asks for a password for the file and for your DockGate password. Without the file's password nobody can open it. Logs and measurements can be left out.
+  - **Restore** brings everything back: on a new, empty DockGate from the first screen (**Restore from a backup...**), on one in use from Settings > Backup (type RESTORE; a copy of what is here is made first). You then sign in with the admin password of the backup. Saved secrets are encrypted again with the key of this DockGate.
+  - **Import** adds another DockGate to this one. A list shows first what is new, what is here already and what conflicts, and you choose. Servers and their login keys, projects with their Git access and webhooks, SSH keys, registry logins, schedules, deploy recipes, uptime checks and scripts come in; the admin password, general settings, logs and measurements do not. A server that is here already (same address, port and user) is not added twice: its projects are attached to the one here. A copy is made before (**Go back...**), and an error halfway changes nothing. The webhook addresses to change at GitHub or GitLab are listed at the end.
+  - **Nothing runs twice.** After a restore everything automatic waits - schedules, recipes, webhooks, scaling, certificate renewal - and after an import what came in with it, until you turn it on in Settings > Backup.
+  - **Not in the file:** your apps' data (Docker volumes, databases) and the project folders on your servers (for example `/opt/stacks`). Projects that run on the other DockGate's own machine are left out of an import: add that machine as a server.
+
+### Fixed
+- **The sign-in screen no longer reloads by itself every 4 seconds.** The Uptime badge asked for its numbers before anybody was signed in, was refused, and the refusal loaded the page again - which cleared a password you were typing, over and over.
+
+---
+
 ## [2.93.162] - 2026-12-18
 
 ### Added

@@ -50,6 +50,7 @@ function buildRules(serverId) {
   const projects = {};
   require('../compose-scale'); // owns the compose_scaling table
   for (const r of db.prepare('SELECT * FROM compose_scaling WHERE server_id = ?').all(serverId)) {
+    if (require('../automation-hold').projectPaused(serverId, r.project)) continue; // came in with a backup, not turned on yet
     const keep = Number.isInteger(r.replicas) && r.replicas > 0;
     const auto = r.mode && r.mode !== 'off' ? require('../compose-autoscale').ruleOf(serverId, r.project, r.service) : null;
     if (!keep && !r.heal && !auto && !r.keep_running) continue;
@@ -64,6 +65,8 @@ function buildRules(serverId) {
 /** Push the current rules to the agent of a server (if it has one with a key). Returns the acknowledged version or null. */
 async function pushRules(serverId) {
   if (!keys.hasKey(serverId)) return null;
+  // something that came in with a backup waits on this server: the agent keeps the rules it has
+  if (require('../automation-hold').serverPaused(serverId)) return null;
   const { version } = q.bump.get(serverId);
   try {
     const reply = await deliver(serverId, keys.sign(serverId, 'rules', { version, ...buildRules(serverId) }));

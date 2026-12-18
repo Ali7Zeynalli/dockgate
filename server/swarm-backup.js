@@ -154,6 +154,7 @@ function setNightly(on) { stmts.setSetting.run('swarm_backup_nightly', on ? '1' 
 // ---- nightly ----
 let timer = null;
 async function nightlyTick() {
+  if (require('./automation-hold').allPaused()) return; // a backup of DockGate came in and is not turned on yet
   if (!nightlyOn()) return;
   const seen = new Set();
   const ids = new Set(['local', dockerService.getActiveServerId() || 'local']);

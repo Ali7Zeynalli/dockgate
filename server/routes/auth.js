@@ -46,21 +46,27 @@ const RL_WINDOW_MS = 15 * 60 * 1000;
 const RL_MAX = 10;
 const rlHits = new Map(); // ip -> { count, resetAt }
 function rateLimited(req, res) {
+  if (!tooMany(req)) return false;
+  res.status(429).json({ error: 'Too many attempts - try again later' });
+  return true;
+}
+/** Count one attempt of this address; true when there were too many. */
+function tooMany(req) {
   const ip = req.ip || 'unknown';
   const now = Date.now();
   let rec = rlHits.get(ip);
   if (!rec || now > rec.resetAt) { rec = { count: 0, resetAt: now + RL_WINDOW_MS }; rlHits.set(ip, rec); }
   rec.count++;
-  if (rec.count > RL_MAX) { res.status(429).json({ error: 'Too many attempts - try again later' }); return true; }
-  return false;
+  return rec.count > RL_MAX;
 }
 function clearRateLimit(req) { rlHits.delete(req.ip || 'unknown'); }
 
 // GET /api/auth/status - used by the SPA on boot to decide setup vs login vs panel.
+const BOOT = crypto.randomBytes(6).toString('hex'); // another value after a restart: the page knows DockGate is back
 router.get('/status', (req, res) => {
   const uid = verifyToken(readSessionToken(req));
   const setupDone = isSetupDone();
-  res.json({ authenticated: !!uid, setupDone, ...(setupDone ? {} : { setupTokenRequired: setupTokenRequired(req) }) });
+  res.json({ authenticated: !!uid, setupDone, boot: BOOT, ...(setupDone ? {} : { setupTokenRequired: setupTokenRequired(req) }) });
 });
 
 // POST /api/auth/setup - first-run only: set the admin password. Auto-logs-in on success.
@@ -83,6 +89,32 @@ router.post('/setup', (req, res) => {
   res.setHeader('Set-Cookie', serializeSessionCookie(issueToken('admin')));
   res.json({ success: true });
 });
+
+// ---- First run: bring back a backup of DockGate instead of starting empty (Settings > Backup makes it) ----
+// Only while there is no admin password, with the same setup token rule as /setup. The state of a run is open to
+// whoever has its random id: the sessions end with a restore.
+const firstRun = (fn) => async (req, res) => {
+  try {
+    if (isSetupDone()) return res.status(409).json({ error: 'Already configured - sign in and use Settings > Backup' });
+    if (setupTokenRequired(req) && !setupTokenOk(req.headers['x-setup-token'] || (req.body || {}).setupToken)) {
+      if (rateLimited(req, res)) return undefined;
+      logAction({ req, server: 'local', resourceType: 'system', resourceName: 'auth', action: 'auth_setup_denied' });
+      return res.status(403).json({ error: 'Setup token is missing or wrong - find it in the DockGate logs (docker logs <container>).' });
+    }
+    return res.json(await fn(req));
+  } catch (e) {
+    if (!e.statusCode) console.error('[backup]', e);
+    return res.headersSent ? undefined : res.status(e.statusCode || 500).json({ error: e.message });
+  }
+};
+const intake = require('../dg-backup-intake');
+router.post('/restore/upload', firstRun((req) => intake.receive(req)));
+router.post('/restore/open', (req, res, next) => { if (!rateLimited(req, res)) next(); }, firstRun((req) => intake.startOpen((req.body || {}).id, (req.body || {}).password)));
+router.post('/restore/apply', firstRun((req) => intake.startRestore((req.body || {}).id, {
+  keepCopy: false, // nothing is here yet
+  done: () => { clearRateLimit(req); logAction({ req, server: 'local', resourceType: 'system', resourceName: 'backup', action: 'backup_restore' }); },
+})));
+router.get('/restore/job/:id', (req, res) => { try { res.json(intake.jobState(req.params.id)); } catch (e) { res.status(e.statusCode || 500).json({ error: e.message }); } });
 
 // POST /api/auth/login - verify the password, set the session cookie.
 router.post('/login', (req, res) => {
@@ -143,4 +175,6 @@ router.post('/change-password', (req, res) => {
 });
 
 module.exports = router;
+module.exports._tooMany = tooMany;
+module.exports._clearAttempts = clearRateLimit;
 module.exports._test = { isLocalNetwork, setupTokenOk, SETUP_TOKEN };

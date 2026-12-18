@@ -2978,6 +2978,8 @@ router.post('/webhook/:project', webhookForm, async (req, res) => {
     const deprecated = legacy ? { deprecated: true, notice: 'The ?key= webhook URL is deprecated - set the webhook up with its secret (signed) instead: the stack page > Automation' } : {};
     const hold = gitHoldOf(meta.serverId || 'local', req.params.project);
     if (hold) return res.json({ success: true, held: true, message: heldMessage(hold), ...deprecated }); // put back by hand: a push does not move it
+    const waits = require('../automation-hold'); // came in with a backup and is not turned on yet
+    if (waits.projectPaused(meta.serverId || 'local', req.params.project)) return res.json({ success: true, held: true, message: waits.MESSAGE, ...deprecated });
     // The stack's folder has a deploy recipe -> the recipe deploys (its checks and recovery), not the simple redeploy.
     const rec = folderRecipe(req.params.project);
     if (rec) {

@@ -225,8 +225,9 @@ async function sync(opts) {
 let timer = null;
 function start() {
   if (timer) return;
-  setTimeout(() => sync().catch(() => {}), 60000).unref();
-  timer = setInterval(() => sync().catch(() => {}), EVERY_MS); timer.unref();
+  const auto = () => { if (!require('./automation-hold').allPaused()) sync().catch(() => {}); }; // a restored backup waits until it is turned on
+  setTimeout(auto, 60000).unref();
+  timer = setInterval(auto, EVERY_MS); timer.unref();
 }
 
 // ---------------------------------------------------------------- receiving: the jail on a server

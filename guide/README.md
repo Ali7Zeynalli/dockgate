@@ -54,7 +54,7 @@ The pages follow the sidebar, so the name you see on screen is the name of the p
 
 ## Settings
 
-- [Settings](settings.md) - appearance, notifications (Telegram, email, webhook) and rules, software update, security
+- [Settings](settings.md) - appearance, notifications (Telegram, email, webhook) and rules, software update, security, backup: move DockGate or bring two together
 
 ## Help
 

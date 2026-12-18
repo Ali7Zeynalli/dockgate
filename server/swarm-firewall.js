@@ -164,6 +164,6 @@ async function sync() {
   return { changed: out };
 }
 let timer = null;
-function start() { if (!timer) { timer = setInterval(() => sync().catch(() => {}), 10 * 60 * 1000); if (timer.unref) timer.unref(); } }
+function start() { if (!timer) { timer = setInterval(() => { if (!require('./automation-hold').allPaused()) sync().catch(() => {}); }, 10 * 60 * 1000); if (timer.unref) timer.unref(); } }
 
 module.exports = { wantRule, checkPortOf, publishedPorts, clusterServers, portState, overview, apply, sync, start };

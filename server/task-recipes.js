@@ -158,6 +158,8 @@ async function run(id, opts = {}) {
   }
   // a stack put back by hand (Go back / Undo in Update from Git) is held: a webhook, CI or schedule leaves it where it is
   if (/^(webhook:|ci$|schedule)/.test(trigger)) {
+    const hold = require('./automation-hold'); // came in with a backup and is not turned on yet
+    if (hold.recipePaused(r.id)) return { held: true, message: hold.MESSAGE };
     let held = null;
     try { held = require('./routes/compose')._holdForDir(r.serverId, r.dir); } catch (e) { console.warn('[recipes]', `the hold of ${r.dir} was not read: ${e.message}`); }
     if (held) {
@@ -271,7 +273,7 @@ function tick(now = Date.now()) {
   const C = require('./cron-parse');
   const tz = require('./schedules').timezone();
   for (const x of q.all.all()) {
-    if (!x.schedule) continue;
+    if (!x.schedule || require('./automation-hold').recipePaused(x.id)) continue;
     try {
       const from = x.last_sched || x.updated_at || x.created_at || now;
       const next = C.nextRuns(x.schedule, from, offsetMin(tz, now), 1)[0];

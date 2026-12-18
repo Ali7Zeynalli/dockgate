@@ -32,6 +32,7 @@ async function tick() {
     const rows = db.prepare('SELECT * FROM compose_scaling WHERE heal = 1').all();
     for (const r of rows) {
       if (control.executorFor(r.server_id) === 'agent') continue; // the agent does it
+      if (require('./automation-hold').projectPaused(r.server_id, r.project)) continue; // came in with a backup, not turned on yet
       const c = clientFor(r.server_id); if (!c) continue;
       const list = await c.listContainers({ filters: JSON.stringify({ label: [`com.docker.compose.project=${r.project}`, `com.docker.compose.service=${r.service}`] }) }).catch(() => []);
       for (const x of list) {

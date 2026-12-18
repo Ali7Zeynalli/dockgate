@@ -1256,6 +1256,6 @@ module.exports = {
   getSystemInfo, getDockerVersion, getDiskUsage,
   listComposeProjects, getComposeProject,
   getCleanupPreview, pruneContainers, pruneImages, pruneVolumes, pruneNetworks, pruneBuildCache, systemPrune,
-  getAutoStartStatus, setAutoStart,
+  getAppContainer, getAutoStartStatus, setAutoStart,
 };
 module.exports._test = { LIST_SCRIPT, parseListing, listingFailure };
