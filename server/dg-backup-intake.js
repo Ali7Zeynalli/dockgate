@@ -102,7 +102,7 @@ function removeSaved(name) { if (!saved().some(s => s.name === name)) throw err(
 /** Copy what is here (with the password of the backup that comes in). The newest five are kept. */
 async function saveHere(what, password) {
   const name = `dockgate-before-${what}-${B.stamp()}.dgbackup`;
-  await B.create({ password, out: path.join(SAVED, name), history: true });
+  await B.create({ password, out: path.join(SAVED, name), history: true, backups: false }); // a restore leaves data/backups as it is
   for (const s of saved().slice(KEEP_SAVED)) fs.rmSync(path.join(SAVED, s.name), { force: true });
   return name;
 }
@@ -129,4 +129,4 @@ function startRestore(id, { keepCopy, done = () => {} }) {
   });
 }
 
-module.exports = { job, jobState, tidy, get, receive, useSaved, using, drop, startOpen, startRestore, saved, removeSaved, saveHere, _setRestart: (fn) => { restart = fn; } };
+module.exports = { MAX_UPLOAD, job, jobState, tidy, get, receive, useSaved, using, drop, startOpen, startRestore, saved, removeSaved, saveHere, _setRestart: (fn) => { restart = fn; } };
