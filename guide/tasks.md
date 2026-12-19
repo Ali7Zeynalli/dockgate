@@ -92,15 +92,17 @@ A recipe is the steps of a deploy, in order; the first step that fails stops it.
 | **Git pull** | `git pull --ff-only` (or fetch + checkout + pull of a branch); the log shows the commit before and after |
 | **A task of the folder** | a Makefile target, just recipe, npm script, script... with its variables and arguments |
 | **Command** | any bash line |
-| **docker compose up** | `docker compose up -d --remove-orphans` - with `--build`, and `pull` first if you tick it |
+| **docker compose up** | `docker compose up -d --remove-orphans` - with `--build`, and `pull` first if you tick it. In the folder of a stack DockGate knows, it runs under that stack's own name and compose file |
+| **Update from Git and start the project** | for a project DockGate deployed from Git: the same as *Update from Git*, then **every stack** of the repository is started, each in its folder |
 | **Check a URL** | asks the URL **from the server** until it answers well (200-399 or the status you set, optionally containing a text), N tries every N seconds |
 | **Wait until a container is healthy** | its health check says *healthy* (or it runs, when it has none) |
 | **Wait** | N seconds |
 | **Back to the commit before the pull** | recovery only - `git reset --hard` to the commit of before this run's Git pull |
+| **Back to the version before, and start the project** | recovery only, for the step *Update from Git and start the project* - the commit of before this run, and every stack started again. Files you changed by hand stay |
 
 - **If it fails - recovery steps** run after a failed step: go back to the commit before, then `docker compose up --build` or your own `make rollback`.
 - Each step can run as **root** (sudo -n). Each has the recipe's time limit.
-- **Start from the usual recipe** fills in: Git pull -> your `make deploy` / `just deploy` / `deploy.sh` (or docker compose up) -> on an SSH server, check a URL (add one yourself on the local server) -> if it fails, back to the commit before.
+- **Start from the usual recipe** fills in, for a project DockGate deployed from Git: *Update from Git and start the project* -> if it fails, back to the version before. For any other folder, or when it has a deploy task of its own: Git pull -> your `make deploy` / `just deploy` / `deploy.sh` (or docker compose up) -> on an SSH server, check a URL (add one yourself on the local server) -> if it fails, back to the commit before.
 - **Servers:** tick several SSH servers and the recipe runs on each, one after another, in the same folder; it stops at the first server that fails unless you choose to go on. The folder's **Env & secrets** set on the recipe's server are given on every server; values set for that folder on another server win there.
 - **Schedule:** a time of day, days of the week... (server time of DockGate's Settings timezone).
 - **Alerts:** when a deploy fails (on by default) and when it works - through the channels of Settings > Notifications.
@@ -181,6 +183,8 @@ The stack's **simple webhook** of a Compose project deployed from Git (the stack
 | *The folder ... is not on the server* | Wrong path, or the SSH user can not open it | Check the path in Files |
 | *Something runs in this folder already* | One run at a time per folder | Wait, or open it and ■ Cancel |
 | *sudo: a password is required* | Run as root needs sudo without a password | Add a sudoers rule for the SSH user, or run as the user |
+| *This stack is ... in DockGate, but it runs as ...* | Before 2.93.165, *docker compose up* of a recipe started a stack under its folder's name when the two names differ | Nothing breaks: it is kept as it runs, with its volumes |
+| *A second copy named ... has containers from this folder* | The same, and the stack itself runs too | See what the copy holds, then remove it with `docker compose -p <name> down` |
 | *make: command not found* | The tool is not installed for the SSH user | Install it (Server > Software > Setup or the package manager) |
 | *There is no tracking information for the current branch* (Git pull) | The clone has no upstream | Set a branch in the Git pull step, or `git branch -u origin/main` |
 | Webhook: GitHub shows a red ✗ / 401 | Wrong secret | Copy the secret again (content type JSON or form both work) |

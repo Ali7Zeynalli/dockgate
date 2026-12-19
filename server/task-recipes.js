@@ -45,7 +45,11 @@ const KINDS = {
   container_healthy: { label: 'Wait until a container is healthy', fields: ['container', 'timeout'] },
   wait: { label: 'Wait', fields: ['seconds'] },
   git_back: { label: 'Back to the commit before the pull', fields: [] },
+  // a project DockGate deployed from Git, as a whole: routes/compose.js does the Git part (the same as Update from Git)
+  project_deploy: { label: 'Update from Git and start the project', fields: [] },
+  project_back: { label: 'Back to the version before, and start the project', fields: [] },
 };
+const RECOVERY_ONLY = ['git_back', 'project_back'];
 const URL_RE = /^https?:\/\/[^\s'"`]+$/;
 const CONTAINER_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 function checkStep(s, i, where) {
@@ -56,16 +60,24 @@ function checkStep(s, i, where) {
   if (s.type === 'check_url' && !URL_RE.test(String(s.url || ''))) throw err(`${n}: an http(s) URL is needed`);
   if (s.type === 'container_healthy' && !CONTAINER_RE.test(String(s.container || ''))) throw err(`${n}: a container name is needed`);
   if (s.type === 'git_pull' && s.branch && !/^[\w./-]{1,200}$/.test(s.branch)) throw err(`${n}: bad branch name`);
-  if (s.type === 'git_back' && where !== 'Recovery') throw err(`${n}: "back to the commit" is a recovery step`);
+  if (RECOVERY_ONLY.includes(s.type) && where !== 'Recovery') throw err(`${n}: "${KINDS[s.type].label}" is a recovery step`);
   return { ...s, runAs: s.runAs === 'root' ? 'root' : 'user' };
 }
-/** The shell line of a step (null: done by DockGate itself). ctx.before is the commit before git pull. */
+/** docker compose of one stack DockGate knows, under its own name and file (see _stacksIn in routes/compose.js). */
+const stackCompose = (s) => `docker compose -p ${shq(s.name)} -f ${shq(s.file)}`;
+/** The shell line that starts one stack of a project in its folder, the way Update from Git does. */
+const stackUp = (s) => `cd ${shq(s.dir)} && ${stackCompose(s)} up -d --build --force-recreate${(s.services || []).map(x => ` ${shq(x)}`).join('')}`;
+/**
+ * The shell line of a step. ctx.before: the commit before git pull; ctx.stacks: the stacks of the folder. The steps of a
+ * whole project (project_deploy, project_back) have none: projectStep below does them.
+ */
 function stepShell(s, ctx) {
   switch (s.type) {
     case 'git_pull': return s.branch ? `git fetch --prune origin ${shq(s.branch)} && git checkout ${shq(s.branch)} && git pull --ff-only origin ${shq(s.branch)}` : 'git pull --ff-only';
     case 'task': return T.command({ source: s.source, name: s.name, params: s.params, pm: s.pm, inventory: s.inventory }, { vars: s.vars, args: s.args });
     case 'command': return String(s.cmd);
-    case 'compose_up': return `${s.pull ? 'docker compose pull && ' : ''}docker compose up -d --remove-orphans${s.build !== false ? ' --build' : ''}`;
+    case 'compose_up': return (ctx.stacks && ctx.stacks.length ? ctx.stacks.map(stackCompose) : ['docker compose'])
+      .map(dc => `${s.pull ? `${dc} pull && ` : ''}${dc} up -d --remove-orphans${s.build !== false ? ' --build' : ''}`).join(' && ');
     case 'check_url': {
       const tries = Math.max(1, Math.min(120, Number(s.tries) || 10)), every = Math.max(1, Math.min(60, Number(s.every) || 3));
       const st = String(s.status || '200-399'); const [lo, hi] = st.includes('-') ? st.split('-').map(Number) : [Number(st), Number(st)];
@@ -93,6 +105,8 @@ const describe = (s) => {
     case 'container_healthy': return `${s.container} healthy`;
     case 'wait': return `wait ${s.seconds || 10} s`;
     case 'git_back': return 'back to the commit before the pull';
+    case 'project_deploy': return 'update the project from Git and start it';
+    case 'project_back': return 'back to the version before, and start it';
     default: return s.type;
   }
 };
@@ -110,6 +124,7 @@ function save(serverId, dir, body, id = null) {
   const steps = (body.steps || []).map((x, i) => checkStep(x, i, 'Deploy')); if (!steps.length) throw err('Add at least one step');
   if (steps.length > 40) throw err('At most 40 steps');
   const onFail = (body.onFail || []).map((x, i) => checkStep(x, i, 'Recovery'));
+  if (onFail.some(x => x.type === 'project_back') && !steps.some(x => x.type === 'project_deploy')) throw err(`Recovery: "${KINDS.project_back.label}" needs the step "${KINDS.project_deploy.label}"`);
   const servers = [...new Set((body.settings && body.settings.servers && body.settings.servers.length ? body.settings.servers : [s.id]).map(String))];
   servers.forEach(x => TK.server(x));
   const settings = { servers, continueServers: !!(body.settings && body.settings.continueServers), notify: { fail: body.settings?.notify?.fail !== false, ok: !!body.settings?.notify?.ok }, timeoutMin: Math.max(1, Math.min(720, Number(body.settings?.timeoutMin) || 60)), runAs: body.settings?.runAs === 'root' ? 'root' : 'user' };
@@ -144,14 +159,14 @@ function drain(id) {
 }
 function sameCommitRecently(id, sha, ms = 120000) { const l = lastSha.get(Number(id)); return !!(sha && l && l.sha === sha && Date.now() - l.at < ms); }
 async function run(id, opts = {}) {
-  const { trigger = 'manual', by = null, git = null, status = null, req = null, mode = null } = opts;
+  const { trigger = 'manual', by = null, user = null, git = null, status = null, req = null, mode = null } = opts;
   const r = get(id);
   const queueable = mode === 'queue' || mode === 'replace' || /^(webhook:|ci$)/.test(trigger);
   if (running.has(r.id)) {
     const curId = running.get(r.id); const j = TK.jobs.get(curId);
     if (j && j.status === 'running') {
       if (!queueable) throw err(`This recipe is running (run ${curId})`, 409, { code: 'BUSY', run: curId });
-      const out = enqueue(r, { trigger, by, git, status }, curId);
+      const out = enqueue(r, { trigger, by, user, git, status }, curId);
       if (mode === 'replace') TK.cancel(curId).catch(() => {});
       return out;
     }
@@ -170,6 +185,7 @@ async function run(id, opts = {}) {
   const main = TK.server(r.serverId);
   for (const sid of r.settings.servers) { const k = `${sid}|${r.dir}`; const j = TK.locks.has(k) && TK.jobs.get(TK.locks.get(k)); if (j && j.status === 'running') { if (queueable) { if (status) status('pending', `DockGate: ${r.name} waits for a task in the folder`).catch(() => {}); pending.set(r.id, { trigger, by, git, status, queuedAt: Date.now() }); return { queued: true, id: j.id }; } throw err(`Something runs in ${r.dir} on ${sid} already`, 409, { code: 'BUSY', run: j.id }); } }
   const job = TK.openRun(main, r.dir, { kind: 'recipe', name: r.name, trigger, by, meta: { recipe: r.id, servers: r.settings.servers, git } });
+  Object.assign(job, { by, user }); // who started it (address, name): a project's Git history names them
   running.set(r.id, job.id);
   if (git && git.sha) lastSha.set(r.id, { sha: git.sha, at: Date.now() });
   r.settings.servers.forEach(sid => TK.locks.set(`${sid}|${r.dir}`, job.id));
@@ -195,8 +211,8 @@ async function run(id, opts = {}) {
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
     TK.append(job, `\n${status2 === 'ok' ? '✓ Deployed' : status2 === 'cancelled' ? '■ Cancelled' : status2 === 'timeout' ? '⏱ Stopped (time limit)' : '✗ Deploy failed'}, ${secs} s\n`);
     TK.closeRun(job, status2, ok ? 0 : 1);
-    if ([...r.steps, ...r.onFail].some(x => x.type === 'compose_up')) { // -> the stack's deploy history (Compose)
-      try { require('./routes/compose')._recipeDeployed({ serverId: main.id, dir: r.dir, ok, error: ok ? null : `recipe ${r.name}: ${status2}`, recipe: r.name, trigger, runId: job.id, startedAt: t0, commit: (git && git.sha) || job.meta.headAfter || null }); } catch (e) { /* history is optional */ }
+    if ([...r.steps, ...r.onFail].some(x => x.type === 'compose_up' || x.type === 'project_deploy')) { // -> the stack's deploy history (Compose)
+      try { require('./routes/compose')._recipeDeployed({ serverId: main.id, dir: r.dir, ok, error: ok ? null : `recipe ${r.name}: ${status2}`, recipe: r.name, trigger, runId: job.id, startedAt: t0, commit: job.meta.project ? job.meta.headAfter : (git && git.sha) || job.meta.headAfter || null, project: job.meta.project || null }); } catch (e) { /* history is optional */ }
     }
     if (status) await status(ok ? 'success' : 'failure', `DockGate: ${r.name} ${ok ? 'deployed' : 'failed'} in ${secs} s`).catch(() => {});
     logAction({ server: main.id, resourceType: 'task', resourceName: projectName(r.dir), action: 'deploy', details: { recipe: r.name, status: status2 } }); // keeps Uptime quiet a little longer
@@ -207,20 +223,63 @@ async function run(id, opts = {}) {
 }
 const projectName = (dir) => String(dir).split('/').filter(Boolean).pop();
 
+/**
+ * Before 2.93.165 a recipe's docker compose up gave no name, so a stack whose name is not its folder's ran as a second
+ * Compose project named after the folder. Where only that copy has containers it is the one in use, with its volumes:
+ * it is kept under that name. Where both have containers the stack's own is started. Both are said in the log.
+ */
+async function runningNames(job, s, dir, stacks, root) {
+  const old = projectName(dir).toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  const i = stacks.findIndex(x => /^(docker-)?compose\.ya?ml$/.test(x.file)); // the only file Compose finds by itself
+  if (i < 0 || !old || stacks.some(x => x.name === old)) return stacks;
+  const q1 = await TK.exec(s, `${root && !s.local ? 'sudo -n ' : ''}docker ps -a --filter ${shq(`label=com.docker.compose.project.working_dir=${dir}`)} --format '{{.Label "com.docker.compose.project"}}'`);
+  const there = new Set(String((q1 && q1.stdout) || '').split('\n').map(x => x.trim()).filter(Boolean));
+  if (!there.has(old)) return stacks;
+  const own = stacks[i].name;
+  if (there.has(own)) {
+    TK.append(job, `⚠ A second copy named "${old}" has containers from this folder: an earlier run started them under the folder's name. ${own} is the stack in DockGate. Look at what is in the copy before you remove it (docker compose -p ${old} down).\n`);
+    return stacks;
+  }
+  TK.append(job, `⚠ This stack is "${own}" in DockGate, but it runs as "${old}" (the folder's name), with the volumes of that name. It is kept as it runs.\n`);
+  return stacks.map((x, k) => (k === i ? { ...x, name: old } : x));
+}
+
 async function runOn(job, r, s) {
   // the folder's env as set on the recipe's server, for every server; a server's own values for that folder win
   const own = s.id === r.serverId ? [] : TK.envValues(s.id, r.dir);
   const env = TK.mergeEnv(await TK.envFileVars(s, r.dir, r.serverId, job), [...TK.envValues(r.serverId, r.dir).filter(e => !own.some(o => o.key === e.key)), ...own]); // env files of the folder, then DockGate's values
+  const compose = require('./routes/compose');
   const ctx = {};
   const gitCred = await TK.gitCredFor(s, r.dir);
   logAction({ server: s.id, resourceType: 'task', resourceName: projectName(r.dir), action: 'deploy', details: { recipe: r.name } }); // Uptime: busy, no false alarms
+  const shell = (cmd, st, cred = null) => TK.runShell(job, cmd, { runAs: st.runAs === 'root' || r.settings.runAs === 'root' ? 'root' : 'user', env, timeoutMin: r.settings.timeoutMin, gitCred: cred });
+  /** The steps of a whole project: Git by the engine of Update from Git, each stack's start as a command of this run. */
+  const projectStep = async (st) => {
+    const log = (m) => TK.append(job, String(m)), manual = job.trigger === 'manual';
+    const how = { serverId: s.id, source: manual ? 'button' : 'recipe', user: manual ? job.user : null, ip: manual ? job.by : null, log,
+      run: (stack) => { if (job.cancelled) return 1; const cmd = stackUp(stack); log(`\n[${stack.name}] ${cmd}\n`); return shell(cmd, st); } };
+    if (st.type === 'project_deploy') {
+      ctx.project = await compose._projectDeploy({ ...how, dir: r.dir });
+      ctx.before = ctx.project.before;
+      Object.assign(job.meta, { project: ctx.project.project, headAfter: ctx.project.after });
+      return ctx.project.code;
+    }
+    if (!ctx.project) { log('The update from Git did not happen: the project stays as it is\n'); return 0; }
+    return compose._projectBack({ ...how, ...ctx.project });
+  };
   const exec1 = async (st, i, label) => {
     TK.append(job, `\n▶ ${label} ${i + 1}. ${describe(st)}\n`);
+    if (st.type === 'project_deploy' || st.type === 'project_back') {
+      let code; try { code = await projectStep(st); } catch (e) { TK.append(job, `✗ ${e.message}\n`); code = 1; }
+      if (code !== 0) TK.append(job, `✗ step ${i + 1} failed (exit ${code})\n`);
+      return code;
+    }
+    if (st.type === 'compose_up') ctx.stacks = await runningNames(job, s, r.dir, compose._stacksIn(s.id, r.dir), st.runAs === 'root' || r.settings.runAs === 'root');
     let cmd; try { cmd = stepShell(st, ctx); } catch (e) { TK.append(job, `✗ ${e.message}\n`); return 1; }
     if (st.type === 'git_pull') { const b = await TK.exec(s, `cd ${shq(r.dir)} && git rev-parse HEAD`); ctx.before = String(b.stdout).trim().split('\n').pop() || null; }
     // every git of every step - Git pull, a task, a command - gets the access token DockGate keeps for this checkout
     // (Phase 4 review C1, second review I-e): tasks.runShell gives it through a 0600 file of the run
-    const code = await TK.runShell(job, cmd, { runAs: st.runAs === 'root' || r.settings.runAs === 'root' ? 'root' : 'user', env, timeoutMin: r.settings.timeoutMin, gitCred });
+    const code = await shell(cmd, st, gitCred);
     if (st.type === 'git_pull' && code === 0) { const a = await TK.exec(s, `cd ${shq(r.dir)} && git log -1 --format='%h %s'`); TK.append(job, `   now at ${String(a.stdout).trim()}${ctx.before ? ` (was ${ctx.before.slice(0, 7)})` : ''}\n`); try { const h = await TK.exec(s, `cd ${shq(r.dir)} && git rev-parse HEAD`); job.meta.headAfter = String(h.stdout).trim().split('\n').pop() || null; } catch (e) { /* only for the history */ } }
     if (code !== 0) TK.append(job, `✗ step ${i + 1} failed (exit ${code})\n`);
     return code;

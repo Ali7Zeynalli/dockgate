@@ -2725,7 +2725,9 @@ function gitRedeployJob(project, reqIp, { force = false, source = 'button', mirr
         const remotePath = ctx.mirror ? ctx.mirror.mirrorRoot : ctx.repoRoot;
         const keep = ctx.mirror ? { primary: 'dockgate', localDir: ctx.mirror.localDir, mirrorRoot: ctx.mirror.mirrorRoot } : {};
         fs.writeFileSync(gitMetaPath(project), JSON.stringify({ ...readGitMeta(project), serverId: server.id, deployedCommit: after || before, deployMode: 'remote', remotePath }, null, 2), { mode: 0o600 });
-        writeDeployMeta(project, { mode: 'remote', serverId: server.id, remotePath, composeFile, source: 'git', ...keep });
+        // a deploy of several stacks: each has its own record since the deploy. Written here, the project's name got the
+        // top folder with the FIRST stack's compose file (its Up then ran another stack's file), or a stack that is none
+        if (!(meta.plan && Array.isArray(meta.plan.stacks) && meta.plan.stacks.length)) writeDeployMeta(project, { mode: 'remote', serverId: server.id, remotePath, composeFile, source: 'git', ...keep });
         job.phase = 'done'; job.status = 'done';
         jobLog(job, '\n✓ Redeploy completed successfully');
         job.finishedAt = Date.now();
@@ -2894,11 +2896,117 @@ function projectFolder(project) {
 }
 /** The deploy recipe of a stack's folder (the first one), or null. */
 function folderRecipe(project) {
-  if (mirrorOf(project)) return null; // kept in DockGate: a recipe of the server copy's folder would pull and run it there
   const f = projectFolder(project);
   if (!f || !f.dir) return null;
-  try { return require('../task-recipes').list(f.serverId, f.dir)[0] || null; } catch (e) { return null; }
+  let rec; try { rec = require('../task-recipes').list(f.serverId, f.dir)[0] || null; } catch (e) { return null; }
+  // kept in DockGate: a recipe that pulls in the server copy's folder would pull and run it there. One that updates the
+  // project does it through DockGate's copy
+  if (rec && mirrorOf(project) && !(rec.steps || []).some(s => s.type === 'project_deploy')) return null;
+  return rec;
 }
+const noSlash = (p) => String(p || '').replace(/\/+$/, '');
+/** The stacks of a Git record deployed as several: [{ name, dir, file, services }]; [] when it was deployed as one. */
+function planStacks(project) {
+  const gm = readGitMeta(project), list = (gm && gm.plan && gm.plan.stacks) || [];
+  if (!Array.isArray(list) || !list.length) return [];
+  const mo = mirrorOf(list[0].name) || mirrorOf(project);
+  const root = noSlash(mo ? mo.mirrorRoot : gm.deployMode === 'remote' ? gm.remotePath : (gm.localDir || managedDir(project)));
+  return list.map(s => {
+    const rel = safeRelPath(s.composeFile || '') || 'docker-compose.yml', sub = path.posix.dirname(rel);
+    return { name: s.name, dir: sub === '.' ? root : path.posix.join(root, sub), file: path.posix.basename(rel), services: Array.isArray(s.services) ? s.services : [] };
+  });
+}
+/** The stack of a project's own record: { name, dir, file, services }, or null. */
+function ownStack(project) {
+  const f = projectFolder(project);
+  if (!f || !f.dir) return null;
+  const rec = readDeployMeta(project) || readGitMeta(project);
+  return { name: project, dir: noSlash(f.dir), file: path.posix.basename(rec.composeFile || 'docker-compose.yml'), services: [] };
+}
+const recordedProjects = () => (fs.existsSync(COMPOSE_DIR) ? fs.readdirSync(COMPOSE_DIR).filter(validateProjectName) : []);
+/**
+ * The stacks DockGate knows in exactly this folder of a server: what "docker compose up" of a recipe there starts. A
+ * stack is a Compose project of its own name, which is often not the folder's name: started without it, Compose made a
+ * second project named after the folder.
+ */
+router._stacksIn = (serverId, dir) => {
+  const names = recordedProjects().filter(n => ((projectFolder(n) || {}).serverId || 'local') === serverId);
+  const plans = names.map(n => ({ owner: n, stacks: planStacks(n) })).filter(p => p.stacks.length);
+  const out = plans.flatMap(p => p.stacks).filter(s => s.dir === noSlash(dir));
+  for (const n of names) {
+    if (plans.some(p => p.owner === n || p.stacks.some(s => s.name === n))) continue; // its plan says it better
+    const s = ownStack(n);
+    if (s && s.dir === noSlash(dir)) out.push(s);
+  }
+  return out;
+};
+/** The project from Git a folder belongs to - its top folder or one inside: the name that has the Git record, or null. */
+function projectAround(serverId, dir) {
+  const d = noSlash(dir), around = checkoutAround(serverId, d);
+  if (around) return around.owner;
+  return recordedProjects().find(n => { const f = projectFolder(n); return f && f.serverId === serverId && noSlash(f.dir) === d; }) || null;
+}
+const stacksOfProject = (project) => { const l = planStacks(project); return l.length ? l : [ownStack(project)].filter(Boolean); };
+/** For the recipe pages: { name, dir (its top folder), stacks: [names] } of a project DockGate deployed from Git, or null. */
+router._projectIn = (serverId, dir) => {
+  const around = checkoutAround(serverId, noSlash(dir));
+  return around ? { name: around.owner, dir: around.root, stacks: stacksOfProject(around.owner).map(s => s.name) } : null;
+};
+/** Start every stack of a project: a mirrored project's files are copied first. run(stack) -> exit code, the first that is not 0 ends it. */
+async function startProjectStacks(project, ctx, { run, log }) {
+  if (ctx.mirror) {
+    if (!ctx.mirror.server) throw Object.assign(new Error(`The server of ${project} is not in DockGate any more`), { statusCode: 400 });
+    await pushMirror(ctx.mirror, { onData: log });
+  }
+  for (const s of stacksOfProject(project)) { const code = await run(s); if (code !== 0) return code; }
+  return 0;
+}
+/**
+ * A recipe's "Update from Git and start the project": the update of Update from Git (fast-forward only, its history, the
+ * hold), then every stack of the project. start: { run, log } of the recipe's run. Throws when the update is refused -
+ * nothing was started then; else { project, before, after, code } - code of the start.
+ */
+router._projectDeploy = async ({ serverId, dir, source, user = null, ip = null, run, log }) => {
+  const project = projectAround(serverId, dir);
+  if (!project) throw new Error(`There is no project DockGate deployed from Git in ${dir} on this server`);
+  const release = takeGitLock(serverId, project);
+  try {
+    const ctx = await resolveProjectGitContext(project);
+    if (!ctx || !ctx.isGit) throw new Error(notGitMessage(ctx));
+    if (ctx.mirror) await mirrorPrecheck(project);
+    const u = await engineUpdate(project, ctx, { source, user, ip, haveLock: true, log });
+    let code = 1;
+    try { code = await startProjectStacks(project, ctx, { run, log }); }
+    catch (e) { log(`✗ ${redactToken(String(e.message || e), ctx.token)}\n`); }
+    setHistoryDeploy(u.historyId, code === 0 ? 'done' : 'failed');
+    if (code === 0 && ctx.type === 'managed') writeManagedGitMeta(project, { deployedCommit: u.after });
+    return { project, before: u.before, after: u.after, code };
+  } finally { release(); }
+};
+/**
+ * The recovery after it: the checkout back at the commit before (git reset --keep: changes made here by hand stay),
+ * then every stack started again. Returns the exit code of the start.
+ */
+router._projectBack = async ({ serverId, project, before, after, source, user = null, ip = null, run, log }) => {
+  const release = takeGitLock(serverId, project);
+  try {
+    const ctx = await resolveProjectGitContext(project);
+    if (!ctx || !ctx.isGit) throw new Error(notGitMessage(ctx));
+    let historyId = null;
+    if (before !== after) {
+      const git = engineGitFor(ctx);
+      const head = (await git(['rev-parse', 'HEAD'])).trim();
+      if (head !== after) throw new Error(`The checkout is at ${head.slice(0, 7)}, not at the commit this run brought: it was changed meanwhile and stays as it is`);
+      await git(['reset', '--keep', before]);
+      log(`Back at ${before.slice(0, 7)}\n`);
+      if (ctx.type === 'managed') writeManagedGitMeta(project, { checkoutCommit: before });
+      historyId = gitHistoryAdd(ctx, project, { mode: 'back', source, user, ip, branch: ctx.branch, from: after, to: before, result: 'done', message: 'The deploy of the newer commit failed' });
+    } else log('The update brought nothing new: the same commit is started again\n');
+    const code = await startProjectStacks(project, ctx, { run, log });
+    setHistoryDeploy(historyId, code === 0 ? 'done' : 'failed');
+    return code;
+  } finally { release(); }
+};
 /** Which stack lives in a folder of a server (deploy / Git records, then the running containers). */
 async function projectForDir(serverId, dir) {
   if (fs.existsSync(COMPOSE_DIR)) for (const name of fs.readdirSync(COMPOSE_DIR)) {
@@ -2912,9 +3020,9 @@ async function projectForDir(serverId, dir) {
   return null;
 }
 // A recipe that ran docker compose up in a stack's folder -> the stack's deploy history (task-recipes.js calls this).
-router._recipeDeployed = async ({ serverId, dir, ok, error, recipe, trigger, runId, startedAt, commit }) => {
+router._recipeDeployed = async ({ serverId, dir, ok, error, recipe, trigger, runId, startedAt, commit, project: known = null }) => {
   try {
-    const project = await projectForDir(serverId, dir);
+    const project = known || await projectForDir(serverId, dir);
     if (!project) return;
     const active = (dockerService.getActiveServerId() || 'local') === serverId;
     await recordDeploy({ project, kind: 'recipe', status: ok ? 'done' : 'error', error, startedAt, finishedAt: Date.now(), details: { recipe, trigger, run: runId }, serverId, noFiles: !active, gitCommit: commit || null });

@@ -2,6 +2,17 @@
 
 ---
 
+## [2.93.165] - 2026-12-20
+
+### Added
+- **Deploy recipes: "Update from Git and start the project".** A step for a project DockGate deployed from Git: the same update as *Update from Git* (its checks, its history, its hold), then every stack of the repository is started, each in its own folder. Its recovery step, *Back to the version before, and start the project*, goes back to the commit of before the run and starts every stack again; files you changed by hand stay. It also works for a project kept in DockGate, which had no recipe until now. **Set up auto-deploy** on a stack's page and **Start from the usual recipe** use it; recipes you have are not changed.
+
+### Fixed
+- **A recipe's docker compose up starts the stack DockGate knows.** It gave Compose no name and no file, so a stack whose name is not its folder's name (`shop-db` in `db/`) was started as a second Compose project named after the folder, and a stack with another compose file (`docker-compose.prod.yml`) was not started at all. Where only such a copy runs, it is kept under the name it has, with its volumes, and the run's log says so.
+- **Several stacks from one repository on an SSH server: an update no longer mixes up their compose files.** After a webhook, a schedule or *Update* from the list, the stack with the project's name was recorded with the first stack's compose file - its next **Up** then ran another stack's file - and when no stack has the project's name, a stack that does not exist appeared in the list.
+
+---
+
 ## [2.93.164] - 2026-12-18
 
 ### Fixed
