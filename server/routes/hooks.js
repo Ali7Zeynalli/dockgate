@@ -83,6 +83,7 @@ router.post('/deploy/:hookId', async (req, res) => {
     const out = await R.run(t.recipe.id, { trigger: v.provider === 'ci' ? 'ci' : `webhook:${v.provider}`, by: g.author || v.provider, git: { sha: g.sha, branch: g.branch, message: g.message, author: g.author, repo: g.repo }, status });
     if (out.held) return res.status(202).json({ ok: true, held: true, ignored: out.message }); // not taken: a Redeliver after the hold ends deploys
     if (key) qd.put.run(key, now);
+    if (out.same) return res.status(202).json({ ok: true, ignored: out.message });
     logAction({ req, server: t.recipe.serverId, resourceType: 'task', resourceName: t.recipe.dir, action: out.queued ? 'hook_queued' : 'hook_deploy', details: { recipe: t.recipe.name, provider: v.provider, branch: g.branch, commit: g.sha && String(g.sha).slice(0, 12), run: out.id } });
     res.status(202).json(out.queued ? { ok: true, queued: true, run: out.id, note: 'a deploy is running - this one starts when it ends' } : { ok: true, run: out.id });
   } catch (x) { res.status(x.statusCode || 500).json({ error: x.message, ...(x.run ? { run: x.run } : {}) }); }

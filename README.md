@@ -6,10 +6,10 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/DockGate-v2.93.166-00d4aa?style=for-the-badge&logo=docker&logoColor=white" alt="DockGate">
+  <img src="https://img.shields.io/badge/DockGate-v2.93.167-00d4aa?style=for-the-badge&logo=docker&logoColor=white" alt="DockGate">
   <img src="https://img.shields.io/badge/Node.js-22-339933?style=for-the-badge&logo=node.js&logoColor=white" alt="Node">
   <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="License">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Changelog-v2.93.166-orange?style=for-the-badge" alt="Changelog"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Changelog-v2.93.167-orange?style=for-the-badge" alt="Changelog"></a>
   <img src="https://img.shields.io/badge/RAM-≤256MB-success?style=for-the-badge" alt="RAM">
 </p>
 
@@ -306,7 +306,7 @@ Grouped as in the sidebar. Every group links to its page in the [guide](guide/RE
 - **Projects (Compose)** - discover, create and edit projects, locally or on a server over SSH: from Git, an uploaded folder, a project already on the server, a written compose file or a template.
 - **A project's page** - overview, services, files, deploys (history with changes, redeploy), automation and settings; edit YAML, rebuild, terminal in the folder, move to Swarm.
 - **Git** - pull, sync and deploy, force pull; **Git access** with a token or an SSH key for repositories DockGate did not clone; **Connect to Git** for a folder that was uploaded: compare, backup, undo, or the first push to an empty repository.
-- **Auto-deploy** in one click: a deploy recipe and its webhook.
+- **Automatic deploy**, one per project: on every push or when a schedule finds a new commit; a check that the site answers; back to the version before when it fails.
 - **Scaling & health, without Swarm** - replicas with one click (your compose files stay as they are), auto-heal, keep running, Auto Scaling (Off / Suggest / Auto), roll out without downtime, proxies reloaded, drift shown.
 - **App templates** - 500+ apps as a container, a Compose project or a Swarm stack; the community list, Portainer's official list or your own URL.
 - **Tasks** - finds the `Makefile`, `justfile`, `Taskfile.yml`, `package.json` scripts, `*.sh`, Ansible playbooks and Kamal of a project folder and runs them with a live log: dry run, variables, run as root, cancel, history.
@@ -376,7 +376,7 @@ Grouped as in the sidebar. Every group links to its page in the [guide](guide/RE
 - **Security > Fail2ban, Honeypot** - bans, unban, settings; an **SSH honeypot** on port 22 once SSH has moved: every address that connects is banned on every port, the user names and passwords tried are shown, bans can be shared with every server.
 - **System** - hostname and hosts, network with automatic rollback, time sync, disks (fstab, swap file, swappiness), kernel and limits, config files edited with checks (`sshd -t`, `visudo`, `findmnt`).
 - **Software** - **Setup** with 12 components (system update, base tools, time sync, UFW, SSH hardening, fail2ban, security updates, swap file, Docker and Compose, Docker log limits, deploy user, Docker group) and presets; services; Docker engine settings; auto updates.
-- **Automation** - cron jobs (crontabs, cron.d, edit with diff, run now, failed / did not run alerts), systemd timers, **scripts** (18 templates, a block builder or your own shell, run once or scheduled), and **schedules** (prune, volume backup, database backup, Git sync, and everything scheduled on a server in one list).
+- **Automation** - cron jobs (crontabs, cron.d, edit with diff, run now, failed / did not run alerts), systemd timers, **scripts** (18 templates, a block builder or your own shell, run once or scheduled), and **schedules** (prune, volume backup, database backup, and everything scheduled on a server in one list).
 
 [Server console](guide/server-console.md)
 

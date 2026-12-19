@@ -31,7 +31,7 @@ async function forServer(serverId, { now = Date.now() } = {}) {
     let next = null, human = r.schedule;
     try { human = C.describe(r.schedule); next = C.nextRuns(r.schedule, now, TR.offsetMin(tz, now), 1)[0] || null; } catch (e) { /* a bad schedule shows as written */ }
     const lr = lastRecipeRun.get(id, r.dir, r.name);
-    items.push({ source: 'recipe', sourceLabel: 'DockGate, Deploy recipe', name: r.name, what: `Recipe in ${r.dir}`, when: human, clock: tz, enabled: true, next,
+    items.push({ source: 'recipe', sourceLabel: 'DockGate, Deploy recipe', name: r.name, what: `Recipe in ${r.dir}${JSON.parse(r.settings || '{}').onlyNew ? ', only when there is a new commit' : ''}`, when: human, clock: tz, enabled: true, next,
       last: lr ? lr.started_at : null, lastOk: lr && lr.status && lr.status !== 'running' ? lr.status === 'ok' : null, lastNote: '', link: { page: 'tasks', params: { dir: r.dir } } });
   }
 
