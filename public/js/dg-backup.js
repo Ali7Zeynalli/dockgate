@@ -109,7 +109,7 @@ const DgBackup = (() => {
     rows.push({ cells: [cell('Master key', 'inside the locked file'), '', ''] }, { cells: [cell('Total'), String(sum('files')), formatBytes(sum('bytes'))] });
     const list = (items) => `<ul style="margin:6px 0 0;padding-left:18px">${items.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
     return `<div class="dgb-lists"><p class="text-sm text-muted" style="margin-bottom:10px">${esc(r.name)}: ${formatBytes(r.size)}, compressed and locked with your password.</p>
-      ${UI.table([{ label: 'In the file' }, { label: 'Files', align: 'right' }, { label: 'Size', align: 'right' }], rows, { minWidth: 360 })}
+      ${UI.table([{ label: 'In the file' }, { label: 'Files', align: 'right' }, { label: 'Size', align: 'right' }], rows, { minWidth: 240 })}
       ${r.warnings.length ? note('warning', `<b>Could not be copied, or needs a look</b>${list(r.warnings)}`) : ''}
       ${note('info', `<b>Not in the file</b>${list([...r.left, "Your apps' data (Docker volumes, databases) and the project folders on your servers"])}`)}</div>`;
   }
