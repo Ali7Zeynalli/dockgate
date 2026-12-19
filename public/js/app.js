@@ -216,7 +216,7 @@ function renderAuthScreen(mode, { tokenRequired = false } = {}) {
         <input class="input" id="auth-pw" type="password" placeholder="Password" autocomplete="${isSetup ? 'new-password' : 'current-password'}" style="width:100%;">
         ${isSetup ? '<input class="input" id="auth-pw2" type="password" placeholder="Confirm password" autocomplete="new-password" style="width:100%;margin-top:8px;">' : ''}
         ${isSetup && tokenRequired ? '<input class="input" id="auth-token" type="text" placeholder="Setup token" autocomplete="off" spellcheck="false" style="width:100%;margin-top:8px;font-family:var(--font-mono,monospace);"><div style="color:var(--text-muted,#8b949e);font-size:11px;margin-top:6px;text-align:left;">You are connecting from outside the local network. The setup token is printed in DockGate\'s log: <code>docker logs dockgate-control-panel</code></div>' : ''}
-        <button class="btn btn-primary" type="submit" style="width:100%;margin-top:14px;">${btnLabel}</button>
+        <button class="btn btn-primary" type="submit" style="width:100%;margin-top:14px;justify-content:center;">${btnLabel}</button>
         <div id="auth-error" style="color:var(--danger,#f85149);font-size:12px;margin-top:10px;min-height:14px;"></div>
         ${isSetup ? '<div style="color:var(--text-muted,#8b949e);font-size:11px;margin-top:6px;">Minimum 8 characters, stored as a scrypt hash.</div><button class="btn btn-secondary btn-sm" type="button" id="auth-restore" style="margin-top:14px">Restore from a backup...</button>' : ''}
       </form>

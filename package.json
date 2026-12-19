@@ -1,6 +1,6 @@
 {
   "name": "dockgate",
-  "version": "2.93.163",
+  "version": "2.93.164",
   "description": "DockGate — A lightweight, browser-based Docker control panel",
   "main": "server/index.js",
   "author": "Ali Zeynalli",
