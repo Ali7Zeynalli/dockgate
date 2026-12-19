@@ -98,8 +98,12 @@ DockGate's own data in one file, locked with a password. Use it to move DockGate
 |---|---|
 | Servers with their login keys and passwords | Your apps' data: Docker volumes and databases |
 | Projects, their Git access and webhooks; the files of projects kept *In DockGate* | Project folders on your servers, for example `/opt/stacks` |
-| SSH keys, registry logins | Login keys that lie outside DockGate's `data/` folder (the export names them) |
-| Schedules, deploy recipes, uptime checks, scripts, settings | |
+| SSH keys, registry logins, the master key | Login keys that lie outside DockGate's `data/` folder (the export names them) |
+| Schedules, deploy recipes, uptime checks, scripts, settings | The copies DockGate makes before an import or a restore (they are backups themselves), and temporary files |
+| Old copies in `data/backups`, with the PostgreSQL backups of this machine's containers | |
+| Any other file you put into `data/` | |
+
+So the file holds DockGate's whole `data/` folder. It is small because it is compressed and your apps are not in it: a DockGate with ten servers is often about 1 MB.
 
 Back up volumes in **Resources > Volumes > Backup** and PostgreSQL in **Tools > Databases**.
 
@@ -108,8 +112,9 @@ Back up volumes in **Resources > Volumes > Backup** and PostgreSQL in **Tools > 
 1. **Settings > Backup > Export...**
 2. Choose a password for the file (at least 10 characters). **Nobody can open the file without it**, so keep it in your password manager.
 3. Enter your DockGate password. The file (`dockgate-backup-<date>.dgbackup`) is downloaded.
+4. The window lists what is in the file: each part with its number of files and size, and what is not in it.
 
-Untick *With logs and measurements* for a smaller file.
+For a smaller file untick *With logs and measurements* or *With the old copies in data/backups*.
 
 ### Restore on a new DockGate
 
@@ -117,7 +122,7 @@ Untick *With logs and measurements* for a smaller file.
 2. Choose the file, enter its password, check what is in it, click **Restore**.
 3. DockGate restarts. Sign in with the admin password of the old DockGate.
 
-The new DockGate must be the same version or newer. Project folders that were on the old machine itself (`/opt/stacks`) are not in the file: copy them yourself.
+The new DockGate must be the same version or newer. Backups made by older versions still open. Project folders that were on the old machine itself (`/opt/stacks`) are not in the file: copy them yourself.
 
 ### Import: add a backup to a DockGate in use
 
@@ -131,7 +136,7 @@ The new DockGate must be the same version or newer. Project folders that were on
 | **Conflict** | A project or registry login with this name is here and differs. Yours stays, unless you choose *Take the backup's* |
 | **Left out** | It ran on the other DockGate's own machine. Add that machine in **Servers**: DockGate then finds its projects |
 
-Two projects can not stay side by side under one name: Docker Compose knows its containers by the project name. Your admin password, general settings, logs and measurements stay as they are. Swarm firewall rules and the shared honeypot list are not taken over.
+Two projects can not stay side by side under one name: Docker Compose knows its containers by the project name. Your admin password, general settings, logs and measurements stay as they are. Old copies in the file (`data/backups`) are not brought in; they come back only with Restore. Swarm firewall rules and the shared honeypot list are not taken over.
 
 After the import DockGate lists the **webhook addresses to change** on GitHub or GitLab: they still call the other DockGate. The secrets stay the same.
 
@@ -143,7 +148,7 @@ After a restore or an import nothing starts by itself, because the other DockGat
 
 Before an import, and before *Restore* on a DockGate in use, DockGate makes a copy of what is here. It is on the same page under *Copies made before an import or a restore*: **Go back...** It opens with the password of the backup that came in then. If an import or a restore fails halfway, nothing is changed.
 
-**Danger zone > Restore...** replaces everything in this DockGate. Folders it replaces are kept in `data/backups/replaced-<time>`; delete them when you no longer need them.
+**Danger zone > Restore...** replaces everything in this DockGate. Folders it replaces are kept in `data/backups/replaced-<time>`; delete them when you no longer need them. Your own copies in `data/backups` stay: those of the backup are added to them.
 
 ## Errors and fixes
 

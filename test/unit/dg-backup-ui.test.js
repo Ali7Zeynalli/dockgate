@@ -6,7 +6,7 @@ const path = require('path');
 const vm = require('vm');
 
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const ctx = { window: {}, escapeHtml: esc, location: { origin: 'https://panel.example' } };
+const ctx = { window: {}, escapeHtml: esc, formatBytes: (n) => `B${n}`, location: { origin: 'https://panel.example' } };
 vm.createContext(ctx);
 vm.runInContext(`${fs.readFileSync(path.join(__dirname, '../../public/js/ui-kit.js'), 'utf8').split('// Row menus (UI.menu)')[0]}\n${fs.readFileSync(path.join(__dirname, '../../public/js/dg-backup.js'), 'utf8')}\nwindow.D = DgBackup;`, ctx);
 const D = ctx.window.D;
@@ -55,3 +55,14 @@ test('long texts are shown in full: the lists are inside .dgb-lists, whose cells
   const css = fs.readFileSync(path.join(__dirname, '../../public/css/components.css'), 'utf8');
   assert.match(css, /\.dgb-lists td \{[^}]*white-space: normal[^}]*max-width: none/);
 });
+
+test('after an export: every part with its files and size, the total, and what is not in the file', () => {
+  const h = D.contentsHtml({ name: 'b.dgbackup', size: 1000, warnings: ['x <y>'], left: ['2 copies DockGate made before an import or a restore'],
+    contents: [{ name: 'db.sqlite', files: 1, bytes: 5000 }, { name: 'ssh-keys', files: 8, bytes: 300 }, { name: 'backups', files: 3, bytes: 900 }, { name: 'other', files: 1, bytes: 1 }] });
+  assert.match(h, /Database/); assert.match(h, /ssh-keys[\s\S]*>8</); assert.match(h, /data\/backups/); assert.match(h, /Master key/);
+  assert.match(h, /Total[\s\S]*>13</); assert.match(h, /B6201/, 'the sum before it is compressed'); assert.match(h, /B1000/, 'the size of the file');
+  assert.match(h, /min-width: ?240px/, 'the sizes fit on a phone');
+  assert.match(h, /2 copies DockGate made/); assert.match(h, /x &lt;y&gt;/); assert.match(h, /servers/i);
+});
+
+test('the import list says that old copies stay in the file', () => { assert.match(D.planHtml(plan), /Old copies[\s\S]*not brought in/); });

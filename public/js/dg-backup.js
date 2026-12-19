@@ -8,8 +8,12 @@ const DgBackup = (() => {
   const field = (id, label, type, auto, hint = '') => `<div class="input-group"><label for="${id}">${label}</label><input class="input" id="${id}" type="${type}" autocomplete="${auto}" style="width:100%">${hint ? `<div class="text-xs text-muted" style="margin-top:4px">${hint}</div>` : ''}</div>`;
   const note = (tone, html) => `<div class="insight-card ${tone}" style="margin-top:10px"><div>${html}</div></div>`;
   const fileField = (id) => `<div class="input-group"><label for="${id}">Backup file (.dgbackup)</label><input class="input" id="${id}" type="file" accept=".dgbackup" style="width:100%"></div>`;
-  const INSIDE = 'Servers with their login keys and passwords, projects and their Git access, webhooks, SSH keys, registry logins, schedules, deploy recipes, uptime checks, scripts and settings.';
+  const INSIDE = 'The whole data folder of DockGate: servers with their login keys and passwords, projects and their Git access, webhooks, SSH keys, registry logins, schedules, deploy recipes, uptime checks, scripts and settings, the master key, and the old copies in data/backups.';
   const NOT_INSIDE = "Not in it: your apps' data (Docker volumes, databases) and the project folders on your servers (for example /opt/stacks). Back those up on their server.";
+
+  const PARTS = { 'db.sqlite': ['Database', 'servers, keys, settings, history'], 'ssh-keys': ['ssh-keys', 'login keys of your servers (.pem)'], compose: ['compose', 'records and files of projects'], 'git-connect.json': ['git-connect.json', 'folders connected to Git'],
+    'compose-overrides': ['compose-overrides', 'scaling of projects'], 'swarm-backups': ['swarm-backups', 'Swarm backups'], 'git-connect-backups': ['git-connect-backups', 'copies made by Connect to Git'], 'git-deploy-keys': ['git-deploy-keys', 'keys of Git access'],
+    backups: ['data/backups', 'old copies and PostgreSQL backups'], other: ['Other files', 'everything else in the data folder'] };
 
   // ---------------------------------------------------------------- talking to the server
   /** Send a file as the raw body; onProgress(0..100). */
@@ -81,7 +85,7 @@ const DgBackup = (() => {
     const rest = restLine('sshKeys', 'SSH keys', p.sshKeys) + restLine('schedules', 'Schedules', p.schedules, 'come in turned off') + restLine('recipes', 'Deploy recipes', p.recipes, 'automatic start turned off')
       + restLine('uptime', 'Uptime checks', p.uptime) + restLine('scripts', 'Scripts', p.scripts);
     return `<div class="dgb-lists">${part('Servers', p.servers.map(serverRow)) + part('Projects', p.projects.map(projectRow)) + part('Registry logins', p.registries.map(registryRow))}${rest ? `<div class="ui-settings" style="margin-top:12px">${rest}</div>` : ''}</div>`
-      + '<p class="text-xs text-muted" style="margin-top:10px">Your admin password, general settings (time zone, email, Telegram), logs and measurements stay as they are here.</p>';
+      + '<p class="text-xs text-muted" style="margin-top:10px">Your admin password, general settings (time zone, email, Telegram), logs and measurements stay as they are here. Old copies in the file (data/backups) are not brought in: they come back with Restore.</p>';
   }
   /** What a control of the list means for the server: null = the default. */
   const choiceOf = (el) => ({ value: el.type === 'checkbox' ? (el.checked ? null : el.value) : el.value || null });
@@ -98,11 +102,22 @@ const DgBackup = (() => {
       + (r.replaced ? note('info', `The folders that were replaced are kept in <span class="td-mono">${esc(r.replaced)}</span>.`) : '')
       + (r.saved ? `<p class="text-xs text-muted" style="margin-top:10px">To take this back: the copy made before, ${esc(r.saved)}, is on this page. It opens with the password of this backup.</p>` : '') + '</div>';
   }
+  /** What an export put into the file: each part of the data folder, the total, and what is not in it. */
+  function contentsHtml(r) {
+    const sum = (k) => r.contents.reduce((n, c) => n + c[k], 0), cell = (a, b = '') => `<b>${esc(a)}</b>${b ? `<div class="ui-sub">${esc(b)}</div>` : ''}`;
+    const rows = r.contents.map(c => ({ cells: [cell(...(PARTS[c.name] || [c.name])), String(c.files), formatBytes(c.bytes)] }));
+    rows.push({ cells: [cell('Master key', 'inside the locked file'), '', ''] }, { cells: [cell('Total'), String(sum('files')), formatBytes(sum('bytes'))] });
+    const list = (items) => `<ul style="margin:6px 0 0;padding-left:18px">${items.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
+    return `<div class="dgb-lists"><p class="text-sm text-muted" style="margin-bottom:10px">${esc(r.name)}: ${formatBytes(r.size)}, compressed and locked with your password.</p>
+      ${UI.table([{ label: 'In the file' }, { label: 'Files', align: 'right' }, { label: 'Size', align: 'right' }], rows, { minWidth: 240 })}
+      ${r.warnings.length ? note('warning', `<b>Could not be copied, or needs a look</b>${list(r.warnings)}`) : ''}
+      ${note('info', `<b>Not in the file</b>${list([...r.left, "Your apps' data (Docker volumes, databases) and the project folders on your servers"])}`)}</div>`;
+  }
   const summaryHtml = (s) => `<div class="ui-settings">
       <div class="ui-set"><div class="ui-set-l"><b>Made</b></div><div class="ui-set-v">${esc(formatTime(s.createdAt))}, DockGate ${esc(s.version)}</div></div>
       <div class="ui-set"><div class="ui-set-l"><b>Servers</b><span>${esc(s.servers.map(x => x.name).join(', ') || 'none')}</span></div><div class="ui-set-v">${s.servers.length}</div></div>
       <div class="ui-set"><div class="ui-set-l"><b>Projects</b><span>${esc(s.projects.join(', ') || 'none')}</span></div><div class="ui-set-v">${s.projects.length}</div></div>
-      <div class="ui-set"><div class="ui-set-l"><b>Also</b></div><div class="ui-set-v">${[plural(s.counts.sshKeys, 'SSH key'), plural(s.counts.registries, 'registry login'), plural(s.counts.schedules, 'schedule'), plural(s.counts.recipes, 'deploy recipe'), plural(s.counts.uptime, 'uptime check'), plural(s.counts.scripts, 'script')].join(', ')}</div></div>
+      <div class="ui-set"><div class="ui-set-l"><b>Also</b></div><div class="ui-set-v">${[plural(s.counts.sshKeys, 'SSH key'), plural(s.counts.registries, 'registry login'), plural(s.counts.schedules, 'schedule'), plural(s.counts.recipes, 'deploy recipe'), plural(s.counts.uptime, 'uptime check'), ...(s.counts.oldCopies ? [plural(s.counts.oldCopies, 'old copy', 'old copies')] : []), plural(s.counts.scripts, 'script')].join(', ')}</div></div>
     </div>`;
 
   // ---------------------------------------------------------------- dialogs
@@ -110,26 +125,31 @@ const DgBackup = (() => {
   const val = (ov, sel) => ov.querySelector(sel).value;
 
   function exportDialog(min) {
-    UI.dialog({ title: 'Export DockGate', saveLabel: 'Export', context: false,
+    let made = false;
+    const d = UI.dialog({ title: 'Export DockGate', saveLabel: 'Export', context: false,
       body: `<p class="text-sm text-muted">${INSIDE}</p><p class="text-sm text-muted">${NOT_INSIDE}</p>
         ${field('dgb-pw', 'Password for the file', 'password', 'new-password', `At least ${min} characters. Keep it safe: without it nobody can open the file, not even you.`)}
         ${field('dgb-pw2', 'The same password again', 'password', 'new-password')}
         ${field('dgb-admin', 'Your DockGate password', 'password', 'current-password', 'The file holds the login keys of your servers, so DockGate asks again.')}
-        <label class="flex gap-1" style="align-items:center;margin-top:8px"><input type="checkbox" id="dgb-history" checked> With logs and measurements (activity, graphs, run logs)</label>`,
+        <label class="flex gap-1" style="align-items:center;margin-top:8px"><input type="checkbox" id="dgb-history" checked> With logs and measurements (activity, graphs, run logs)</label>
+        <label class="flex gap-1" style="align-items:center;margin-top:8px"><input type="checkbox" id="dgb-backups" checked> <span>With the old copies in data/backups<span id="dgb-backups-size"></span></span></label>`,
       onSave: async (ov) => {
+        if (made) return true;
         const pw = val(ov, '#dgb-pw');
         if (pw.length < min) throw new Error(`The password for the file needs at least ${min} characters.`);
         if (pw !== val(ov, '#dgb-pw2')) throw new Error('The two passwords are different.');
         if (!val(ov, '#dgb-admin')) throw new Error('Enter your DockGate password.');
         progress(ov, 'Making the file...');
         let r;
-        try { r = await wait('/dg-backup', await API.post('/dg-backup/export', { password: pw, adminPassword: val(ov, '#dgb-admin'), history: ov.querySelector('#dgb-history').checked })); } catch (e) { progress(ov, ''); throw e; }
+        try { r = await wait('/dg-backup', await API.post('/dg-backup/export', { password: pw, adminPassword: val(ov, '#dgb-admin'), history: ov.querySelector('#dgb-history').checked, backups: ov.querySelector('#dgb-backups').checked })); } catch (e) { progress(ov, ''); throw e; }
         const a = document.createElement('a'); a.href = `/api/dg-backup/export/${r.id}`; a.download = r.name; document.body.appendChild(a); a.click(); a.remove();
         showToast(`${r.name} (${formatBytes(r.size)}) is being downloaded`);
-        if (!r.warnings.length) return true;
-        const done = showModal('The backup is made, but', `<ul style="padding-left:18px">${r.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul>`, [{ label: 'Close', className: 'btn btn-secondary' }]);
-        return !!done;
+        ov.querySelector('.ui-dlg').innerHTML = contentsHtml(r); made = true;
+        d.save.textContent = 'Close'; ov.querySelector('.modal-footer .btn-secondary').style.display = 'none';
+        return false;
       } });
+    API.get('/dg-backup/old-copies').then((o) => { const el = document.getElementById('dgb-backups-size'); if (el) el.textContent = ` (${plural(o.files, 'file')}, ${formatBytes(o.bytes)})`; })
+      .catch((e) => console.warn('[backup] the size of data/backups is not known:', e.message)); // only a hint: the export works without it
   }
 
   /** File (or a copy kept here) + password -> opened. Returns { id, summary, password }. */
@@ -217,7 +237,7 @@ const DgBackup = (() => {
         <div style="margin-left:auto">${UI.primary('Turn all on', 'data-dgb-on="all"')}</div></div>
         ${!s.hold.all ? UI.table([{ label: 'What' }, { label: 'Server' }, { label: '', align: 'right' }], s.hold.items.map(i => ({ cells: [`<b>${esc(i.label)}</b><div class="ui-sub">${KINDS[i.kind]}</div>`, esc(i.serverId === 'local' ? 'Local' : i.server), UI.btn('Turn on', `data-dgb-on="${esc(i.key)}"`)] })), { minWidth: 420 }) : ''}` : ''}
       ${UI.settings([
-        { label: 'Export', desc: `One encrypted file with everything DockGate knows. ${NOT_INSIDE}`, value: '', action: UI.btn('Export...', 'id="dgb-export"') },
+        { label: 'Export', desc: `The whole data folder of DockGate in one encrypted file. ${NOT_INSIDE}`, value: '', action: UI.btn('Export...', 'id="dgb-export"') },
         { label: 'Import', desc: 'Adds another DockGate\'s servers and projects to this one. You choose from a list; what is here stays.', value: '', action: UI.btn('Import...', 'id="dgb-import"') },
       ])}
       ${s.saved.length ? `${UI.header('Copies made before an import or a restore', 'To go back. DockGate keeps the newest five in data/backups; each opens with the password of the backup that came in then.')}
@@ -269,5 +289,5 @@ const DgBackup = (() => {
     };
   }
 
-  return { renderPage, renderFirstRun, planHtml, resultHtml, choiceOf, takes };
+  return { renderPage, renderFirstRun, planHtml, resultHtml, contentsHtml, choiceOf, takes };
 })();

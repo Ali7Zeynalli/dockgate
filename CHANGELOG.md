@@ -2,6 +2,16 @@
 
 ---
 
+## [2.93.166] - 2026-12-20
+
+### Changed
+- **Settings > Backup > Export takes the whole `data` folder.** Until now only the folders DockGate knows by name were in the file: the old copies in `data/backups` (with the PostgreSQL backups of this machine's containers) and files you put into `data` yourself were left out without a word. Now everything is in it, except temporary files and the copies DockGate makes before an import or a restore. Logs and old copies can be unticked for a smaller file.
+- **After an export the window shows what is in the file:** each part with its number of files and size, the total, and what is not in the file.
+- **Restore brings the old copies and other files back too.** What lies in this DockGate's `data/backups` stays; a file of the same name is kept in `data/backups/replaced-<time>`. Passwords and tokens inside the old copies are encrypted again with the key of this DockGate. Import does not bring old copies in, and says so.
+- Backups made by 2.93.163 - 2.93.165 still open. A new file needs 2.93.166 or newer to open.
+
+---
+
 ## [2.93.165] - 2026-12-20
 
 ### Added

@@ -83,6 +83,18 @@ test('export: the admin password is asked; the file is downloaded once and is go
   assert.ok(db.prepare("SELECT 1 FROM activity WHERE action = 'backup_export'").get(), 'it is in the audit log');
 });
 
+test('export: the old copies can be left out; the page is told how large they are', async () => {
+  const dir = path.join(process.env.DATA_DIR, 'backups'); fs.mkdirSync(dir, { recursive: true });
+  for (const f of fs.readdirSync(dir)) fs.rmSync(path.join(dir, f), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'old.sql.gz'), 'x'.repeat(1234)); fs.writeFileSync(path.join(dir, 'dockgate-before-import-x.dgbackup'), 'not counted');
+  assert.deepEqual((await call('get', '/api/dg-backup/old-copies')).body, { files: 1, bytes: 1234 });
+  const make = async (body) => (await job(await call('post', '/api/dg-backup/export', { adminPassword: 'old-admin-pass', password: PW, ...body }))).result;
+  const all = await make({}), less = await make({ backups: false });
+  assert.equal(all.contents.find(c => c.name === 'backups').bytes, 1234); assert.equal(less.contents.find(c => c.name === 'backups'), undefined);
+  for (const r of [all, less]) await call('get', `/api/dg-backup/export/${r.id}`);
+  fs.rmSync(path.join(dir, 'old.sql.gz')); fs.rmSync(path.join(dir, 'dockgate-before-import-x.dgbackup'));
+});
+
 test('import: the list first, a copy of what is here is made before, the result names what waits', async () => {
   const two = source(({ db }) => { // eslint-disable-line no-shadow
     db.prepare("INSERT INTO servers (id, type, host, port, username, name) VALUES ('db', 'ssh', '203.0.113.20', 22, 'root', 'Db')").run();

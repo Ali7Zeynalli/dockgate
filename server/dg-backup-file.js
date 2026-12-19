@@ -16,14 +16,14 @@ const { Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 
 const MAGIC = Buffer.from('DOCKGATE-BACKUP\n', 'latin1');
-const FORMAT = 1;
+const FORMAT = 2; // 2 (2.93.166): the old copies (backups/) and every other file of the data folder (other/) are in it too; 1 is still read
 const SCRYPT = { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 }; // 32 MB, the cost OWASP lists for scrypt
 const HEAD_LEN = 16 + 1 + 16 + 12 + 16, TAG_LEN = 16;
 const MIN_PASSWORD = 10;
 const CHUNK = 1024 * 1024;
 // the only names a backup holds at its top
 const FILES = new Set(['manifest.json', 'db.sqlite', 'git-connect.json']);
-const FOLDERS = new Set(['ssh-keys', 'compose', 'compose-overrides', 'swarm-backups', 'git-connect-backups', 'git-deploy-keys']);
+const FOLDERS = new Set(['ssh-keys', 'compose', 'compose-overrides', 'swarm-backups', 'git-connect-backups', 'git-deploy-keys', 'backups', 'other']);
 
 const fail = (code, message) => Object.assign(new Error(message), { code, statusCode: 400 });
 const damaged = (why) => fail('DAMAGED', `The backup file is damaged${why ? ` (${why})` : ''}. Nothing was changed.`);
@@ -63,7 +63,8 @@ async function decryptFile({ file, out, password }) {
   try {
     const n = fs.readSync(fd, head, 0, HEAD_LEN, 0);
     if (n < MAGIC.length || !head.subarray(0, MAGIC.length).equals(MAGIC)) throw fail('NOT_A_BACKUP', 'This is not a DockGate backup file');
-    if (head[16] !== FORMAT) throw fail('NEWER_FORMAT', 'This backup was made by a newer DockGate. Update this DockGate first.');
+    if (head[16] < 1) throw damaged('an unknown format');
+    if (head[16] > FORMAT) throw fail('NEWER_FORMAT', 'This backup was made by a newer DockGate. Update this DockGate first.');
     if (size < HEAD_LEN + TAG_LEN) throw damaged('it is cut');
     fs.readSync(fd, tag, 0, TAG_LEN, size - TAG_LEN);
   } finally { fs.closeSync(fd); }
@@ -80,11 +81,11 @@ async function decryptFile({ file, out, password }) {
   }
 }
 
-/** Write one file into the tar with exactly `size` bytes (a live log may shrink or grow meanwhile). */
+/** Write one file into the tar with exactly `size` bytes (a live log may shrink or grow meanwhile). Returns size, null when it could not be read. */
 async function addFile(pack, wait, e, warnings) {
   let fd, st;
   try { fd = fs.openSync(e.file, 'r'); st = fs.fstatSync(fd); }
-  catch (x) { warnings.push(`${e.name} could not be read (${x.code || x.message})`); return; }
+  catch (x) { warnings.push(`${e.name} could not be read (${x.code || x.message})`); return null; }
   const size = e.size === undefined ? st.size : e.size;
   try {
     let ended = null, onEnd = null;
@@ -103,16 +104,18 @@ async function addFile(pack, wait, e, warnings) {
     entry.end();
     if (!ended) await wait((res) => { onEnd = res; }); // the next entry may only start after this one
     if (ended.x) throw ended.x;
+    return size;
   } finally { fs.closeSync(fd); }
 }
 
 /**
  * Make a backup file. entries: an (async) iterable of { name, file | data | link | dir, mode? }.
- * Returns { size, warnings } - warnings name what could not be copied.
+ * Returns { size, warnings, contents } - warnings name what could not be copied; contents: the files and bytes of each
+ * name at the top (before they are compressed).
  */
 async function pack({ out, password, entries }) {
   checkPassword(password);
-  const warnings = [];
+  const warnings = [], contents = new Map();
   const tar = require('tar-stream').pack();
   // one error listener for all files: what waits now fails when the archive does (a full disk)
   let broken = null, waiting = null;
@@ -128,7 +131,12 @@ async function pack({ out, password, entries }) {
       if (e.link !== undefined) tar.entry({ name: e.name, type: 'symlink', linkname: e.link });
       else if (e.dir) tar.entry({ name: e.name, type: 'directory', mode: e.mode, uid: e.uid, gid: e.gid });
       else if (e.data !== undefined) tar.entry({ name: e.name, mode: 0o600 }, Buffer.from(e.data));
-      else await addFile(tar, wait, e, warnings);
+      else {
+        const bytes = await addFile(tar, wait, e, warnings);
+        if (bytes === null) continue;
+        const top = e.name.split('/')[0], c = contents.get(top) || { name: top, files: 0, bytes: 0 };
+        c.files++; c.bytes += bytes; contents.set(top, c);
+      }
     }
     tar.finalize();
   })();
@@ -138,7 +146,7 @@ async function pack({ out, password, entries }) {
   const [w, f] = await Promise.allSettled([writing, filling]);
   if (f.status === 'rejected') { fs.rmSync(out, { force: true }); throw f.reason; }
   if (w.status === 'rejected') throw w.reason;
-  return { size: fs.statSync(out).size, warnings };
+  return { size: fs.statSync(out).size, warnings, contents: [...contents.values()] };
 }
 
 /** The safe relative path of an entry, or a DAMAGED error. */

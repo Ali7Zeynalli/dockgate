@@ -8,7 +8,7 @@ const { execFileSync } = require('child_process');
 const ROOT = path.join(__dirname, '..', '..');
 const PW = 'backup password 1';
 
-function source(seed, { history = true, arg = {} } = {}) {
+function source(seed, { history = true, backups = true, arg = {} } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-source-'));
   const file = path.join(dataDir, 'made.dgbackup');
   const code = `
@@ -20,7 +20,7 @@ function source(seed, { history = true, arg = {} } = {}) {
     (async () => {
       const arg = ${JSON.stringify(arg)};
       const out = await (${seed.toString()})({ db, stmts, secrets, dataDir, fs, path, arg });
-      const r = await require(${JSON.stringify(path.join(ROOT, 'server/dg-backup'))}).create({ password: ${JSON.stringify(PW)}, out: ${JSON.stringify(file)}, history: ${history} });
+      const r = await require(${JSON.stringify(path.join(ROOT, 'server/dg-backup'))}).create({ password: ${JSON.stringify(PW)}, out: ${JSON.stringify(file)}, history: ${history}, backups: ${backups} });
       process.stdout.write('\\n@@' + JSON.stringify({ out, r }));
       process.exit(0);
     })().catch((e) => { console.error(e); process.exit(1); });

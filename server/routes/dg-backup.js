@@ -28,17 +28,19 @@ const ready = new Map(); // made, not downloaded yet: id -> { file, name }
 router.get('/', send(() => ({ hold: hold.list(), saved: I.saved(), minPassword: F.MIN_PASSWORD })));
 router.get('/job/:id', send((req) => I.jobState(req.params.id)));
 
-// body { adminPassword, password, history }
+router.get('/old-copies', send(() => B.oldCopies()));
+// body { adminPassword, password, history, backups }
 router.post('/export', send((req) => {
-  const { password, history } = req.body || {};
+  const { password, history, backups } = req.body || {};
   checkAdmin(req); F.checkPassword(password);
   return I.job(async () => {
     const id = require('crypto').randomBytes(16).toString('hex'), file = path.join(B.WORK, `export-${id}`);
     const now = new Date(), two = (n) => String(n).padStart(2, '0');
     const name = `dockgate-backup-${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}.dgbackup`;
-    const r = await B.create({ password: String(password), out: file, history: history !== false });
+    const r = await B.create({ password: String(password), out: file, history: history !== false, backups: backups !== false });
+    if (r.size > I.MAX_UPLOAD) r.warnings.push('The file is larger than 20 GB: DockGate does not take back one of this size. Export without the old copies');
     ready.set(id, { file, name }); setTimeout(() => forget(id), 30 * 60 * 1000).unref();
-    audit(req, 'backup_export', { size: r.size, history: history !== false });
+    audit(req, 'backup_export', { size: r.size, history: history !== false, oldCopies: backups !== false });
     return { id, name, ...r };
   });
 }));
