@@ -346,3 +346,26 @@ test('git by hand: the window checks a project on the server, Fix runs on that p
     assert.strictEqual(row.byHand.canFix, true);
   } finally { GBH.check = origCheck; GBH.fix = origFix; SR.readOnServer = origRead; }
 });
+
+test('an update of a repository with several stacks leaves each stack its own folder and compose file', async () => {
+  use(A);
+  const p = await prepare('order');
+  const plan = { createNets: [], stacks: [stack('order-api', fileOf(p, 'api')), stack('order', rootOf(p))] }; // the top stack is not the first
+  await waitJob((await post('/deploy-folder-finish', { uploadId: p.body.uploadId, up: true, plan })).body.jobId);
+  const before = rec('order', '.dockgate-deploy.json');
+  assert.deepStrictEqual([before.remotePath, before.composeFile], ['/home/deploy/.dockgate/projects/order', 'docker-compose.yml']);
+  const job = await waitJob((await post('/order/git-sync')).body.jobId);
+  assert.strictEqual(job.status, 'done', job.log);
+  assert.deepStrictEqual(rec('order', '.dockgate-deploy.json'), before, 'Up of the top stack still runs its own file, not the first one of the plan');
+});
+
+test('an update of a repository whose stacks all have other names makes no extra project', async () => {
+  use(A);
+  const p = await prepare('mono');
+  const plan = { createNets: [], stacks: [stack('mono-api', fileOf(p, 'api')), stack('mono-infra', fileOf(p, 'infra'))] };
+  await waitJob((await post('/deploy-folder-finish', { uploadId: p.body.uploadId, up: true, plan })).body.jobId);
+  assert.strictEqual(rec('mono', '.dockgate-deploy.json'), null);
+  const job = await waitJob((await post('/mono/git-sync')).body.jobId);
+  assert.strictEqual(job.status, 'done', job.log);
+  assert.strictEqual(rec('mono', '.dockgate-deploy.json'), null, 'no stack named mono appears in the list');
+});

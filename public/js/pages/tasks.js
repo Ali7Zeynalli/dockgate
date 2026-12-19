@@ -311,8 +311,8 @@ Router.register('tasks', async (content, params = {}) => {
   async function drawRecipes() {
     let r; try { r = await API.get(`/tasks/recipes?dir=${encodeURIComponent(st.dir)}`); } catch (e) { body().innerHTML = UI.errorState(e, { compact: true }); return; }
     if (!alive() || st.view !== 'recipes') return;
-    st.recipes = r.recipes; st.kinds = r.kinds;
-    const stepTxt = (s) => ({ git_pull: `git pull${s.branch ? ' ' + s.branch : ''}`, task: `${s.source} ${s.name}`, command: String(s.cmd || '').split('\n')[0].slice(0, 60), compose_up: 'compose up', check_url: `check ${s.url}`, container_healthy: `${s.container} healthy`, wait: `wait ${s.seconds || 10}s`, git_back: 'back to commit before' }[s.type] || s.type);
+    st.recipes = r.recipes; st.kinds = r.kinds; st.project = r.project || null;
+    const stepTxt = (s) => ({ git_pull: `git pull${s.branch ? ' ' + s.branch : ''}`, task: `${s.source} ${s.name}`, command: String(s.cmd || '').split('\n')[0].slice(0, 60), compose_up: 'compose up', check_url: `check ${s.url}`, container_healthy: `${s.container} healthy`, wait: `wait ${s.seconds || 10}s`, git_back: 'back to commit before', project_deploy: 'update from Git and start the project', project_back: 'back to the version before' }[s.type] || s.type);
     body().innerHTML = `<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><div class="ui-sub" style="flex:1">A recipe is the steps of a deploy: pull the code, run your tasks, start the containers, check that the app answers. When a step fails the <b>recovery</b> steps run (go back to the commit before, your rollback task). Run it by hand, on a schedule, on a Git push or from CI.</div>${UI.primary('+ New recipe', 'data-new')}</div>
       ${r.recipes.length ? r.recipes.map(x => `<div class="card" style="padding:12px 14px;margin-bottom:10px">
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b>${esc(x.name)}</b>
@@ -346,10 +346,13 @@ Router.register('tasks', async (content, params = {}) => {
   }
   function quickRecipe() {
     const i = st.info; const steps = [];
-    if (i.git && i.git.remote) steps.push({ type: 'git_pull' });
+    const whole = !!st.project; // deployed from Git by DockGate: updated and started as a whole, every stack of it
+    if (!whole && i.git && i.git.remote) steps.push({ type: 'git_pull' });
     const dep = i.tasks.find(t => t.source === 'make' && /^deploy$/.test(t.name)) || i.tasks.find(t => t.source === 'just' && t.name === 'deploy') || i.tasks.find(t => t.source === 'sh' && /deploy\.sh$/.test(t.name));
-    if (dep) steps.push({ type: 'task', source: dep.source, name: dep.name }); else if (i.compose.length) steps.push({ type: 'compose_up', build: true });
+    if (dep && whole) steps.push({ type: 'git_pull' });
+    if (dep) steps.push({ type: 'task', source: dep.source, name: dep.name }); else if (whole) steps.push({ type: 'project_deploy' }); else if (i.compose.length) steps.push({ type: 'compose_up', build: true });
     if (!isLocal) steps.push({ type: 'check_url', url: 'http://127.0.0.1:8080/', tries: 10, every: 3 }); // locally 127.0.0.1 is DockGate's container - add a check with the app's address yourself
+    if (whole && !dep) return { name: 'Deploy', steps, onFail: [{ type: 'project_back' }], settings: { notify: { fail: true } } };
     return { name: 'Deploy', steps, onFail: i.git && i.git.remote ? [{ type: 'git_back' }, ...(i.compose.length && !dep ? [{ type: 'compose_up', build: true }] : [])] : [], settings: { notify: { fail: true } } };
   }
 
@@ -359,7 +362,7 @@ Router.register('tasks', async (content, params = {}) => {
     const set = r.settings || {};
     const servers = set.servers && set.servers.length ? set.servers : [srv.id];
     const tasks = st.info.tasks.filter(t => t.source !== 'kamal' || true);
-    const kindOpts = (where, cur) => Object.entries(st.kinds).filter(([k]) => where === 'fail' || k !== 'git_back').map(([k, v]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(v.label)}</option>`).join('');
+    const kindOpts = (where, cur) => Object.entries(st.kinds).filter(([k]) => where === 'fail' ? (k !== 'project_back' || st.project || k === cur) : !['git_back', 'project_back'].includes(k) && (k !== 'project_deploy' || st.project || k === cur)).map(([k, v]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(v.label)}</option>`).join('');
     const field = (s, name, label, ph = '', type = 'text') => `<label class="ui-field" style="margin:0${name === 'url' ? ';flex-basis:100%' : ''}"><span class="ui-label">${label}</span><input class="input td-mono" data-f="${name}" type="${type}" value="${esc(s[name] ?? '')}" placeholder="${esc(ph)}"></label>`;
     const fieldsOf = (s) => {
       switch (s.type) {
@@ -372,6 +375,8 @@ Router.register('tasks', async (content, params = {}) => {
         case 'container_healthy': return `${field(s, 'container', 'Container', 'myapp-web-1')}${field(s, 'timeout', 'Wait up to (s)', '120', 'number')}`;
         case 'wait': return field(s, 'seconds', 'Seconds', '10', 'number');
         case 'git_back': return '<div class="ui-sub">git reset --hard to the commit before this run\'s Git pull.</div>';
+        case 'project_deploy': return `<div class="ui-sub">The same as <b>Update from Git</b>: the newest commit of the branch, then every stack of the project is started${st.project && st.project.stacks.length > 1 ? `: ${esc(st.project.stacks.join(', '))}` : ''}.</div>`;
+        case 'project_back': return '<div class="ui-sub">The project\'s checkout goes back to the commit before this run, and every stack is started again. Changes made by hand stay.</div>';
         default: return '';
       }
     };

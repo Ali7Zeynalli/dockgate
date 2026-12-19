@@ -467,18 +467,26 @@ Router.register('compose', async (content, params = {}) => {
       }
     } else if (tab === 'automation') {
       body.innerHTML = '<div class="ui-sub">Loading...</div>';
-      const [sch, rec] = await Promise.all([
+      // the recipes of this stack's folder, and those at the top of its project (a repository with several stacks)
+      const recipesOf = async () => {
+        const here = await API.get(`/tasks/recipes?dir=${encodeURIComponent(wd)}`), proj = here.project || null;
+        const top = proj && proj.dir !== wd ? (await API.get(`/tasks/recipes?dir=${encodeURIComponent(proj.dir)}`)).recipes : [];
+        return { recipes: [...top, ...here.recipes], proj };
+      };
+      const [sch, found] = await Promise.all([
         API.get('/schedules').then(r => (r.schedules || []).filter(x => x.kind === 'git_sync' && (x.server_id || 'local') === (srv.id || 'local'))).catch(() => []),
-        wd ? API.get(`/tasks/recipes?dir=${encodeURIComponent(wd)}`).then(r => r.recipes || []).catch(() => []) : Promise.resolve(null),
+        wd ? recipesOf().catch(() => ({ recipes: [], proj: null })) : Promise.resolve({ recipes: null, proj: null }),
       ]);
       if (stale()) return;
+      const { recipes: rec, proj } = found, together = proj && proj.stacks.length > 1 ? proj.stacks : null;
+      const whole = together ? `<div class="ui-sub" style="margin-top:6px">This stack is part of <b>${escapeHtml(proj.name)}</b>. Auto-deploy updates the repository and starts all of its stacks: ${together.map(escapeHtml).join(', ')}.</div>` : '';
       // signed (Phase 4): the URL without the secret; the secret goes into the provider's "Secret" field, never the URL
       const hook = managed && git.webhookSecret ? `${location.origin}/api/compose/webhook/${enc}` : '';
       const hooked = (rec || []).find(r => r.hook);
       body.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px">
         ${card('Deploy recipe', rec == null ? '<div class="ui-sub">The folder of this stack is not known.</div>'
           : rec.length ? `${rec.map(r => `<div style="display:flex;gap:8px;align-items:center;padding:4px 0"><b style="flex:1">${escapeHtml(r.name)}</b><span class="ui-sub">${(r.steps || []).length} step(s)${r.hook ? ', webhook' : ''}${r.schedule ? ', scheduled' : ''}</span>${UI.btn('Deploy', `data-cp-rrun="${r.id}"`, 'btn-xs btn-primary')}</div>`).join('')}<div class="ui-sub" style="margin-top:6px">Steps, checks, going back when a deploy fails, a webhook for GitHub / GitLab / Bitbucket, a schedule.</div><div style="margin-top:8px">${UI.btn('Edit in Tasks', 'data-cp-tasks')}</div>`
-          : `<div class="ui-sub">One way to deploy this stack, by hand, on every push or on a schedule: ${isGit ? 'Git pull -> ' : ''}docker compose up --build${isGit ? ' -> if it fails, back to the commit before' : ''}. Add a URL check and more steps in Tasks.</div><div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${UI.btn(isGit ? 'Set up auto-deploy' : 'Set up a deploy recipe', 'data-cp-quick', 'btn-primary')} ${UI.btn('Open Tasks', 'data-cp-tasks')}</div>`)}
+          : `<div class="ui-sub">One way to deploy this stack, by hand, on every push or on a schedule: ${isGit ? 'Git pull -> ' : ''}docker compose up --build${isGit ? ' -> if it fails, back to the commit before' : ''}. Add a URL check and more steps in Tasks.</div>${whole}<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${UI.btn(isGit ? 'Set up auto-deploy' : 'Set up a deploy recipe', 'data-cp-quick', 'btn-primary')} ${UI.btn('Open Tasks', 'data-cp-tasks')}</div>`)}
         ${card('Deploy on every push', hooked ? `<div class="ui-sub">The recipe <b>${escapeHtml(hooked.name)}</b> deploys on every push${hooked.hookBranch ? ` to <b>${escapeHtml(hooked.hookBranch)}</b>` : ''} - with its checks and going back on failure.</div><div style="margin-top:8px">${UI.btn('Webhook URL and secret...', `data-cp-hookinfo="${hooked.id}"`)}</div>${hook ? '<div class="ui-sub" style="margin-top:8px">The older stack webhook also still works, if the repository uses it; use one of them, not both.</div>' : ''}`
           : hook ? `<div class="ui-sub"><b>Simple webhook</b> of a stack cloned by DockGate: a push to <b>${escapeHtml(git.branch || 'the branch')}</b> pulls and redeploys, with no checks. For checks and going back on failure, set up a recipe (left) and use its webhook instead.</div>
             <div class="ui-sub" style="margin-top:6px"><b>GitHub / Gitea:</b> the secret below, event <i>push</i> (content type JSON or form). <b>GitLab:</b> the secret as token. <b>Bitbucket:</b> the secret. <b>CI:</b> <span class="td-mono">Authorization: Bearer &lt;secret&gt;</span>. Only pushes to <b>${escapeHtml(git.branch || 'the branch')}</b> deploy.</div>
@@ -495,10 +503,12 @@ Router.register('compose', async (content, params = {}) => {
         const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Setting up...';
         try {
           let gitRemote = isGit;
-          try { const i = await API.get(`/tasks/discover?dir=${encodeURIComponent(wd)}`); gitRemote = !!(i.git && i.git.remote); } catch (er) { throw new Error(`DockGate can not read the folder ${wd}: ${er.message}`); }
-          const steps = [...(gitRemote ? [{ type: 'git_pull' }] : []), { type: 'compose_up', build: true }];
-          const onFail = gitRemote ? [{ type: 'git_back' }, { type: 'compose_up', build: true }] : [];
-          const r = await API.post('/tasks/recipes', { dir: wd, name: 'Deploy', steps, onFail, settings: { notify: { fail: true } } });
+          if (!proj) try { const i = await API.get(`/tasks/discover?dir=${encodeURIComponent(wd)}`); gitRemote = !!(i.git && i.git.remote); } catch (er) { throw new Error(`DockGate can not read the folder ${wd}: ${er.message}`); }
+          // deployed from Git by DockGate: the whole project, through Update from Git; else the plain steps of the folder
+          const steps = proj ? [{ type: 'project_deploy' }] : [...(gitRemote ? [{ type: 'git_pull' }] : []), { type: 'compose_up', build: true }];
+          const onFail = proj ? [{ type: 'project_back' }] : gitRemote ? [{ type: 'git_back' }, { type: 'compose_up', build: true }] : [];
+          if (proj) gitRemote = true;
+          const r = await API.post('/tasks/recipes', { dir: proj ? proj.dir : wd, name: 'Deploy', steps, onFail, settings: { notify: { fail: true } } });
           if (gitRemote) await API.post(`/tasks/recipes/${r.id}/hook`, {});
           showToast(gitRemote ? 'Auto-deploy set up - add the webhook to the repository' : 'Deploy recipe set up', 'success');
           await render();
@@ -520,7 +530,7 @@ Router.register('compose', async (content, params = {}) => {
       };
       body.querySelectorAll('[data-cp-hookinfo]').forEach(b => b.onclick = () => hookInfo(b.dataset.cpHookinfo));
       body.querySelectorAll('[data-cp-rrun]').forEach(b => b.onclick = async () => {
-        try { const r = await API.post(`/tasks/recipes/${b.dataset.cpRrun}/run`, {}); showToast('Deploy started', 'success'); Router.navigate('deploy', { tab: 'tasks', dir: wd, view: 'runs', run: r.run || r.id }); }
+        try { const r = await API.post(`/tasks/recipes/${b.dataset.cpRrun}/run`, {}); showToast('Deploy started', 'success'); Router.navigate('deploy', { tab: 'tasks', dir: (rec.find(x => String(x.id) === b.dataset.cpRrun) || { dir: wd }).dir, view: 'runs', run: r.run || r.id }); }
         catch (er) { if (er.status === 409 || /runs already|running/i.test(er.message)) showToast('A deploy of this recipe runs already - see Tasks', 'warning', 8000); else showToast(er.message, 'error', 9000); }
       });
       body.querySelectorAll('[data-cp-ro]').forEach(i => i.addEventListener('click', () => { i.select(); navigator.clipboard?.writeText(i.value).then(() => showToast('Copied')); }));
@@ -528,7 +538,7 @@ Router.register('compose', async (content, params = {}) => {
         try { await API.post(`/compose/${enc}/webhook-secret`); showToast('New secret made - update the repository\'s webhook', 'success'); await render(); }
         catch (er) { showToast(er.message, 'error'); }
       }, true));
-      body.querySelector('[data-cp-tasks]')?.addEventListener('click', () => Router.navigate('deploy', { tab: 'tasks', dir: wd, view: 'recipes' }));
+      body.querySelector('[data-cp-tasks]')?.addEventListener('click', () => Router.navigate('deploy', { tab: 'tasks', dir: rec && rec.length ? rec[0].dir : proj ? proj.dir : wd, view: 'recipes' }));
       body.querySelector('[data-cp-sched]')?.addEventListener('click', () => Router.navigate('srv-automation', { tab: 'schedules' }));
     } else if (tab === 'settings') {
       body.innerHTML = UI.settings([

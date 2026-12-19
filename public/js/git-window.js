@@ -7,7 +7,7 @@
   const STATUS = { A: 'added', M: 'changed', D: 'deleted', T: 'type changed', R: 'renamed', C: 'copied' };
   const MAX_ITEMS = 60;
   const MODE = { pull: 'Pull', force: 'Force pull', branch: 'Branch change', back: 'Go back', undo: 'Undo', outside: 'Changed outside DockGate' };
-  const SOURCE = { button: 'by hand', schedule: 'schedule', webhook: 'webhook', 'update-all': 'Update all', 'sync-all': 'Update all', 'pull-all': 'Pull all' };
+  const SOURCE = { button: 'by hand', schedule: 'schedule', webhook: 'webhook', 'update-all': 'Update all', 'sync-all': 'Update all', 'pull-all': 'Pull all', recipe: 'deploy recipe' };
 
   /**
    * What the window shows for a preview (POST .../git/preview): its title, whether Pull is possible (and why not),

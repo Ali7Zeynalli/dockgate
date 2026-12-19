@@ -354,6 +354,34 @@ test('kept in DockGate: no Git on the server copy is used - Connect to Git is re
   } finally { TR.list = origList; TR.run = origRun; }
 });
 
+test('kept in DockGate: a recipe that updates the project pulls in the copy of DockGate, copies it to the server, then starts it there', async () => {
+  dockerService.setActiveServer('srvm');
+  const sh = (cwd, cmd) => require('node:child_process').execSync(cmd, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+  const bare = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dg-mbare-')), 'r.git'), src = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-msrc-'));
+  sh(os.tmpdir(), `git init -q --bare ${bare}`);
+  fs.writeFileSync(path.join(src, 'docker-compose.yml'), 'services: {}\n');
+  const push = (m) => sh(src, `git add . && git -c user.name=t -c user.email=t@t commit -qm ${m} && git push -q ${bare} HEAD:main`);
+  sh(src, 'git init -q'); push('one');
+  const dir = managedDir('mrecipe');
+  sh(os.tmpdir(), `git clone -q -b main ${bare} ${dir}`);
+  const m = mirrored('mrecipe', {});
+  fs.writeFileSync(path.join(dir, '.dockgate-git.json'), JSON.stringify({ repoUrl: `file://${bare}`, branch: 'main', serverId: 'srvm', deployMode: 'remote', remotePath: m.remote, secret: 'k1' }));
+  fs.writeFileSync(path.join(src, 'docker-compose.yml'), 'services: {} # two\n'); push('two');
+  const TR = require('../../server/task-recipes'), TK = require('../../server/tasks');
+  const orig = { run: TK.runShell, exec: TK.exec }, ran = [];
+  TK.exec = async () => ({ code: 1, stdout: '', stderr: '' });
+  TK.runShell = async (job, cmd) => { ran.push({ server: job.server.id, cmd, copied: fs.readFileSync(path.join(m.there, 'docker-compose.yml'), 'utf8') }); return 0; };
+  const rec = TR.save('srvm', m.remote, { name: 'Deploy', steps: [{ type: 'project_deploy' }], onFail: [{ type: 'project_back' }], settings: { notify: { fail: false } } });
+  try {
+    const w = await request(app).post('/api/compose/webhook/mrecipe?key=k1').send({});
+    assert.strictEqual(w.body.recipe, 'Deploy', JSON.stringify(w.body));
+    let l; for (let i = 0; i < 200; i++) { l = TK.runLog(w.body.run); if (l.status !== 'running') break; await new Promise(r => setTimeout(r, 25)); }
+    assert.strictEqual(l.status, 'ok', l.text);
+    assert.deepStrictEqual(ran.map(r => [r.server, r.copied]), [['srvm', 'services: {} # two\n']], 'the new file is on the server before the start');
+    assert.ok(ran[0].cmd.startsWith(`cd '${m.remote}' && docker compose -p 'mrecipe' -f 'docker-compose.yml' up -d`), ran[0].cmd);
+  } finally { TR.remove(rec.id); Object.assign(TK, { runShell: orig.run, exec: orig.exec }); }
+});
+
 test('move: a project kept in DockGate back to its SSH server - files and .git uploaded, the records point at the server', async () => {
   dockerService.setActiveServer('srvm');
   const p = mirrored('backsrv', { 'docker-compose.yml': 'services: {}\n', '.git/HEAD': 'ref: refs/heads/main\n' });
