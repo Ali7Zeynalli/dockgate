@@ -313,3 +313,14 @@ test('every deploy of the project is in one list, on the page of each of its sta
   assert.ok(rows.every(d => !d.has_files), 'the files of another stack are not offered here');
   assert.equal((await request(app).get('/api/compose/story/deploys')).body.deploys.length, 2);
 });
+
+test('an update from the window starts every stack: it is in the deploys of each of them, with who did it', async () => {
+  const p = shop('winhist', { more: true }); p.push('two');
+  const pv = await request(app).post('/api/compose/winhist/git/preview').send({});
+  assert.ok(pv.body.previewId, JSON.stringify(pv.body));
+  const up = await request(app).post('/api/compose/winhist/git/update').send({ previewId: pv.body.previewId, mode: 'pull', redeploy: true });
+  assert.equal(up.status, 200, JSON.stringify(up.body)); // without a Docker daemon the start fails - a deploy that failed is listed too
+  let rows = [];
+  for (let i = 0; i < 600 && !rows.length; i++) { rows = (await request(app).get('/api/compose/winhist-db/deploys')).body.deploys; if (!rows.length) await new Promise(r => setTimeout(r, 50)); }
+  assert.equal(rows.length, 1); assert.equal(JSON.parse(rows[0].details).by, 'ali');
+});
