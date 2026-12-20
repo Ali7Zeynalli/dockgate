@@ -6,6 +6,8 @@
 //   run(id, { trigger, by, git })   a run in the background -> { id }; git = { sha, branch, message, author } from a push
 //     While the recipe runs, a push / CI call (or mode 'queue' | 'replace') waits as THE next run: one place per
 //     recipe, a newer push takes it (the older one is marked skipped on its commit). It starts when the run ends.
+//     A webhook or schedule with a commit the project runs already starts nothing -> { same, message }.
+//   checkNew(id)                    a schedule "only when there is a new commit": ask the repository, then run or not
 const { db, stmts } = require('./db');
 const T = require('./task-parse');
 const TK = require('./tasks');
@@ -128,6 +130,10 @@ function save(serverId, dir, body, id = null) {
   const servers = [...new Set((body.settings && body.settings.servers && body.settings.servers.length ? body.settings.servers : [s.id]).map(String))];
   servers.forEach(x => TK.server(x));
   const settings = { servers, continueServers: !!(body.settings && body.settings.continueServers), notify: { fail: body.settings?.notify?.fail !== false, ok: !!body.settings?.notify?.ok }, timeoutMin: Math.max(1, Math.min(720, Number(body.settings?.timeoutMin) || 60)), runAs: body.settings?.runAs === 'root' ? 'root' : 'user' };
+  if (body.settings?.onlyNew) {
+    if (!steps.some(x => x.type === 'project_deploy')) throw err(`"Only when there is a new commit" needs the step "${KINDS.project_deploy.label}"`);
+    settings.onlyNew = true;
+  }
   let schedule = body.schedule ? String(body.schedule).trim() : null;
   if (schedule) { try { require('./cron-parse').parseSchedule(schedule); } catch (e) { throw err(`Schedule: ${e.message}`); } }
   const branch = body.hookBranch ? String(body.hookBranch).trim().slice(0, 200) : null;
@@ -135,7 +141,7 @@ function save(serverId, dir, body, id = null) {
   if (id) { const cur = get(id); if (cur.serverId !== s.id || cur.dir !== d) throw err('Recipe not found', 404); q.upd.run(name, JSON.stringify(steps), JSON.stringify(onFail), JSON.stringify(settings), schedule, branch, now, cur.id); return get(cur.id); }
   return get(q.ins.run(s.id, d, name, JSON.stringify(steps), JSON.stringify(onFail), JSON.stringify(settings), schedule, branch, now, now).lastInsertRowid);
 }
-function remove(id) { const r = get(id); q.del.run(r.id); pending.delete(r.id); return { ok: true }; }
+function remove(id) { const r = get(id); q.del.run(r.id); pending.delete(r.id); checks.delete(r.id); return { ok: true }; }
 
 // ---------- running ----------
 const running = new Map(); // recipe id -> run id
@@ -182,6 +188,14 @@ async function run(id, opts = {}) {
       return { held: true, message: held.message };
     }
   }
+  // the same commit again (a second webhook, a schedule after a push), or a push to a branch the project does not follow
+  if (/^(webhook:|schedule)/.test(trigger) && git && git.sha && r.steps.some(x => x.type === 'project_deploy')) {
+    const why = r.settings.servers.map(sid => require('./routes/compose')._projectHas(sid, r.dir, git));
+    if (why.every(Boolean)) {
+      if (status) status('success', `DockGate: ${r.name} - ${why[0]}`.slice(0, 140)).catch((e) => console.warn('[recipes]', `commit status not sent: ${e.message}`));
+      return { same: true, message: why[0] };
+    }
+  }
   const main = TK.server(r.serverId);
   for (const sid of r.settings.servers) { const k = `${sid}|${r.dir}`; const j = TK.locks.has(k) && TK.jobs.get(TK.locks.get(k)); if (j && j.status === 'running') { if (queueable) { if (status) status('pending', `DockGate: ${r.name} waits for a task in the folder`).catch(() => {}); pending.set(r.id, { trigger, by, git, status, queuedAt: Date.now() }); return { queued: true, id: j.id }; } throw err(`Something runs in ${r.dir} on ${sid} already`, 409, { code: 'BUSY', run: j.id }); } }
   const job = TK.openRun(main, r.dir, { kind: 'recipe', name: r.name, trigger, by, meta: { recipe: r.id, servers: r.settings.servers, git } });
@@ -211,8 +225,9 @@ async function run(id, opts = {}) {
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
     TK.append(job, `\n${status2 === 'ok' ? '✓ Deployed' : status2 === 'cancelled' ? '■ Cancelled' : status2 === 'timeout' ? '⏱ Stopped (time limit)' : '✗ Deploy failed'}, ${secs} s\n`);
     TK.closeRun(job, status2, ok ? 0 : 1);
+    if (ok && trigger !== 'schedule') checks.delete(r.id); // what the last look for a new commit said is out of date
     if ([...r.steps, ...r.onFail].some(x => x.type === 'compose_up' || x.type === 'project_deploy')) { // -> the stack's deploy history (Compose)
-      try { require('./routes/compose')._recipeDeployed({ serverId: main.id, dir: r.dir, ok, error: ok ? null : `recipe ${r.name}: ${status2}`, recipe: r.name, trigger, runId: job.id, startedAt: t0, commit: job.meta.project ? job.meta.headAfter : (git && git.sha) || job.meta.headAfter || null, project: job.meta.project || null }); } catch (e) { /* history is optional */ }
+      try { require('./routes/compose')._recipeDeployed({ serverId: main.id, dir: r.dir, by: trigger === 'manual' ? user : /^(webhook:|ci$)/.test(trigger) ? (git && git.author) || null : null, ok, error: ok ? null : `recipe ${r.name}: ${status2}${job.meta.wentBack ? ` - went back to ${job.meta.wentBack.slice(0, 7)}, which runs now` : ''}`, recipe: r.name, trigger, runId: job.id, startedAt: t0, commit: job.meta.project ? job.meta.headAfter : (git && git.sha) || job.meta.headAfter || null, project: job.meta.project || null }); } catch (e) { /* history is optional */ }
     }
     if (status) await status(ok ? 'success' : 'failure', `DockGate: ${r.name} ${ok ? 'deployed' : 'failed'} in ${secs} s`).catch(() => {});
     logAction({ server: main.id, resourceType: 'task', resourceName: projectName(r.dir), action: 'deploy', details: { recipe: r.name, status: status2 } }); // keeps Uptime quiet a little longer
@@ -265,7 +280,9 @@ async function runOn(job, r, s) {
       return ctx.project.code;
     }
     if (!ctx.project) { log('The update from Git did not happen: the project stays as it is\n'); return 0; }
-    return compose._projectBack({ ...how, ...ctx.project });
+    const back = await compose._projectBack({ ...how, ...ctx.project });
+    if (back === 0 && ctx.project.before !== ctx.project.after) job.meta.wentBack = ctx.project.before;
+    return back;
   };
   const exec1 = async (st, i, label) => {
     TK.append(job, `\n▶ ${label} ${i + 1}. ${describe(st)}\n`);
@@ -326,6 +343,39 @@ function offsetMin(tz, at = Date.now()) {
     return Math.round((Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - at) / 60000);
   } catch (e) { return 0; }
 }
+const checks = new Map(); // recipe id -> { at, state, sha, message, run } of the last check for a new commit
+const checking = new Set();
+const lastCheck = (id) => checks.get(Number(id)) || null;
+/**
+ * A schedule "only when there is a new commit": asks the repository of the project on each of the recipe's servers,
+ * and runs the recipe when one has a commit to deploy. state: started (run) | same | held | failed_before (this commit
+ * failed here: only a newer one or a deploy by hand) | refused (the copy has changes of its own) | busy | error.
+ */
+async function checkNew(id) {
+  const r = get(id), before = lastCheck(r.id);
+  if (checking.has(r.id) || running.has(r.id)) return { state: 'busy' };
+  checking.add(r.id);
+  let out;
+  try {
+    const seen = [];
+    for (const sid of r.settings.servers) seen.push(await require('./routes/compose')._projectNews(sid, r.dir));
+    const fresh = seen.find(x => x.state === 'new');
+    if (!fresh) out = seen.find(x => x.state !== 'same') || seen[0];
+    else {
+      const x = await run(r.id, { trigger: 'schedule', by: 'schedule', git: { sha: fresh.sha, branch: fresh.branch } });
+      out = x.id ? { state: 'started', sha: fresh.sha, run: x.id } : { state: x.held ? 'held' : 'same', sha: fresh.sha, message: x.message };
+    }
+  } catch (e) { out = { state: e.code === 'BUSY' || e.statusCode === 409 ? 'busy' : 'error', message: e.message }; }
+  finally { checking.delete(r.id); }
+  checks.set(r.id, { at: Date.now(), ...out });
+  // once, not at every check until somebody has put it right
+  if (out.state === 'error' && !(before && before.state === 'error') && r.settings.notify.fail) notifyCheck(r, out.message).catch((e) => console.warn('[recipes]', `alert not sent: ${e.message}`));
+  return out;
+}
+async function notifyCheck(r, message) {
+  const subject = `Looking for a new commit failed - ${r.name}`, esc = (x) => String(x).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  await require('./notifications/health-monitor').deliver('deploy_failed', { id: `recipe:${r.id}`, name: r.name }, subject, `🔴 ${subject}\n${r.dir}\n${message}`, `<p><b>${esc(subject)}</b><br>${esc(r.dir)}</p><pre>${esc(message)}</pre>`, { always: true, retry: true });
+}
 let timer = null;
 function tick(now = Date.now()) {
   for (const id of [...pending.keys()]) { if (!running.has(id)) drain(id); else if (Date.now() - pending.get(id).queuedAt > 6 * 3600000) pending.delete(id); }
@@ -336,11 +386,15 @@ function tick(now = Date.now()) {
     try {
       const from = x.last_sched || x.updated_at || x.created_at || now;
       const next = C.nextRuns(x.schedule, from, offsetMin(tz, now), 1)[0];
-      if (next && next <= now) { q.sched.run(now, x.id); if (!running.has(x.id)) run(x.id, { trigger: 'schedule', by: 'schedule' }).catch(() => {}); }
+      if (next && next <= now) { q.sched.run(now, x.id); 
+        if (running.has(x.id)) continue;
+        if (row(x).settings.onlyNew) checkNew(x.id).catch((e) => console.warn('[recipes]', `the check of recipe ${x.id} failed: ${e.message}`));
+        else run(x.id, { trigger: 'schedule', by: 'schedule' }).catch(() => {});
+      }
     } catch (e) { /* a bad schedule waits for an edit */ }
   }
 }
 function start() { if (!timer) { timer = setInterval(() => { try { tick(); } catch (e) {} }, 30000); if (timer.unref) timer.unref(); } }
 function stop() { if (timer) clearInterval(timer); timer = null; }
 
-module.exports = { KINDS, list, get, save, remove, run, tick, pending, sameCommitRecently, start, stop, stepShell, describe, offsetMin, running, enableHook, disableHook, hookSecret, setStatusToken, hookTarget };
+module.exports = { KINDS, list, get, save, remove, run, tick, checkNew, lastCheck, pending, sameCommitRecently, start, stop, stepShell, describe, offsetMin, running, enableHook, disableHook, hookSecret, setStatusToken, hookTarget };

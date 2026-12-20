@@ -1761,7 +1761,7 @@ setInterval(() => {
     job._recorded = true;
     const label = job.kind || ((job.steps || []).length === 1 && job.steps[0].id === 'action' ? job.steps[0].label : 'deploy');
     if (SKIP_HISTORY.test(label) || !job.project || job.project === 'all-git-projects') continue;
-    recordDeploy({ project: job.project, kind: label, status: job.status === 'done' ? 'done' : 'error', error: job.error, sourceIp: job.sourceIp, startedAt: job.startedAt, finishedAt: job.finishedAt });
+    recordDeploy({ project: job.project, kind: label, status: job.status === 'done' ? 'done' : 'error', error: job.error, sourceIp: job.sourceIp, startedAt: job.startedAt, finishedAt: job.finishedAt, details: job.details || null });
   }
 }, 2000).unref();
 
@@ -2688,12 +2688,13 @@ router.get('/:project/git-status', async (req, res) => {
  * its own changes stops the job with engineUpdate's 409 text. Local projects always run on the local daemon, whatever
  * server the header has (webhooks and schedules call this too).
  */
-function gitRedeployJob(project, reqIp, { force = false, source = 'button', mirror = undefined, user = null } = {}) {
+function gitRedeployJob(project, reqIp, { force = false, source = 'button', mirror = undefined, user = null, by = null } = {}) {
   const meta = readGitMeta(project);
   if (!meta) { const e = new Error('Not a Git-managed project'); e.statusCode = 400; throw e; }
   const release = takeGitLock(meta.serverId || 'local', project); // 409 when an update of this stack is running
   gcDeployJobs();
-  const job = { id: crypto.randomBytes(8).toString('hex'), project, status: 'running', phase: 'starting', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null };
+  const job = { id: crypto.randomBytes(8).toString('hex'), project, status: 'running', phase: 'starting', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null,
+    details: { trigger: { webhook: 'webhook:compose', schedule: 'schedule:git-sync' }[source] || 'manual', by: by || user, whole: true } }; // for the deploy history
   deployJobs.set(job.id, job);
 
   (async () => {
@@ -2796,12 +2797,24 @@ async function logGitChanges(job, server, root, before, after, keyId) {
   if (stat) jobLog(job, `  ${stat}\n`);
 }
 
+const DEPLOYS_LISTED = 20;
+/**
+ * The deploys of the whole project a stack belongs to: they are kept under the name with the Git record, and started
+ * this stack too. Without their compose files, which are the other stack's.
+ */
+function deploysOfItsProject(project, serverId) {
+  const f = projectFolder(project), around = f && f.dir && f.serverId === serverId ? checkoutAround(f.serverId, f.dir) : null;
+  if (!around || around.owner === project || !planStacks(around.owner).some(s => s.name === project)) return [];
+  const isWhole = (d) => { try { return !!(JSON.parse(d.details || 'null') || {}).whole; } catch (e) { return false; /* cut short when it was stored: not one of these */ } };
+  return require('../db').stmts.getComposeDeploys.all(around.owner, serverId, DEPLOYS_LISTED).filter(isWhole).map(d => ({ ...d, has_files: 0, files_hash: null }));
+}
 // GET /api/compose/:project/deploys - the stack's deploy history on the active server (newest first).
 router.get('/:project/deploys', (req, res) => {
   try {
     if (!validateProjectName(req.params.project)) return res.status(400).json({ error: 'Invalid project name' });
-    const { stmts } = require('../db');
-    res.json({ deploys: stmts.getComposeDeploys.all(req.params.project, dockerService.getActiveServerId() || 'local', 20) });
+    const { stmts } = require('../db'), serverId = dockerService.getActiveServerId() || 'local';
+    const deploys = [...stmts.getComposeDeploys.all(req.params.project, serverId, DEPLOYS_LISTED), ...deploysOfItsProject(req.params.project, serverId)];
+    res.json({ deploys: deploys.sort((a, b) => (b.finished_at || 0) - (a.finished_at || 0) || b.id - a.id).slice(0, DEPLOYS_LISTED) });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 // GET /api/compose/:project/deploys/:id - the compose files that deploy used.
@@ -2894,15 +2907,25 @@ function projectFolder(project) {
   if (gm) return { serverId: gm.serverId || 'local', dir: gm.deployMode === 'remote' ? gm.remotePath : (gm.subdir ? path.join(managedDir(project), gm.subdir) : managedDir(project)) };
   return null;
 }
-/** The deploy recipe of a stack's folder (the first one), or null. */
+/**
+ * The deploy recipes of a stack: of its own folder and of the top folder of its project from Git. { recipe: the one that
+ * is its automatic deploy (auto-deploy.js), others, around }. place: { serverId, dir } of the stack.
+ */
+function stackRecipes(project, place) {
+  const R = require('../task-recipes'), AD = require('../auto-deploy');
+  const around = checkoutAround(place.serverId, place.dir);
+  const own = R.list(place.serverId, place.dir), top = around && around.root !== noSlash(place.dir) ? R.list(place.serverId, around.root) : [];
+  // kept in DockGate: a recipe that pulls in the server copy's folder would pull and run it there. One that updates the
+  // project does it through DockGate's copy
+  const usable = mirrorOf(project) ? AD.isWhole : () => true;
+  const recipe = AD.pick(own.filter(usable), top.filter(usable));
+  return { recipe, others: [...top, ...own].filter(r => r !== recipe), around };
+}
+/** The recipe that is the automatic deploy of a stack, or null. */
 function folderRecipe(project) {
   const f = projectFolder(project);
   if (!f || !f.dir) return null;
-  let rec; try { rec = require('../task-recipes').list(f.serverId, f.dir)[0] || null; } catch (e) { return null; }
-  // kept in DockGate: a recipe that pulls in the server copy's folder would pull and run it there. One that updates the
-  // project does it through DockGate's copy
-  if (rec && mirrorOf(project) && !(rec.steps || []).some(s => s.type === 'project_deploy')) return null;
-  return rec;
+  try { return stackRecipes(project, f).recipe; } catch (e) { console.warn('[recipes]', `${project}: its deploy recipes were not read (${e.message})`); return null; }
 }
 const noSlash = (p) => String(p || '').replace(/\/+$/, '');
 /** The stacks of a Git record deployed as several: [{ name, dir, file, services }]; [] when it was deployed as one. */
@@ -2983,6 +3006,53 @@ router._projectDeploy = async ({ serverId, dir, source, user = null, ip = null, 
     return { project, before: u.before, after: u.after, code };
   } finally { release(); }
 };
+const shortSha = (sha) => String(sha).slice(0, 7);
+/** Is this commit what the project runs? deployed: the record's deployedCommit (an older record may hold a short one). */
+const runsCommit = (gm, sha) => !!(gm.deployedCommit && gm.deployedCommit.length >= 7 && sha.startsWith(gm.deployedCommit) && (!gm.checkoutCommit || gm.checkoutCommit === sha));
+/**
+ * Why a push needs no deploy of the project (its recipe's webhook, the older address, a schedule): the commit is live
+ * already, or the branch is not the one the project follows. null: deploy. git: { sha, branch }.
+ */
+function nothingToDeploy(gm, git) {
+  if (!gm || !git || !git.sha) return null;
+  if (gm.branch && git.branch && git.branch !== gm.branch) return `branch ${git.branch} - this project follows ${gm.branch}`;
+  return runsCommit(gm, String(git.sha)) ? `commit ${shortSha(git.sha)} is deployed already` : null;
+}
+router._projectHas = (serverId, dir, git) => { const project = projectAround(serverId, dir); return project ? nothingToDeploy(readGitMeta(project), git) : null; };
+/**
+ * Was this commit tried here already, with nothing changed since? A schedule would try it again at every run.
+ * { state: 'failed_before' | 'refused', message }, or null. The newest row of the Git history about the commit says it.
+ */
+async function triedBefore(ctx, project, sha) {
+  const row = require('../db').stmts.getGitUpdates.all(ctx.serverId || 'local', project, 50)
+    .find(r => (r.mode === 'back' && r.from_commit === sha) || r.to_commit === sha);
+  if (!row) return null;
+  if ((row.mode === 'back' && row.from_commit === sha) || row.deploy === 'failed') return { state: 'failed_before', message: `Commit ${shortSha(sha)} failed here before. A newer commit is deployed by itself; to try this one again, deploy by hand` };
+  if (row.result !== 'skipped') return null;
+  // the copy had changes of its own: is that still so?
+  const p = await GE.preview(engineGitFor(ctx), { fetched: sha });
+  return p.canPull || p.upToDate ? null : { state: 'refused', message: `${p.reason} - open Update from Git` };
+}
+/**
+ * For a schedule "only when there is a new commit": { state: 'new' | 'same' | 'held' | 'failed_before' | 'refused',
+ * sha, branch, message } of the project in this folder. Throws when its repository can not be asked.
+ */
+router._projectNews = async (serverId, dir) => {
+  const project = projectAround(serverId, dir);
+  if (!project) throw new Error(`There is no project DockGate deployed from Git in ${dir} on this server`);
+  const hold = gitHoldOf(serverId, project);
+  if (hold) return { state: 'held', message: heldMessage(hold) };
+  const ctx = await resolveProjectGitContext(project);
+  if (!ctx || !ctx.isGit) throw new Error(notGitMessage(ctx));
+  const git = engineGitFor(ctx), branch = ctx.branch && ctx.branch !== 'HEAD' ? ctx.branch : '';
+  let out;
+  try { out = await git(['ls-remote', await gitSourceFor(ctx, git, { readOnly: true }), branch ? `refs/heads/${branch}` : 'HEAD']); }
+  catch (e) { throw new Error(require('../git-access').explain(redactToken(String(e.stderr || e.message || e), ctx.token))); }
+  const sha = String(out || '').trim().split(/\s+/)[0] || '';
+  if (!sha) throw new Error(`The repository has no branch "${branch || 'HEAD'}"`);
+  if (runsCommit(readGitMeta(project) || {}, sha)) return { state: 'same', sha, branch };
+  return { sha, branch, ...(await triedBefore(ctx, project, sha) || { state: 'new' }) };
+};
 /**
  * The recovery after it: the checkout back at the commit before (git reset --keep: changes made here by hand stay),
  * then every stack started again. Returns the exit code of the start.
@@ -3004,6 +3074,8 @@ router._projectBack = async ({ serverId, project, before, after, source, user = 
     } else log('The update brought nothing new: the same commit is started again\n');
     const code = await startProjectStacks(project, ctx, { run, log });
     setHistoryDeploy(historyId, code === 0 ? 'done' : 'failed');
+    // the newer commit had started (a check after it failed): what runs now is the one before
+    if (code === 0 && before !== after && ctx.type === 'managed') writeManagedGitMeta(project, { deployedCommit: before });
     return code;
   } finally { release(); }
 };
@@ -3020,15 +3092,70 @@ async function projectForDir(serverId, dir) {
   return null;
 }
 // A recipe that ran docker compose up in a stack's folder -> the stack's deploy history (task-recipes.js calls this).
-router._recipeDeployed = async ({ serverId, dir, ok, error, recipe, trigger, runId, startedAt, commit, project: known = null }) => {
+router._recipeDeployed = async ({ serverId, dir, ok, error, recipe, trigger, runId, startedAt, commit, by = null, project: known = null }) => {
   try {
     const project = known || await projectForDir(serverId, dir);
     if (!project) return;
     const active = (dockerService.getActiveServerId() || 'local') === serverId;
-    await recordDeploy({ project, kind: 'recipe', status: ok ? 'done' : 'error', error, startedAt, finishedAt: Date.now(), details: { recipe, trigger, run: runId }, serverId, noFiles: !active, gitCommit: commit || null });
+    await recordDeploy({ project, kind: 'recipe', status: ok ? 'done' : 'error', error, startedAt, finishedAt: Date.now(), details: { recipe, trigger, run: runId, dir, by, whole: !!known }, serverId, noFiles: !active, gitCommit: commit || null });
     if (ok && commit) { const gm = readGitMeta(project); if (gm) fs.writeFileSync(gitMetaPath(project), JSON.stringify({ ...gm, deployedCommit: commit }, null, 2), { mode: 0o600 }); }
   } catch (e) { console.warn('[recipe-deploy]', e.message); }
 };
+
+// ---- the one automatic deploy of a project (stack page > Automation); its form and rules: auto-deploy.js ----
+/** Where the automatic deploy of a stack lives: { serverId, dir } of the stack; from the page when DockGate has no record. */
+function autoDeployPlace(project, dirHint) {
+  const f = projectFolder(project);
+  if (f && f.dir) return { serverId: f.serverId, dir: noSlash(f.dir) };
+  return dirHint ? { serverId: dockerService.getActiveServerId() || 'local', dir: require('../tasks').okDir(dirHint) } : null;
+}
+/** What the card shows; no secret in it. */
+function autoDeployState(project, dirHint) {
+  const R = require('../task-recipes'), AD = require('../auto-deploy');
+  const place = autoDeployPlace(project, dirHint);
+  if (!place) return { project, dir: null, recipe: null, others: [], stacks: [], branch: null, canWhole: false, whole: false, push: false, schedule: null, onlyNew: false, checkUrl: '', back: false, lastCheck: null, oldHook: null, syncs: [] };
+  const { recipe: r, others, around } = stackRecipes(project, place);
+  const gm = around ? readGitMeta(around.owner) : null, form = r ? AD.shape(r) : null;
+  const syncs = around ? require('../schedules').q.all.all().filter(s => s.kind === 'git_sync' && s.enabled && (s.server_id || 'local') === place.serverId)
+    .filter(s => { const list = JSON.parse(s.params || '{}').projects || []; return !list.length || list.includes(around.owner); }).map(s => ({ id: s.id, name: s.name })) : [];
+  const brief = (x) => ({ id: x.id, name: x.name, dir: x.dir, push: !!x.hook, schedule: x.schedule, steps: x.steps.map(R.describe) });
+  return {
+    project: around ? around.owner : project, dir: around ? around.root : place.dir, stacks: around ? stacksOfProject(around.owner).map(s => s.name) : [project], branch: (gm && gm.branch) || null,
+    recipe: r ? { ...brief(r), custom: form.custom, git: form.base !== 'up', running: r.running, waiting: !!r.waiting } : null, others: others.map(brief),
+    canWhole: !!around, whole: !!r && AD.isWhole(r), push: !!(r && r.hook), schedule: r ? r.schedule : null, onlyNew: !!(r && r.settings.onlyNew), checkUrl: form ? form.checkUrl : '', back: !!(form && form.back),
+    lastCheck: r ? R.lastCheck(r.id) : null, oldHook: gm && gm.secret ? { project: around.owner } : null, syncs,
+  };
+}
+// GET ?dir= (the folder, for a stack DockGate did not deploy) -> autoDeployState
+router.get('/:project/auto-deploy', (req, res) => {
+  try {
+    if (!validateProjectName(req.params.project)) return res.status(400).json({ error: 'Invalid project name' });
+    res.json(autoDeployState(req.params.project, req.query.dir));
+  } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
+});
+// PUT { push, schedule (cron | null), onlyNew, checkUrl, back, whole, dir } - what is left out stays as it is
+router.put('/:project/auto-deploy', async (req, res) => {
+  try {
+    const project = req.params.project, want = req.body || {};
+    if (!validateProjectName(project)) return res.status(400).json({ error: 'Invalid project name' });
+    const R = require('../task-recipes'), place = autoDeployPlace(project, want.dir);
+    if (!place) return res.status(400).json({ error: 'DockGate does not know the folder of this stack' });
+    const { recipe: now, around } = stackRecipes(project, place);
+    const gm = around ? readGitMeta(around.owner) : null;
+    let git = null;
+    if (!now && !around) {
+      try { git = (await require('../tasks').discover(place.serverId, place.dir)).git; }
+      catch (e) { throw Object.assign(new Error(`DockGate can not read the folder ${place.dir}: ${e.message}`), { statusCode: e.statusCode || 502 }); }
+    }
+    const body = require('../auto-deploy').body(now, want, { canWhole: !!around, gitRemote: !!(git && git.remote), branch: gm ? gm.branch : git && git.remote && git.branch !== 'HEAD' ? git.branch : null });
+    const r = now ? R.save(now.serverId, now.dir, body, now.id) : R.save(place.serverId, around ? around.root : place.dir, body);
+    if (want.push === true && !r.hook) R.enableHook(r.id);
+    if (want.push === false && r.hook) R.disableHook(r.id);
+    const state = autoDeployState(project, want.dir);
+    logAction({ req, server: place.serverId, resourceId: state.project, resourceType: 'compose', resourceName: state.project, action: 'auto-deploy', details: { recipe: r.name, push: state.push, schedule: state.schedule, onlyNew: state.onlyNew, check: !!state.checkUrl, back: state.back, whole: state.whole } });
+    res.json(state);
+  } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
+});
 
 // GitHub sends its webhooks form-encoded (payload=...) unless JSON is chosen: parsed here, the raw body kept for the
 // signature - as the recipes' webhook does (Phase 4 review I5). A delivery is taken once (its id, 24 h), like there.
@@ -3051,11 +3178,15 @@ router.post('/webhook/:project', webhookForm, async (req, res) => {
     // "Authorization: Bearer <secret>" from CI - over the raw body; the push must be for the stack's branch.
     // The old ?key=<secret> URL still works for now (the key travels in the URL and lands in logs): marked deprecated.
     const legacy = req.query.key !== undefined;
-    let deliveryKey = null;
+    let deliveryKey = null, pushed = null; // pushed: { sha, branch, author ... } of the push, when the request tells it
+    const H = require('../task-hooks');
     if (legacy) {
       if (!sameSecret(req.query.key, meta.secret)) return res.status(403).json({ error: 'invalid webhook key' });
+      let body = req.body || {};
+      if (typeof body.payload === 'string') { try { body = JSON.parse(body.payload); } catch (x) { body = {}; /* this form never needed a body: it deploys without knowing the commit */ } }
+      const ev = H.parse(H.provider(req.headers), req.headers['x-github-event'] || req.headers['x-gitlab-event'] || req.headers['x-event-key'] || req.headers['x-gitea-event'] || null, body);
+      if (ev && ev.push) pushed = ev;
     } else {
-      const H = require('../task-hooks');
       const v = H.verify(req.headers, req.rawBody || Buffer.from(''), meta.secret);
       if (!v.ok) return res.status(401).json({ error: 'bad signature or token' });
       let body = req.body || {};
@@ -3073,6 +3204,7 @@ router.post('/webhook/:project', webhookForm, async (req, res) => {
           if (b && b !== 'HEAD') follows = b;
         } catch (e) { console.warn('[webhook]', `${req.params.project}: the checkout's branch is not known (${e.message}) - any branch deploys`); }
       }
+      pushed = ev;
       if (follows && ev.branch && !H.branchMatch(follows, ev.branch)) return res.json({ success: true, ignored: `branch ${ev.branch} (this stack follows ${follows})` });
       // the same delivery again (a redelivery, or a replay of a request someone captured): taken once - marked when a
       // deploy starts, so a Redeliver after a held stack still deploys
@@ -3089,14 +3221,21 @@ router.post('/webhook/:project', webhookForm, async (req, res) => {
     const waits = require('../automation-hold'); // came in with a backup and is not turned on yet
     if (waits.projectPaused(meta.serverId || 'local', req.params.project)) return res.json({ success: true, held: true, message: waits.MESSAGE, ...deprecated });
     // The stack's folder has a deploy recipe -> the recipe deploys (its checks and recovery), not the simple redeploy.
-    const rec = folderRecipe(req.params.project);
+    const rec = folderRecipe(req.params.project), R = require('../task-recipes');
+    const commit = pushed && pushed.sha ? { sha: pushed.sha, branch: pushed.branch, message: pushed.message, author: pushed.author, repo: pushed.repo } : null;
+    const nothing = (why) => { taken(); return res.json({ success: true, ignored: why, ...deprecated }); }; // another webhook or a schedule was first
     if (rec) {
-      const r = await require('../task-recipes').run(rec.id, { trigger: 'webhook:compose', mode: 'queue' });
+      if (commit && R.sameCommitRecently(rec.id, commit.sha)) return nothing(`commit ${shortSha(commit.sha)} was deployed less than 2 minutes ago`);
+      const r = await R.run(rec.id, { trigger: 'webhook:compose', mode: 'queue', by: commit && commit.author, git: commit });
+      if (r.held) return res.json({ success: true, held: true, message: r.message, ...deprecated });
+      if (r.same) return nothing(r.message);
       taken();
       logAction({ req, server: meta.serverId || 'local', resourceId: req.params.project, resourceType: 'compose', resourceName: req.params.project, action: 'webhook-recipe', details: { recipe: rec.name } });
       return res.json({ success: true, recipe: rec.name, run: r.id || null, queued: !!r.queued, ...deprecated });
     }
-    const job = gitRedeployJob(req.params.project, req.ip, { source: 'webhook' }); // never forces: a diverged checkout is recorded as skipped
+    const live = nothingToDeploy(meta, commit);
+    if (live) return nothing(live);
+    const job = gitRedeployJob(req.params.project, req.ip, { source: 'webhook', by: commit && commit.author }); // never forces: a diverged checkout is recorded as skipped
     taken();
     logAction({ req, server: meta.serverId || 'local', resourceId: req.params.project, resourceType: 'compose', resourceName: req.params.project, action: 'webhook-redeploy', details: { signed: !legacy } });
     res.json({ success: true, jobId: job.id, ...deprecated });
@@ -4186,7 +4325,12 @@ async function scheduledGitSync(serverId, projects = []) {
       const rec = folderRecipe(project);
       if (rec) { // the folder's recipe deploys (checks, recovery) and records the commit
         const R = require('../task-recipes'), TK = require('../tasks');
-        const r = await R.run(rec.id, { trigger: 'schedule:git-sync', mode: 'queue' });
+        if (require('../auto-deploy').isWhole(rec)) {
+          const ctx = await resolveProjectGitContext(project), tried = ctx && ctx.isGit ? await triedBefore(ctx, project, head) : null;
+          if (tried) { out.push({ project, status: tried.state === 'refused' ? 'skipped' : 'waiting', commit: head.slice(0, 7), message: tried.message }); continue; }
+        }
+        const r = await R.run(rec.id, { trigger: 'schedule:git-sync', mode: 'queue', git: { sha: head, branch: meta.branch || null } });
+        if (r.held || r.same) { out.push({ project, status: r.held ? 'held' : 'unchanged', commit: head.slice(0, 7), message: r.message }); continue; }
         let st = 'running';
         for (let i = 0; i < 1800 && r.id && st === 'running'; i++) { await new Promise(x => setTimeout(x, 1000)); try { st = TK.runLog(r.id).status; } catch (e) { st = 'failed'; } }
         out.push({ project, status: st === 'ok' ? 'deployed' : 'error', commit: head.slice(0, 7), message: st === 'ok' ? `recipe ${rec.name}` : `recipe ${rec.name}: ${st}` });

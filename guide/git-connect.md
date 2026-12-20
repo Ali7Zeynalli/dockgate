@@ -52,7 +52,7 @@ Containers keep running. Press **Redeploy now** to pull and start the stack from
 From then on:
 - the project's **Update from Git...** (Pull, Force pull, branch, Go back), **Update all from Git** and the update badge;
 - the **Git pull** step and **Back to the commit before** in [Deploy > Tasks](tasks.md) recipes;
-- deploys on every push from **GitHub, GitLab or Bitbucket**, through a recipe's **Webhook / CI...**. On the stack's page: **Automation > Set up auto-deploy**.
+- deploys on every push from **GitHub, GitLab or Bitbucket**, through a recipe's **Webhook / CI...**. On the stack's page: **Automation > Turn on automatic deploy...**.
 
 The access token is kept encrypted in DockGate (the project's **Git > Access**, or for a Tasks folder under that folder), bound to the repository's host, and given to git for each fetch - never written into `.git/config`. A deploy key is saved as `core.sshCommand`.
 

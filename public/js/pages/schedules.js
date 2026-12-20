@@ -107,7 +107,7 @@ Router.register('schedules', async (content, params = {}) => {
     try { pgs = (await API.get('/databases')).containers.map(c => c.name); } catch (e) { /* free text then */ }
     const opt = (list, v) => list.map(([k, l]) => `<option value="${k}" ${String(k) === String(v) ? 'selected' : ''}>${escapeHtml(l)}</option>`).join('');
     const body = `
-      <div class="ui-field"><label for="sc-kind">Task</label><select class="select" id="sc-kind">${opt(Object.entries(KIND), cur.kind)}</select></div>
+      <div class="ui-field"><label for="sc-kind">Task</label><select class="select" id="sc-kind">${opt(Object.entries(KIND).filter(([k]) => k !== 'git_sync' || cur.kind === 'git_sync'), cur.kind)}</select></div>
       <div class="ui-field"><label for="sc-srv">Server</label><select class="select" id="sc-srv">${opt(data.servers.map(x => [x.id, x.name]), cur.server_id)}</select></div>
       <div class="flex gap-2" style="flex-wrap:wrap">
         <div class="ui-field"><label for="sc-freq">How often</label><select class="select" id="sc-freq">${opt([['daily', 'Every day'], ['weekly', 'Every week'], ['hourly', 'Every hour']], cur.freq)}</select></div>

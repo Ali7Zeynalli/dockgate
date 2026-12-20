@@ -2,6 +2,24 @@
 
 ---
 
+## [2.93.167] - 2026-12-20
+
+### Added
+- **One automatic deploy per project.** The stack page > **Automation** has one card, **Automatic deploy**, instead of three (a recipe, a webhook, a schedule). It says in words when the project deploys, what is started, whether the site is checked after it, and what happens when it fails; **Change...** sets all of it in one window. It is kept as a deploy recipe, so steps of your own are still added in **Deploy > Tasks**, and the card then changes only when it runs.
+- **A schedule that deploys only when there is a new commit.** DockGate asks the repository and starts nothing when it has nothing new. A commit that failed and went back is not tried again by the schedule: a newer one is, or a deploy by hand. The card shows the last look. For a DockGate the Git host can not reach this takes the place of a webhook. A recipe has the same choice in Tasks. Schedules made before run every time, as they did.
+- **Check that the site answers**, and **go back to the version before** when the deploy fails: two choices in the same window. Code and containers go back; data in databases and volumes does not.
+
+### Changed
+- **The same commit is deployed once**, whatever saw it: the webhook, the webhook address of earlier versions, a schedule or a Git sync schedule. A push to a branch the project does not follow no longer starts it again. A deploy by hand always runs.
+- **One list of deploys.** The stack page > **Deploys** shows who or what started each deploy (a push, a schedule, by hand, the older address) with its log, also on the pages of the other stacks of the same repository. The second table holds only what is not in that list.
+- **Git sync is no longer offered for a new scheduled task**: the schedule of *Automatic deploy* does it, with the check and going back. Git sync schedules you have go on working, and no longer deploy again a commit that failed and went back.
+- The webhook address of earlier versions goes on working and starts the project's deploy recipe, also when the recipe is in the top folder and the compose file in a subfolder.
+
+### Fixed
+- **After a failed check DockGate knew the wrong version.** A deploy whose containers started and whose site did not answer went back, but the project stayed recorded at the newer commit, so an update was not offered.
+
+---
+
 ## [2.93.166] - 2026-12-20
 
 ### Changed

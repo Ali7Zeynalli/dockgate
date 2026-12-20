@@ -253,7 +253,7 @@ Jobs DockGate runs by itself on a server.
 | **Prune unused data** | Removes the things you tick: unused images, stopped containers, unused networks. Unused volumes are never pruned |
 | **Back up a volume** | Saves the volume as a `.tar.gz` in a folder on the server and keeps the newest *N* copies (1-365, default 7) |
 | **Back up a database** | A PostgreSQL container's database (or all of them and the users, `pg_dumpall`) - the same backup as Databases > Backups, kept where those are (DockGate's data folder for this machine, `/var/backups/dockgate/postgres` on an SSH server), so it is restored from there. Keeps the newest *N* of that database. The container must be running when the task runs |
-| **Sync Git stacks** | Pulls the chosen Git stacks (or every DockGate-managed Git stack on the server) and redeploys, only when there is a new commit |
+| **Sync Git stacks** | Only for tasks made before 2.93.167: pulls the chosen Git stacks (or every DockGate-managed Git stack on the server) and redeploys, only when there is a new commit. For a new one use the project's [Automatic deploy](compose.md#automatic-deploy) > **On a schedule** |
 
 **How often:** every hour (at a minute), every day or every week, at a time in `HH:MM`. Times are in UTC unless a timezone is set in **Settings > General > Timezone**.
 

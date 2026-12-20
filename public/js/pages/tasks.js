@@ -405,7 +405,7 @@ Router.register('tasks', async (content, params = {}) => {
           <div class="ui-field" style="margin-top:8px"><span class="ui-label">Servers <span class="ui-sub">- the same folder on each, one after another</span></span>${st.servers.map(s => `<label style="display:flex;gap:6px;align-items:center;font-weight:400"><input type="checkbox" data-srv="${esc(s.id)}" ${servers.includes(s.id) ? 'checked' : ''}> ${esc(s.name || s.host)} <span class="ui-sub">${esc(s.host || '')}</span></label>`).join('')}
             <label style="display:flex;gap:6px;align-items:center;font-weight:400;margin-top:4px"><input type="checkbox" id="rc-cs" ${set.continueServers ? 'checked' : ''}> Go on with the next server when one fails (otherwise stop)</label></div>
           <label style="display:flex;gap:6px;align-items:center;font-weight:400"><input type="checkbox" id="rc-sch" ${r.schedule ? 'checked' : ''}> Run on a schedule</label>
-          <div data-sp style="${r.schedule ? '' : 'display:none'}">${SchedulePicker.html(r.schedule || '30 3 * * *')}</div>
+          <div data-sp style="${r.schedule ? '' : 'display:none'}">${SchedulePicker.html(r.schedule || '30 3 * * *', { minutes: true })}${st.project || set.onlyNew ? `<label style="display:flex;gap:6px;align-items:center;font-weight:400;margin-top:6px"><input type="checkbox" id="rc-new" ${set.onlyNew ? 'checked' : ''}> Only when there is a new commit <span class="ui-sub">(with the step Update from Git and start the project)</span></label>` : ''}</div>
           <div class="ui-field" style="margin-top:8px"><span class="ui-label">Alerts (Settings > Notifications channels)</span>
             <label style="display:flex;gap:6px;align-items:center;font-weight:400"><input type="checkbox" id="rc-nf" ${set.notify && set.notify.fail === false ? '' : 'checked'}> When a deploy fails</label>
             <label style="display:flex;gap:6px;align-items:center;font-weight:400"><input type="checkbox" id="rc-no" ${set.notify && set.notify.ok ? 'checked' : ''}> When a deploy works</label></div>
@@ -436,7 +436,8 @@ Router.register('tasks', async (content, params = {}) => {
           onFail: [...ov.querySelectorAll('[data-steps="fail"] [data-step]')].map(readStep),
           schedule: ov.querySelector('#rc-sch').checked ? ov._sp.value() : null,
           hookBranch: rec ? rec.hookBranch : null,
-          settings: { servers: [...ov.querySelectorAll('[data-srv]:checked')].map(x => x.dataset.srv), continueServers: ov.querySelector('#rc-cs').checked, notify: { fail: ov.querySelector('#rc-nf').checked, ok: ov.querySelector('#rc-no').checked }, timeoutMin: Number(ov.querySelector('#rc-t').value) },
+          settings: { servers: [...ov.querySelectorAll('[data-srv]:checked')].map(x => x.dataset.srv), continueServers: ov.querySelector('#rc-cs').checked, notify: { fail: ov.querySelector('#rc-nf').checked, ok: ov.querySelector('#rc-no').checked }, timeoutMin: Number(ov.querySelector('#rc-t').value),
+            onlyNew: ov.querySelector('#rc-sch').checked && !!ov.querySelector('#rc-new')?.checked },
         };
         if (!data.settings.servers.length) data.settings.servers = [srv.id];
         if (rec) await API.put(`/tasks/recipes/${rec.id}`, data); else await API.post('/tasks/recipes', data);

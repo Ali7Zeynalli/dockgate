@@ -449,97 +449,33 @@ Router.register('compose', async (content, params = {}) => {
       body.innerHTML = `<div class="card" style="padding:14px 16px"><div id="cp-files"></div><div style="margin-top:10px;display:flex;gap:6px">${UI.btn('Edit YAML', `data-edit="${n}"`)} ${wd ? UI.btn('Open folder in Files', `data-openfolder="${escapeHtml(wd)}"`) : ''} ${UI.btn('Terminal in this folder', `data-term="${n}" data-cwd="${escapeHtml(wd)}"`)}</div></div>`;
       openProjectFiles(name, body.querySelector('#cp-files'));
     } else if (tab === 'deploys') {
-      body.innerHTML = '<div class="card" style="padding:14px 16px"><div style="font-weight:600;margin-bottom:8px">Compose deploys</div><div id="cp-hist"></div></div><div class="card" style="padding:14px 16px;margin-top:12px"><div style="font-weight:600;margin-bottom:8px">Recipe and task runs</div><div id="cp-runs" class="ui-sub">Loading...</div></div>';
-      await openDeployHistory(name, body.querySelector('#cp-hist'));
-      const runsEl = body.querySelector('#cp-runs');
-      if (!wd) runsEl.textContent = 'The folder of this stack is not known.';
-      else {
-        try {
-          const runs = ((await API.get(`/tasks/runs?dir=${encodeURIComponent(wd)}&limit=20`)).runs || []);
-          const st = { ok: ['ok', 'ok'], failed: ['bad', 'failed'], running: ['info', 'running'], cancelled: ['warn', 'cancelled'], timeout: ['warn', 'time limit'] };
-          runsEl.className = '';
-          runsEl.innerHTML = runs.length ? UI.table([{ label: 'When' }, { label: 'What' }, { label: 'Started by' }, { label: 'Result' }, { label: '', align: 'right' }], runs.map(r => ({ cells: [
-            formatTime(new Date(r.started_at || r.startedAt).toISOString()), `${escapeHtml(r.name || '')}<div class="ui-sub">${r.kind === 'recipe' ? 'recipe' : 'task'}</div>`, escapeHtml(r.trigger || 'manual'),
-            UI.pill(...(st[r.status] || ['', r.status])), UI.btn('Log', `data-cp-runlog="${r.id}"`, 'btn-xs'),
-          ] })), { minWidth: 0 }) : '<div class="ui-sub">No recipe or task runs for this folder yet. Set up a deploy recipe under <b>Automation</b>.</div>';
-          runsEl.querySelectorAll('[data-cp-runlog]').forEach(b => b.onclick = () => Router.navigate('deploy', { tab: 'tasks', dir: wd, view: 'runs', run: b.dataset.cpRunlog }));
-        } catch (e) { runsEl.textContent = e.message; }
+      body.innerHTML = '<div class="card" style="padding:14px 16px"><div style="font-weight:600;margin-bottom:8px">Deploys</div><div id="cp-hist"></div></div><div id="cp-runs"></div>';
+      const listed = await openDeployHistory(name, body.querySelector('#cp-hist'), wd) || [];
+      if (stale() || !wd) return;
+      // what is not a deploy of the list above: a run that goes on now, and the tasks and other recipes of the folder
+      let runs = [];
+      try { runs = (await API.get(`/tasks/runs?dir=${encodeURIComponent(wd)}&limit=20`)).runs || []; } catch (e) { body.querySelector('#cp-runs').innerHTML = `<div class="ui-sub" style="margin-top:12px">The task runs of the folder could not be read: ${escapeHtml(e.message)}</div>`; return; }
+      if (stale()) return;
+      const known = new Set(listed.map(d => AutoDeploy.details(d).run).filter(Boolean));
+      runs = runs.filter(r => !known.has(r.id));
+      if (runs.length) {
+        const st = { ok: ['ok', 'ok'], failed: ['bad', 'failed'], running: ['info', 'running'], cancelled: ['warn', 'cancelled'], timeout: ['warn', 'time limit'] };
+        body.querySelector('#cp-runs').innerHTML = `<div style="margin-top:12px">${card('Other runs in this folder', UI.table([{ label: 'When' }, { label: 'What' }, { label: 'Started by' }, { label: 'Result' }, { label: '', align: 'right' }], runs.map(r => ({ cells: [
+          formatTime(new Date(r.started_at || r.startedAt).toISOString()), `${escapeHtml(r.name || '')}<div class="ui-sub">${r.kind === 'recipe' ? 'recipe' : 'task'}</div>`, escapeHtml(AutoDeploy.startedBy({ details: JSON.stringify({ trigger: r.trigger }) })),
+          UI.pill(...(st[r.status] || ['', r.status])), UI.btn('Log', `data-dep-log="${r.id}" data-dep-dir="${escapeHtml(wd)}"`),
+        ] })), { minWidth: 0 }))}</div>`;
+        wireDeployLogs(body.querySelector('#cp-runs'));
       }
     } else if (tab === 'automation') {
       body.innerHTML = '<div class="ui-sub">Loading...</div>';
-      // the recipes of this stack's folder, and those at the top of its project (a repository with several stacks)
-      const recipesOf = async () => {
-        const here = await API.get(`/tasks/recipes?dir=${encodeURIComponent(wd)}`), proj = here.project || null;
-        const top = proj && proj.dir !== wd ? (await API.get(`/tasks/recipes?dir=${encodeURIComponent(proj.dir)}`)).recipes : [];
-        return { recipes: [...top, ...here.recipes], proj };
-      };
-      const [sch, found] = await Promise.all([
-        API.get('/schedules').then(r => (r.schedules || []).filter(x => x.kind === 'git_sync' && (x.server_id || 'local') === (srv.id || 'local'))).catch(() => []),
-        wd ? recipesOf().catch(() => ({ recipes: [], proj: null })) : Promise.resolve({ recipes: null, proj: null }),
-      ]);
+      let auto;
+      try { auto = await API.get(`/compose/${enc}/auto-deploy${wd ? `?dir=${encodeURIComponent(wd)}` : ''}`); } catch (e) { if (!stale()) body.innerHTML = UI.errorState(e); return; }
       if (stale()) return;
-      const { recipes: rec, proj } = found, together = proj && proj.stacks.length > 1 ? proj.stacks : null;
-      const whole = together ? `<div class="ui-sub" style="margin-top:6px">This stack is part of <b>${escapeHtml(proj.name)}</b>. Auto-deploy updates the repository and starts all of its stacks: ${together.map(escapeHtml).join(', ')}.</div>` : '';
-      // signed (Phase 4): the URL without the secret; the secret goes into the provider's "Secret" field, never the URL
-      const hook = managed && git.webhookSecret ? `${location.origin}/api/compose/webhook/${enc}` : '';
-      const hooked = (rec || []).find(r => r.hook);
-      body.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px">
-        ${card('Deploy recipe', rec == null ? '<div class="ui-sub">The folder of this stack is not known.</div>'
-          : rec.length ? `${rec.map(r => `<div style="display:flex;gap:8px;align-items:center;padding:4px 0"><b style="flex:1">${escapeHtml(r.name)}</b><span class="ui-sub">${(r.steps || []).length} step(s)${r.hook ? ', webhook' : ''}${r.schedule ? ', scheduled' : ''}</span>${UI.btn('Deploy', `data-cp-rrun="${r.id}"`, 'btn-xs btn-primary')}</div>`).join('')}<div class="ui-sub" style="margin-top:6px">Steps, checks, going back when a deploy fails, a webhook for GitHub / GitLab / Bitbucket, a schedule.</div><div style="margin-top:8px">${UI.btn('Edit in Tasks', 'data-cp-tasks')}</div>`
-          : `<div class="ui-sub">One way to deploy this stack, by hand, on every push or on a schedule: ${isGit ? 'Git pull -> ' : ''}docker compose up --build${isGit ? ' -> if it fails, back to the commit before' : ''}. Add a URL check and more steps in Tasks.</div>${whole}<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${UI.btn(isGit ? 'Set up auto-deploy' : 'Set up a deploy recipe', 'data-cp-quick', 'btn-primary')} ${UI.btn('Open Tasks', 'data-cp-tasks')}</div>`)}
-        ${card('Deploy on every push', hooked ? `<div class="ui-sub">The recipe <b>${escapeHtml(hooked.name)}</b> deploys on every push${hooked.hookBranch ? ` to <b>${escapeHtml(hooked.hookBranch)}</b>` : ''} - with its checks and going back on failure.</div><div style="margin-top:8px">${UI.btn('Webhook URL and secret...', `data-cp-hookinfo="${hooked.id}"`)}</div>${hook ? '<div class="ui-sub" style="margin-top:8px">The older stack webhook also still works, if the repository uses it; use one of them, not both.</div>' : ''}`
-          : hook ? `<div class="ui-sub"><b>Simple webhook</b> of a stack cloned by DockGate: a push to <b>${escapeHtml(git.branch || 'the branch')}</b> pulls and redeploys, with no checks. For checks and going back on failure, set up a recipe (left) and use its webhook instead.</div>
-            <div class="ui-sub" style="margin-top:6px"><b>GitHub / Gitea:</b> the secret below, event <i>push</i> (content type JSON or form). <b>GitLab:</b> the secret as token. <b>Bitbucket:</b> the secret. <b>CI:</b> <span class="td-mono">Authorization: Bearer &lt;secret&gt;</span>. Only pushes to <b>${escapeHtml(git.branch || 'the branch')}</b> deploy.</div>
-            <label class="ui-field" style="margin-top:6px"><span class="ui-label">URL</span><input class="input td-mono" readonly data-cp-ro value="${escapeHtml(hook)}"></label>
-            <label class="ui-field"><span class="ui-label">Secret</span><input class="input td-mono" readonly data-cp-ro value="${escapeHtml(git.webhookSecret)}"></label>
-            <div style="margin-top:4px">${UI.btn('New secret...', 'data-cp-newsecret', 'btn-xs')}</div>
-            <div class="ui-sub">An older setup with <span class="td-mono">?key=</span> in the URL still works for now, but sends the secret in the URL (it lands in logs) - change it to the signed setup.</div>`
-          : isGit ? `<div class="ui-sub">Set up a deploy recipe (left), then turn on its webhook - it works with GitHub, GitLab, Bitbucket and CI.</div>`
-          : `<div class="ui-sub">Connect the stack to Git first.</div><div style="margin-top:8px">${UI.btn('Connect to Git...', `data-git-connect="${n}"`, 'btn-primary')}</div>`)}
-        ${card('On a schedule', `${(rec || []).filter(r => r.schedule).map(r => `<div style="display:flex;gap:8px;padding:3px 0"><b style="flex:1">${escapeHtml(r.name)}</b><span class="ui-sub td-mono">${escapeHtml(r.schedule)}</span></div>`).join('')}${sch.length ? sch.map(x => `<div style="display:flex;gap:8px;padding:3px 0"><b style="flex:1">${escapeHtml(x.name || 'Git sync')}</b><span class="ui-sub">${x.enabled ? 'on' : 'off'}</span></div>`).join('') : ''}${!sch.length && !(rec || []).some(r => r.schedule) ? '<div class="ui-sub">Nothing scheduled.</div>' : ''}<div class="ui-sub" style="margin-top:6px">A recipe can run on a schedule (Tasks); a <b>Git sync schedule</b> redeploys Git stacks cloned by DockGate when their branch has a new commit.</div><div style="margin-top:8px">${UI.btn('Open Schedules', 'data-cp-sched')}</div>`)}
+      body.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px;align-items:start">
+        ${card('Automatic deploy', AutoDeploy.cardHtml(auto, { isGit, connect: UI.btn('Connect to Git...', `data-git-connect="${n}"`) }))}
         ${card('Scaling & health', `<div class="ui-sub">Replicas with one click, auto-heal, Auto Scaling and updates without downtime - without Swarm.</div><div style="margin-top:8px">${UI.btn('Scaling & health...', `data-scaling="${n}"`)}</div>`)}
       </div>`;
-      body.querySelector('[data-cp-quick]')?.addEventListener('click', async (e) => {
-        const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Setting up...';
-        try {
-          let gitRemote = isGit;
-          if (!proj) try { const i = await API.get(`/tasks/discover?dir=${encodeURIComponent(wd)}`); gitRemote = !!(i.git && i.git.remote); } catch (er) { throw new Error(`DockGate can not read the folder ${wd}: ${er.message}`); }
-          // deployed from Git by DockGate: the whole project, through Update from Git; else the plain steps of the folder
-          const steps = proj ? [{ type: 'project_deploy' }] : [...(gitRemote ? [{ type: 'git_pull' }] : []), { type: 'compose_up', build: true }];
-          const onFail = proj ? [{ type: 'project_back' }] : gitRemote ? [{ type: 'git_back' }, { type: 'compose_up', build: true }] : [];
-          if (proj) gitRemote = true;
-          const r = await API.post('/tasks/recipes', { dir: proj ? proj.dir : wd, name: 'Deploy', steps, onFail, settings: { notify: { fail: true } } });
-          if (gitRemote) await API.post(`/tasks/recipes/${r.id}/hook`, {});
-          showToast(gitRemote ? 'Auto-deploy set up - add the webhook to the repository' : 'Deploy recipe set up', 'success');
-          await render();
-          if (gitRemote) hookInfo(r.id);
-        } catch (er) { showToast(er.message, 'error', 9000); btn.disabled = false; btn.textContent = isGit ? 'Set up auto-deploy' : 'Set up a deploy recipe'; }
-      });
-      const hookInfo = async (id) => {
-        try {
-          const h = await API.get(`/tasks/recipes/${id}/hook`);
-          const url = `${location.origin}/api/hooks/deploy/${h.hookId}`;
-          const local = /^(localhost|127\.|0\.0\.0\.0|::1|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname);
-          const hm = showModal('Webhook for this stack', `<div class="ui-sub">Add it to the repository. <b>GitHub:</b> Settings > Webhooks > Add webhook, content type <span class="td-mono">application/json</span>, the secret below, event <i>push</i>. <b>GitLab:</b> Settings > Webhooks, the secret as token. <b>Bitbucket:</b> Repository settings > Webhooks, the secret. From CI: <span class="td-mono">Authorization: Bearer &lt;secret&gt;</span>.</div>
-            ${local ? `<div class="insight-card" style="margin-top:8px"><div>DockGate is open at <span class="td-mono">${escapeHtml(location.host)}</span>, which GitHub can not reach. Use DockGate's public HTTPS address in the URL.</div></div>` : ''}
-            <label class="ui-field" style="margin-top:8px"><span class="ui-label">URL</span><input class="input td-mono" readonly value="${escapeHtml(url)}"></label>
-            <label class="ui-field"><span class="ui-label">Secret</span><input class="input td-mono" readonly value="${escapeHtml(h.secret)}"></label>
-            <div class="ui-sub">More (branches, the result on the commit, CI snippets): the recipe's <b>Webhook / CI...</b> in Tasks.</div>`, [{ label: 'Close' }]);
-          hm.overlay.querySelectorAll('input[readonly]').forEach(i => i.onclick = () => { i.select(); navigator.clipboard?.writeText(i.value).then(() => showToast('Copied')); });
-        } catch (er) { showToast(er.message, 'error'); }
-      };
-      body.querySelectorAll('[data-cp-hookinfo]').forEach(b => b.onclick = () => hookInfo(b.dataset.cpHookinfo));
-      body.querySelectorAll('[data-cp-rrun]').forEach(b => b.onclick = async () => {
-        try { const r = await API.post(`/tasks/recipes/${b.dataset.cpRrun}/run`, {}); showToast('Deploy started', 'success'); Router.navigate('deploy', { tab: 'tasks', dir: (rec.find(x => String(x.id) === b.dataset.cpRrun) || { dir: wd }).dir, view: 'runs', run: r.run || r.id }); }
-        catch (er) { if (er.status === 409 || /runs already|running/i.test(er.message)) showToast('A deploy of this recipe runs already - see Tasks', 'warning', 8000); else showToast(er.message, 'error', 9000); }
-      });
-      body.querySelectorAll('[data-cp-ro]').forEach(i => i.addEventListener('click', () => { i.select(); navigator.clipboard?.writeText(i.value).then(() => showToast('Copied')); }));
-      body.querySelector('[data-cp-newsecret]')?.addEventListener('click', () => showConfirm('New webhook secret', 'The current secret stops working at once - also an old <span class="td-mono">?key=</span> URL. Put the new secret into the repository\'s webhook.', async () => {
-        try { await API.post(`/compose/${enc}/webhook-secret`); showToast('New secret made - update the repository\'s webhook', 'success'); await render(); }
-        catch (er) { showToast(er.message, 'error'); }
-      }, true));
-      body.querySelector('[data-cp-tasks]')?.addEventListener('click', () => Router.navigate('deploy', { tab: 'tasks', dir: rec && rec.length ? rec[0].dir : proj ? proj.dir : wd, view: 'recipes' }));
-      body.querySelector('[data-cp-sched]')?.addEventListener('click', () => Router.navigate('srv-automation', { tab: 'schedules' }));
+      AutoDeploy.bind(body, { name, dir: wd, state: auto, isGit, render });
     } else if (tab === 'settings') {
       body.innerHTML = UI.settings([
         { label: 'Compose file', desc: 'Edit docker-compose.yml and redeploy.', action: UI.btn('Edit YAML', `data-edit="${n}"`) },
@@ -1764,29 +1700,34 @@ Router.register('compose', async (content, params = {}) => {
 
   // Deploy history: every deploy of the stack with the compose files it used. "Changes" compares a deploy with
   // the one before it; "Redeploy this" puts its files back and runs `up -d` (volumes untouched).
-  async function openDeployHistory(project, target) {
+  const wireDeployLogs = (el) => el.querySelectorAll('[data-dep-log]').forEach(b => b.addEventListener('click', () => Router.navigate('deploy', { tab: 'tasks', dir: b.dataset.depDir, view: 'runs', run: b.dataset.depLog })));
+  // -> the deploys it lists. dir: the stack's folder, where the runs of older entries are.
+  async function openDeployHistory(project, target, dir = '') {
     let rows = [];
     try { rows = (await API.get(`/compose/${encodeURIComponent(project)}/deploys`)).deploys || []; }
     catch (e) { showToast(e.message, 'error'); return; }
     const when = (ms) => (ms ? formatTime(new Date(ms).toISOString()) : '-'); // stored in milliseconds
-    const kindLabel = { recipe: 'deploy recipe', scale: 'replicas', 'scale-reset': 'back to the files', editor: 'editor', redeploy: 'earlier version', up: 'Up', rebuild: 'rebuild', deploy: 'deploy', 'image update': 'image update', 'image rollback': 'image roll back' };
-    const detailText = (d) => { try { const x = JSON.parse(d.details || 'null'); return x && x.recipe ? `<div class="ui-sub">${escapeHtml(x.recipe)}, ${escapeHtml(x.trigger || 'manual')}${x.run ? `, run ${escapeHtml(String(x.run))}` : ''}</div>` : x && x.service ? `<div class="ui-sub">${escapeHtml(x.service)}: ${escapeHtml(x.from || '?')} -> ${escapeHtml(x.to || '?')}</div>` : ''; } catch (e) { return ''; } };
+    const kindLabel = { recipe: 'deploy recipe', 'scheduled sync': 'deploy', scale: 'replicas', 'scale-reset': 'back to the files', editor: 'editor', redeploy: 'earlier version', up: 'Up', rebuild: 'rebuild', deploy: 'deploy', 'image update': 'image update', 'image rollback': 'image roll back' };
+    const detailText = (d) => { try { const x = JSON.parse(d.details || 'null'); return x && x.recipe ? `<div class="ui-sub">${escapeHtml(x.recipe)}</div>` : x && x.service ? `<div class="ui-sub">${escapeHtml(x.service)}: ${escapeHtml(x.from || '?')} -> ${escapeHtml(x.to || '?')}</div>` : ''; } catch (e) { return ''; } };
     const srcText = (d) => d.source === 'git' ? `git${d.git_commit ? ` <span class="td-mono">${escapeHtml(d.git_commit.slice(0, 7))}</span>` : ''}` : escapeHtml(d.source || '');
+    const run = (d) => { const x = AutoDeploy.details(d), at = x.dir || dir; return x.run && at ? UI.btn('Log', `data-dep-log="${escapeHtml(String(x.run))}" data-dep-dir="${escapeHtml(at)}"`) : ''; };
     const withFiles = rows.filter(d => d.has_files);
     const current = withFiles[0];
-    const body = rows.length ? UI.table([{ label: 'When' }, { label: 'How' }, { label: 'Result' }, { label: '', align: 'right' }], rows.map((d, i) => {
+    const body = rows.length ? UI.table([{ label: 'When' }, { label: 'How' }, { label: 'Started by' }, { label: 'Result' }, { label: '', align: 'right' }], rows.map((d, i) => {
       const prev = withFiles.find(x => x.id < d.id);
       const same = current && d.files_hash && d.files_hash === current.files_hash;
       return { cells: [
         `${when(d.finished_at || d.started_at)}${d.id === (current && current.id) ? '<div class="ui-sub">files in use now</div>' : ''}`,
         `${escapeHtml(kindLabel[d.kind] || d.kind || 'deploy')}${d.source && d.source !== d.kind ? `, ${srcText(d)}` : ''}${detailText(d)}`,
+        escapeHtml(AutoDeploy.startedBy(d)),
         d.status === 'done' ? UI.pill('ok', 'deployed') : `${UI.pill('bad', 'failed')}${d.error ? `<div class="ui-sub" title="${escapeHtml(d.error)}" style="max-width:420px;white-space:normal;word-break:break-word">${escapeHtml(d.error.slice(0, 240))}</div>` : ''}`,
-        `${d.has_files && prev ? UI.btn('Changes', `data-hdiff="${d.id}" data-hprev="${prev.id}"`) : ''} ${d.has_files && !same ? UI.btn('Redeploy this...', `data-hredeploy="${d.id}"`) : ''}`,
+        `${run(d)} ${d.has_files && prev ? UI.btn('Changes', `data-hdiff="${d.id}" data-hprev="${prev.id}"`) : ''} ${d.has_files && !same ? UI.btn('Redeploy this...', `data-hredeploy="${d.id}"`) : ''}`,
       ] };
     }), { minWidth: 0 }) : '<p class="text-sm text-muted">No deploys recorded yet. From now on every deploy of this stack is listed here with the compose files it used.</p>';
     const histBody = `<p class="text-sm text-muted" style="margin:0 0 10px">The last 20 deploys on this server. Redeploying an older one restores its compose files and runs <span class="td-mono">up -d</span>; volumes are not touched.</p>${body}`;
     const m = target ? (target.innerHTML = histBody, { overlay: target, close() {} }) : showModal(`Deploys of ${project}`, histBody, [{ label: 'Close', className: 'btn btn-secondary' }]);
     if (!target) m.overlay.querySelector('.modal')?.classList.add('ui-modal-wide');
+    wireDeployLogs(m.overlay);
     m.overlay.querySelectorAll('[data-hdiff]').forEach(b => b.addEventListener('click', async () => {
       try {
         const [a, c] = await Promise.all([API.get(`/compose/${encodeURIComponent(project)}/deploys/${b.dataset.hprev}`), API.get(`/compose/${encodeURIComponent(project)}/deploys/${b.dataset.hdiff}`)]);
@@ -1808,6 +1749,7 @@ Router.register('compose', async (content, params = {}) => {
         },
       });
     }));
+    return rows;
   }
 
   function openDeployLog(jobId, project) {

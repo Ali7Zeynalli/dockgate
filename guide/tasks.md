@@ -104,7 +104,7 @@ A recipe is the steps of a deploy, in order; the first step that fails stops it.
 - Each step can run as **root** (sudo -n). Each has the recipe's time limit.
 - **Start from the usual recipe** fills in, for a project DockGate deployed from Git: *Update from Git and start the project* -> if it fails, back to the version before. For any other folder, or when it has a deploy task of its own: Git pull -> your `make deploy` / `just deploy` / `deploy.sh` (or docker compose up) -> on an SSH server, check a URL (add one yourself on the local server) -> if it fails, back to the commit before.
 - **Servers:** tick several SSH servers and the recipe runs on each, one after another, in the same folder; it stops at the first server that fails unless you choose to go on. The folder's **Env & secrets** set on the recipe's server are given on every server; values set for that folder on another server win there.
-- **Schedule:** a time of day, days of the week... (server time of DockGate's Settings timezone).
+- **Schedule:** every few minutes, a time of day, days of the week... (server time of DockGate's Settings timezone). With the step **Update from Git and start the project** there is also **Only when there is a new commit**: DockGate asks the repository first and starts nothing when it has nothing new, or when that commit failed here before.
 - **Alerts:** when a deploy fails (on by default) and when it works - through the channels of Settings > Notifications.
 - While a recipe runs, **Uptime alerts of that server stay quiet**, as during Compose deploys.
 
@@ -171,9 +171,9 @@ The **Git pull** step needs a Git checkout. A folder that was uploaded as files 
 
 Starting files for a folder that has none: a **Makefile** (help, pull, build, up, deploy, logs, ps, down), a **deploy.sh** (pull, build, up, health check, roll back on failure) and a **justfile**. A file that exists is not overwritten unless you say so; edit it afterwards in Files.
 
-## Compose Git webhook
+## The webhook address of earlier versions
 
-The stack's **simple webhook** of a Compose project deployed from Git (the stack's page > Automation) is checked like a recipe's: the secret in the provider's secret field (signed), only pushes to the stack's branch, a redelivery deploys once, **New secret...** replaces it. An old `?key=` URL still works but is deprecated.
+A Compose project deployed from Git also has an address of its own (`/api/compose/webhook/<project>`; the stack's page > Automation > *Older ways that still work*). It is checked like a recipe's and starts the project's recipe. See [Automatic deploy](compose.md#automatic-deploy).
 
 ## Troubleshooting
 
@@ -191,5 +191,7 @@ The stack's **simple webhook** of a Compose project deployed from Git (the stack
 | Webhook: nothing arrives | DockGate is not reachable from the internet | Use its public HTTPS address |
 | Webhook: *skipped - branch dev* | Branch filter | Change **Only these branches** |
 | Webhook: *commit ... was deployed less than 2 minutes ago* | The same commit came again | Wait, deploy by hand, or from CI send `"force": true` |
+| Webhook: *commit ... is deployed already* | The project runs that commit: a schedule or another webhook was first | Nothing to do; **Deploy** by hand starts it again |
+| Webhook: *branch ... - this project follows ...* | A push to a branch the project is not deployed from | Change the branch in **Update from Git**, if that is the one you want |
 | Webhook: 429 *too many wrong signatures* | 20 wrong signatures from that address in 10 minutes | Fix the secret; the address is let in again after 15 minutes |
 | *Kamal rollback needs the version* | Rollback without a version | Pick one in the Rollback dialog |
