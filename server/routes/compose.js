@@ -391,6 +391,25 @@ async function annotateImageUpdates(list) {
   return list;
 }
 
+/**
+ * Sets the group of the rows of one server. server: the SSH server to ask where the checkouts of stacks without a Git
+ * record are; undefined: not asked, null: this host.
+ */
+async function groupStacks(serverId, rows, server = undefined) {
+  const PG = require('../project-groups');
+  try {
+    const checkouts = checkoutsOf(serverId);
+    const dirOf = (p) => { const f = validateProjectName(p.name) ? projectFolder(p.name) : null; return (f && f.serverId === serverId && f.dir) || p.workingDir || ''; };
+    const aroundOf = (dir) => checkoutIn(checkouts, dir);
+    const unknown = rows.map(dirOf).filter(d => d && !aroundOf(d));
+    const roots = server === undefined || unknown.length < 2 ? new Map()
+      : await PG.checkoutRoots(serverId, unknown, { run: server ? (cmd) => remoteCompose.execRemote(server, cmd) : null });
+    PG.groupRows(rows, { aroundOf, dirOf, planOf: (owner) => stacksOfProject(owner).map(s => s.name), rootOf: (dir) => roots.get(noSlash(dir)) || '' });
+  } catch (e) { console.warn('[project-groups]', e.message); } // the list is shown without projects of several stacks
+  return rows;
+}
+router._forgetCheckouts = () => require('../project-groups').forget();
+
 router.get('/', async (req, res) => {
   try {
     const list = await annotateImageUpdates(await dockerService.listComposeProjects());
@@ -486,6 +505,9 @@ router.get('/', async (req, res) => {
     // Where each project's files live and where Move files can take them (Deploy Phase 2b)
     for (const p of list) { if (validateProjectName(p.name)) p.filesLive = filesLiveOf(p.name); }
 
+    // One project per repository: the stacks of one checkout carry the same group (project-groups.js)
+    await groupStacks(activeId || 'local', list, remoteCompose.getActiveRemoteServer());
+
     // Deploy Phase 2c-1: the projects table follows the records; ?server=all adds the other servers' projects (from
     // their records - no container state, the page offers to switch to that server)
     let rows = [];
@@ -503,6 +525,9 @@ router.get('/', async (req, res) => {
           remote: r.mode === 'remote', deploySource: r.source || 'folder', isGit: !!r.repo_url, gitInfo: r.repo_url ? { repoUrl: r.repo_url, branch: r.branch || '', deployedCommit: String(r.deployed_commit || '').slice(0, 7) } : undefined,
           filesLive: { place: r.place, remote: r.mode === 'remote', folder: r.place === 'dockgate' && r.local_dir ? r.local_dir : r.folder, ...(r.mirror_root ? { serverFolder: r.mirror_root } : {}), move: null } });
       }
+      // theirs too, from the records alone: a server that is not the one in use is not asked
+      const others = list.filter(p => p.otherServer && !p.locked);
+      for (const sid of new Set(others.map(p => p.otherServer.id))) await groupStacks(sid, others.filter(p => p.otherServer.id === sid));
     }
 
     res.json(list);
@@ -978,7 +1003,8 @@ async function startComposeActionJob(req, res, action, label) {
     try {
       setStep(job, 'action', 'running'); job.phase = label; jobLog(job, `$ docker compose ${action.join(' ')}`);
       await execComposeAction(projectName, action, stream, { mirror: choice });
-      if (composeVerb(action) === 'up') await markStarted(projectName); // Up / Rebuild started the checkout's commit
+      // Up / Rebuild started the checkout's commit - of a project with several stacks only this one runs it
+      if (composeVerb(action) === 'up' && planStacks(projectName).length < 2) await markStarted(projectName);
       setStep(job, 'action', 'done'); job.phase = 'done'; job.status = 'done'; jobLog(job, '✓ Done'); job.finishedAt = Date.now();
       logAction({ sourceIp: reqIp, server: dockerService.isLocalActive() ? 'local' : dockerService.getActiveServerId(), resourceId: projectName, resourceType: 'compose', resourceName: projectName, action: label });
     } catch (err) {
@@ -987,6 +1013,55 @@ async function startComposeActionJob(req, res, action, label) {
   })();
   res.json({ jobId: job.id, project: projectName });
 }
+
+/**
+ * Up / Down / Restart of several stacks as one job - the buttons of a project with several stacks. body.stacks: the names
+ * the person saw, in order (Down goes backwards). A stack that fails does not hold up the others; the job says which.
+ * :project - the name with the Git record, else the first stack.
+ */
+const STACKS_ACTIONS = { up: ['up', '-d'], down: ['down'], restart: ['restart'] };
+const MAX_STACKS = 50;
+router.post('/:project/stacks/:action', async (req, res) => {
+  let job = null;
+  try {
+    const project = req.params.project, verb = req.params.action, { stacks, mirror: choice } = req.body || {};
+    if (!validateProjectName(project)) return res.status(400).json({ error: 'Invalid project name' });
+    if (!Object.hasOwn(STACKS_ACTIONS, verb)) return res.status(400).json({ error: 'Unknown action' });
+    if (!Array.isArray(stacks) || !stacks.length || stacks.length > MAX_STACKS || !stacks.every(n => typeof n === 'string' && validateProjectName(n))) return res.status(400).json({ error: 'Which stacks?' });
+    const sid = dockerService.getActiveServerId() || 'local';
+    const elsewhere = [project, ...stacks].find(n => { const f = projectFolder(n); return f && f.serverId !== sid; });
+    if (elsewhere) return res.status(400).json({ error: `${elsewhere} is on another server - switch to it first` });
+    if (projectBusy(project)) return res.status(409).json({ error: `A job for ${project} is running - wait for it to finish` });
+    const action = STACKS_ACTIONS[verb], names = [...new Set(stacks)];
+    if (verb === 'down') names.reverse();
+    if (MIRROR_VERBS.has(verb)) for (const n of names) await mirrorPrecheck(n, choice);
+    gcDeployJobs();
+    job = { id: crypto.randomBytes(8).toString('hex'), project, kind: verb, status: 'running', phase: verb, log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null,
+      steps: names.map(n => ({ id: n, label: n, status: 'pending' })), details: { trigger: 'manual', by: req.userId || null, whole: true }, sourceIp: req.ip,
+      _recorded: verb !== 'up' }; // the deploy history lists what was started, not a Down
+    deployJobs.set(job.id, job);
+    res.json({ jobId: job.id, project });
+    const failed = [];
+    for (const n of names) {
+      if (verb !== 'down' && require('../swarm-stacks').stackOfProject(n)) { setStep(job, n, 'skipped'); jobLog(job, `${n}: runs on Swarm - manage it in Swarm > Stacks\n`); continue; }
+      setStep(job, n, 'running'); jobLog(job, `\n$ [${n}] docker compose ${action.join(' ')}`);
+      try {
+        if (verb === 'down') await require('../compose-scale').pauseKeep(sid, n); // "stop it": Keep running must not make it again
+        await dockerService.withServer(sid, () => execComposeAction(n, action, (c) => jobStream(job, c), { mirror: choice }));
+        setStep(job, n, 'done');
+      } catch (e) { failed.push(n); setStep(job, n, 'failed'); jobLog(job, `✗ ${n}: ${String(e.stderr || e.message || 'failed')}`); }
+    }
+    const started = new Set(job.steps.filter(s => s.status === 'done').map(s => s.id));
+    if (verb === 'up' && !failed.length && stacksOfProject(project).every(s => started.has(s.name))) await dockerService.withServer(sid, () => markStarted(project));
+    if (failed.length) Object.assign(job, { status: 'error', phase: 'error', error: `${failed.join(', ')}: ${verb} failed - the log says why` });
+    else { job.status = 'done'; job.phase = 'done'; jobLog(job, '\n✓ Done'); }
+    job.finishedAt = Date.now();
+    logAction({ sourceIp: req.ip, server: sid, resourceId: project, resourceType: 'compose', resourceName: project, action: verb, details: { stacks: names, ...(failed.length ? { failed } : {}) } });
+  } catch (err) {
+    if (!res.headersSent) return res.status(err.statusCode || 500).json(errorBody(err));
+    Object.assign(job, { status: 'error', phase: 'error', error: String(err.message || err), finishedAt: Date.now() }); jobLog(job, `✗ ${job.error}`);
+  }
+});
 
 // A project kept in DockGate for an SSH server: what the next deploy copies ({ upload, remove, drift }), and a copy
 // without Compose (body { mirror?: 'overwrite' | 'keep' }).
@@ -1332,7 +1407,7 @@ router.delete('/:project', async (req, res) => {
         for (const n of PM.movableEntries(mDir)) fs.renameSync(path.join(mDir, n), path.join(keptCopy, n));
       }
       keepAccess = dropProjectRecords(project, { sharing }); // drop the local pointer -> untrack
-      if (!sharing.length) dropKeptOwner(sidAtStart, around, project);
+      if (sharing.length) leavePlan(around, project); else dropKeptOwner(sidAtStart, around, project);
       logAction({ req, server: dockerService.getActiveServerId(), resourceId: project, resourceType: 'compose', resourceName: project, action: 'delete', details: { removeVolumes, removeFiles: removeFilesEff && !keptFiles, adopted: isAdopted, remoteDir: removedPath || remoteDir, ...(keptCopy ? { keptCopy } : {}), ...(keptFiles ? { keptFiles } : {}) } });
       return res.json({ success: true, removedPath, ...(keptCopy ? { keptCopy } : {}), ...(keptFiles ? { keptFiles } : {}) });
     }
@@ -1351,6 +1426,7 @@ router.delete('/:project', async (req, res) => {
     if (lSharing.length) {
       const inOwnFolder = ownDir === mDir || ownDir.startsWith(mDir + path.sep); // its files are DockGate's folder itself
       keepAccess = dropProjectRecords(project, { sharing: lSharing, keepFiles: inOwnFolder });
+      leavePlan(lAround, project);
       const keptFiles = removeFilesEff ? { folder: lScope, sharedWith: lSharing } : null;
       logAction({ req, resourceId: project, resourceType: 'compose', resourceName: project, action: 'delete', details: { removeVolumes, removeFiles: false, adopted: isAdopted, ...(keptFiles ? { keptFiles } : {}) } });
       return res.json({ success: true, ...(keptFiles ? { keptFiles } : {}) });
@@ -1579,18 +1655,25 @@ function folderInUse(serverId, dir) {
  * that holds the Git record (the name typed in the wizard; its stacks may all have other names). null when none.
  */
 function checkoutAround(serverId, dir) {
-  const d = String(dir || '').replace(/\/+$/, '');
-  if (!d || !fs.existsSync(COMPOSE_DIR)) return null;
-  let best = null;
+  return String(dir || '').replace(/\/+$/, '') ? checkoutIn(checkoutsOf(serverId), dir) : null;
+}
+/** The checkouts DockGate has the Git records of on a server: [{ root, owner }]. */
+function checkoutsOf(serverId) {
+  const out = [];
+  if (!fs.existsSync(COMPOSE_DIR)) return out;
   for (const name of fs.readdirSync(COMPOSE_DIR)) {
     if (!validateProjectName(name)) continue;
     const gm = readGitMeta(name);
     if (!gm || (gm.serverId || 'local') !== serverId) continue;
     const root = String((serverId === 'local' ? (gm.localDir || managedDir(name)) : gm.remotePath) || '').replace(/\/+$/, '');
-    if (!root || !(d === root || d.startsWith(root + '/'))) continue;
-    if (!best || root.length < best.root.length) best = { root, owner: name };
+    if (root) out.push({ root, owner: name });
   }
-  return best;
+  return out;
+}
+/** The one of them a folder is in: the outermost. */
+function checkoutIn(checkouts, dir) {
+  const d = String(dir || '').replace(/\/+$/, '');
+  return checkouts.filter(c => d === c.root || d.startsWith(c.root + '/')).reduce((best, c) => (!best || c.root.length < best.root.length ? c : best), null);
 }
 /**
  * The other projects of a server whose folder is `dir`, inside it or around it. The stacks of one deploy share one
@@ -1625,6 +1708,12 @@ function dropProjectRecords(project, { sharing = [], keepFiles = false } = {}) {
   if (!keepGit) { fs.rmSync(mDir, { recursive: true, force: true }); return false; }
   for (const n of fs.readdirSync(mDir)) if (n !== path.basename(gitMetaPath(project))) fs.rmSync(path.join(mDir, n), { recursive: true, force: true });
   return true;
+}
+/** A deleted stack leaves the deploy it came with: the next update of the project started it again. */
+function leavePlan(around, project) {
+  const gm = around && readGitMeta(around.owner), list = (gm && gm.plan && gm.plan.stacks) || [];
+  if (!Array.isArray(list) || !list.some(s => s.name === project) || list.length < 2) return;
+  writeManagedGitMeta(around.owner, { plan: { ...gm.plan, stacks: list.filter(s => s.name !== project) } });
 }
 /** The last stack of a clone is gone: the Git record kept under a project name that has no stack goes with it. */
 function dropKeptOwner(serverId, around, project) {
@@ -2178,7 +2267,8 @@ router.post('/deploy-folder-finish', async (req, res) => {
     // Hand the staging session to a background job: the upload + `docker compose up` continue on the
     // backend even if the client/modal closes. Return the job id immediately so the UI can poll it.
     folderUploads.delete(uploadId); // the job now owns u.dir
-    const job = { id: crypto.randomBytes(8).toString('hex'), project: u.project, status: 'running', phase: 'starting', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null };
+    const job = { id: crypto.randomBytes(8).toString('hex'), project: u.project, status: 'running', phase: 'starting', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null,
+      ...(up && u.git && u.plan && u.plan.stacks.length > 1 ? { details: { trigger: 'manual', by: req.userId || null, whole: true } } : {}) };
     deployJobs.set(job.id, job);
     runDeployJob(job, u, composeFile, up, req.ip); // not awaited - runs in the background
     res.json({ jobId: job.id, project: u.project });
@@ -2798,6 +2888,8 @@ async function logGitChanges(job, server, root, before, after, keyId) {
 }
 
 const DEPLOYS_LISTED = 20;
+/** For the history: a job that starts every stack of a project with several is a deploy of each of them. */
+const wholeDetails = (project, req) => (planStacks(project).length > 1 ? { details: { trigger: 'manual', by: req.userId || null, whole: true } } : {});
 /**
  * The deploys of the whole project a stack belongs to: they are kept under the name with the Git record, and started
  * this stack too. Without their compose files, which are the other stack's.
@@ -4018,7 +4110,7 @@ router.post('/:project/git/update', async (req, res) => {
     // the preview fetched read-only and wrote nothing; an update may: the clone learns its key (git by hand works)
     if (ctx.keyId) await persistSshConfigForRepo(ctx.server, ctx.repoRoot, ctx.keyId);
     gcDeployJobs();
-    const job = { id: crypto.randomBytes(8).toString('hex'), project, status: 'running', phase: 'update', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null,
+    const job = { id: crypto.randomBytes(8).toString('hex'), project, status: 'running', phase: 'update', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null, ...(redeploy ? wholeDetails(project, req) : {}),
       steps: [{ id: 'update', label: pv.switching ? `Change to ${pv.branch}` : (mode === 'force' ? 'Force pull (backup first)' : 'Pull (fast-forward)'), status: 'running' }, ...(redeploy ? [{ id: 'up', label: 'docker compose up -d --build', status: 'pending' }] : [])] };
     deployJobs.set(job.id, job);
     res.json({ jobId: job.id });
@@ -4085,7 +4177,7 @@ router.post('/:project/git/undo', async (req, res) => {
     const redeploy = !!(req.body || {}).redeploy;
     if (redeploy) { try { await mirrorPrecheck(project, (req.body || {}).mirror); } catch (err) { release(); return res.status(err.statusCode || 500).json(errorBody(err)); } }
     gcDeployJobs();
-    const job = { id: crypto.randomBytes(8).toString('hex'), project, status: 'running', phase: 'undo', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null,
+    const job = { id: crypto.randomBytes(8).toString('hex'), project, status: 'running', phase: 'undo', log: '', error: null, result: null, startedAt: Date.now(), finishedAt: null, ...(redeploy ? wholeDetails(project, req) : {}),
       steps: [{ id: 'update', label: `Undo: back to ${row.backup_branch}`, status: 'running' }, ...(redeploy ? [{ id: 'up', label: 'docker compose up -d --build', status: 'pending' }] : [])] };
     deployJobs.set(job.id, job);
     res.json({ jobId: job.id });

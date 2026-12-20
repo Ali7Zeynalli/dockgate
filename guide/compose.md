@@ -18,6 +18,21 @@ A Compose **stack** (project) is a group of containers started from one `docker-
 
 The buttons above the list: **This server / All servers** - *All servers* also lists the projects DockGate keeps on your other servers (from its records, with **Switch to <server>** to work with one), **↻** reloads it, **Git ▾** has **Update all from Git...** (every Git stack of the server is previewed; the ones that can move forward are ticked and pulled when you press **Pull selected**, the others say why - open them to decide) **Git health check...** (every Git project of the server: where its Git is, how DockGate gets in, a key that is on another GitHub repository, and whether the repository answers now - read only, with *Access...* or *Remove from DockGate* next to each problem), **Check for old records...** (below) and **Pull and deploy a server path...** (a Git checkout in any folder of the server: `git pull`, or `git fetch` + `git reset --hard` with *Force reset* and no backup, then `docker compose up -d --build` if ticked), and **New project** adds a new one.
 
+### A repository with several stacks
+
+The stacks of one repository are **one project**, on one row: *shop, 3 stacks, 2 of 3 running*. **▸** opens it to its stacks; the list remembers what is open.
+
+![A project with three stacks](images/compose-group.png)
+
+- **On the project's row:** Update, Up, Restart, Down and Delete, for all of its stacks. Up and Restart go in the order of the deploy, Down backwards. A stack that fails does not stop the others; the log says which one it was.
+- **On a stack's row:** the same for that stack alone, and its logs.
+- **The project's page** (click its name) has what the stacks share: **Git**, **Deploys**, **Automation**. A stack's own page keeps **Services**, **Files**, its compose file and its scaling.
+- **Delete** one stack, and the others and the files stay; the next update does not start it again. **Delete the project...** lists the stacks and the folder that go.
+
+Nothing is renamed: each stack stays a Compose project of its own name, with its containers and volumes. A repository with one stack looks like any other project.
+
+Stacks started by hand from one Git checkout are shown as one project too, when the folder is not a home folder or one like `/opt`. DockGate did not deploy them, so Update from Git and the automatic deploy stay on each stack's page, and its folder is never deleted with the project.
+
 Click a stack's **name** (or **⋯ > Open the stack**) to open its page. The row's **⋯** keeps only the everyday actions: Up, Restart, Rebuild, Update from Git, Down, Delete.
 
 ## A stack's page
@@ -117,13 +132,13 @@ On the stack's page (and Up / Restart / Rebuild / Update from Git / Down / Delet
 | **Update from Git...** | Preview what is new in Git, then Pull or Force pull, change the branch, and start the stack again if you choose - see [Update from Git](#update-from-git) |
 | **Access...** (Git card, Git tab) | How DockGate reaches the repository of a stack it did not clone (adopted, or found by its containers): **the server's own git setup** (the SSH user's key or credential helper - the default), an **access token** (HTTPS; stored encrypted, never written into the repository) or an **SSH key** from Servers > SSH keys (add its public key to the repository's Deploy keys). **Test** asks the repository for its branches. Update from Git, Update all from Git, the update badge, the stack's webhook and Git sync schedules use it; an SSH remote is reached over HTTPS for a token, an HTTPS one over SSH for a key |
 | **Move to Swarm...** / **Move back to Compose...** | See [Swarm > Stacks and Migrate](swarm-stacks-and-migrate.md) |
-| **Delete stack...** | Stops and removes the containers and untracks the project. Optionally also removes the project files. For an adopted project the folder is never deleted. **Several stacks from one repository share one clone:** deleting one of them stops its containers and takes it off the list, and the files stay for the others (the window says which stacks use them) - the clone goes, whole, with the last of them |
+| **Delete stack...** | Stops and removes the containers and untracks the project. Optionally also removes the project files. For an adopted project the folder is never deleted. **Several stacks from one repository share one clone:** deleting one of them stops its containers and takes it off the list, and the files stay for the others (the window says which stacks use them) - the clone goes, whole, with the last of them or with **Delete the project...** |
 
 A Git stack with new commits on the remote shows a blue **UPDATE** badge: click it to see them in **Update from Git**. After an update without a start the badge reads **NOT STARTED**: the newest commit is in the folder, the stack still runs the old one - **Up** or **Rebuild** starts it.
 
 ### Automatic deploy
 
-The stack's page > **Automation**. One project has one automatic deploy, also when its repository has several stacks: the newest commit is taken the way **Update from Git** does it, then every stack of the project is started.
+The stack's page (the project's, when it has several stacks) > **Automation**. One project has one automatic deploy, also when its repository has several stacks: the newest commit is taken the way **Update from Git** does it, then every stack of the project is started.
 
 **Turn on automatic deploy...** (later **Change...**) asks three things:
 

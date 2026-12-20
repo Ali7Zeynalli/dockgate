@@ -168,12 +168,39 @@ Router.register('compose', async (content, params = {}) => {
   // The Update from Git window (git-window.js) offers it when the repository refused or could not be read
   window.GitAccess = { open: openGitAccess };
 
+  /** What Update all updates: a project with several stacks once, under the name with its Git record. */
+  const gitTargets = (rows) => ProjectGroups.arrange(rows).flatMap(i => (i.group && i.group.record ? [{ name: i.group.id }] : i.group ? i.stacks : [i.stack])).filter(p => p.isGit === undefined || p.isGit || p.deploySource === 'git');
+  // The projects with several stacks of the list as it was read last: id -> { group, stacks } (project-groups.js)
+  let groupsNow = new Map(), rowsNow = [];
+  const readGroups = (list) => { rowsNow = (list || []).filter(p => !p.otherServer); groupsNow = new Map(ProjectGroups.arrange(rowsNow).filter(i => i.group).map(i => [i.group.id, i])); };
+  const groupAct = (verb, item) => {
+    const g = item.group, names = item.stacks.map(p => p.name), all = names.map(escapeHtml).join(', ');
+    const run = async () => {
+      try { const r = await API.post(`/compose/${encodeURIComponent(g.record ? g.id : names[0])}/stacks/${verb}`, { stacks: names }); openDeployLog(r.jobId, g.name); render(); }
+      catch (e) { showToast(e.message, 'error', 9000); }
+    };
+    if (verb === 'down') showDeleteConfirm(`Down - ${escapeHtml(g.name)}`, { message: `Stop the project and remove the containers of its ${names.length} stacks: ${all}? Volumes stay.`, phrase: g.name, confirmLabel: 'Down', onConfirm: run });
+    else if (verb === 'restart') showConfirm('Restart the project', `Restart every service of ${all}? They will be briefly interrupted.`, run, true);
+    else run();
+  };
+  /** The logs of a stack: of its one container, or its Services tab to pick one. */
+  async function openStackLogs(name) {
+    let services = [];
+    try { services = (await API.get(`/compose/${encodeURIComponent(name)}`)).services || []; } catch (e) { showToast(e.message, 'error'); return; }
+    if (services.length === 1 && services[0].containerId) Router.navigate('container-detail', { id: services[0].containerId, tab: 'logs' });
+    else Router.navigate('deploy', { tab: 'compose', project: name, ptab: 'services' });
+  }
+
   // The handlers of the stack buttons (data-* attributes) - used by the list and by a project's page.
   function wireActions(projects, root = content) {
+      root.querySelectorAll('[data-open-group]').forEach(b => b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); Router.navigate('deploy', { tab: 'compose', repo: b.dataset.openGroup, ...(b.dataset.gtab ? { ptab: b.dataset.gtab } : {}) }); }));
+      root.querySelectorAll('[data-pg-action]').forEach(b => b.addEventListener('click', (e) => { e.stopPropagation(); const i = groupsNow.get(b.dataset.pg); if (i) groupAct(b.dataset.pgAction, i); }));
+      root.querySelectorAll('[data-pg-delete]').forEach(b => b.addEventListener('click', (e) => { e.stopPropagation(); const i = groupsNow.get(b.dataset.pgDelete); if (i) openDeleteGroup(i); }));
+      root.querySelectorAll('[data-stack-logs]').forEach(b => b.addEventListener('click', (e) => { e.stopPropagation(); openStackLogs(b.dataset.stackLogs); }));
       // Git ▾ > Update all from Git: every Git stack of this server previewed, the ones that can move forward pulled
       document.getElementById('global-git-update-all')?.addEventListener('click', () => {
         // this server only: the All servers view lists other servers' projects too - never pulled and started from here
-        const git = (projects || []).filter(p => (p.isGit || p.deploySource === 'git') && !p.otherServer);
+        const git = gitTargets((projects || []).filter(p => !p.otherServer));
         if (!git.length) { showToast('No Git stacks on this server', 'info'); return; }
         window.GitWindow.openAll(git, { openLog: openDeployLog, onDone: render });
       });
@@ -195,8 +222,11 @@ Router.register('compose', async (content, params = {}) => {
       const bulkItems = root.querySelectorAll('.bulk-item');
       const bulkBtn = document.getElementById('compose-bulk-delete');
       const bulkCount = document.getElementById('bulk-count');
+      const bulkGroups = [...root.querySelectorAll('.bulk-group')];
+      const stacksIn = (g) => Array.from(bulkItems).filter(i => i.dataset.pgIn === g.dataset.pg);
       const updateBulkBtn = () => {
         const selected = Array.from(bulkItems).filter(i => i.checked);
+        for (const g of bulkGroups) { const of = stacksIn(g), n = of.filter(i => i.checked).length; g.checked = n === of.length; g.indeterminate = n > 0 && n < of.length; }
         if (selected.length > 0) {
           bulkBtn.style.display = 'inline-flex';
           bulkCount.textContent = selected.length;
@@ -211,6 +241,7 @@ Router.register('compose', async (content, params = {}) => {
         updateBulkBtn();
       });
       bulkItems.forEach(i => i.addEventListener('change', updateBulkBtn));
+      bulkGroups.forEach(g => g.addEventListener('change', () => { stacksIn(g).forEach(i => { i.checked = g.checked; }); updateBulkBtn(); }));
       bulkBtn?.addEventListener('click', () => {
         const projs = Array.from(bulkItems).filter(i => i.checked).map(i => ({
           name: i.dataset.proj, isRemote: !!i.dataset.remote, isAdopted: !!i.dataset.adopted
@@ -226,7 +257,7 @@ Router.register('compose', async (content, params = {}) => {
         e.stopPropagation();
         window.GitWindow.open(btn.dataset.gitUpdate, { openLog: openDeployLog, onDone: render });
       }));
-      root.querySelectorAll('[data-cp-gotab]').forEach(btn => btn.addEventListener('click', () => Router.navigate('deploy', { tab: 'compose', project: params.project, ptab: btn.dataset.cpGotab }, { replace: true })));
+      root.querySelectorAll('[data-cp-gotab]').forEach(btn => btn.addEventListener('click', () => Router.navigate('deploy', { ...params, tab: 'compose', ptab: btn.dataset.cpGotab }, { replace: true })));
 
       // "⋯ More" row menus - position:fixed so the table's overflow can't clip them. Items keep their
       // data-* attrs, so every action handler (wired above + the data-action block below) still fires;
@@ -266,7 +297,7 @@ Router.register('compose', async (content, params = {}) => {
               // pulled without starting: the newest commit is in the folder, the stack still runs the deployed one
               badge.title = 'The newest commit is pulled but not started - Up (or Rebuild) starts it';
               badge.textContent = 'NOT STARTED';
-              badge.onclick = (e) => { e.stopPropagation(); Router.navigate('deploy', { tab: 'compose', project: proj }); };
+              badge.onclick = (e) => { e.stopPropagation(); Router.navigate('deploy', { tab: 'compose', ...(groupsNow.has(proj) ? { repo: proj } : { project: proj }) }); };
             } else {
               badge.title = 'New commits in Git - click to see them and update';
               badge.innerHTML = 'UPDATE ↻';
@@ -322,37 +353,58 @@ Router.register('compose', async (content, params = {}) => {
   // A project's own page (Deploy > Compose stacks -> a stack): Overview, Services, Files, Deploys, Automation, Settings.
   // The buttons carry the same data-* attributes as the list, so wireActions() handles them.
   let projSeq = 0; // a newer render of the page makes an older one stop (else its buttons got two handlers: two dialogs, two pulls)
-  async function renderProject(name) {
+  // whole: the id of a project with several stacks - its page holds what they share (Git, deploys, automation); a
+  // stack's own page keeps the rest.
+  async function renderProject(name, whole = null) {
     const my = ++projSeq; const stale = () => my !== projSeq || !Router.isActiveNav(pageNavId);
     const tab = params.ptab || 'overview';
+    let list = [], data = { services: [] }, git = { gitManaged: false }, item = null;
+    if (whole) {
+      try { list = await API.get('/compose'); } catch (e) { content.innerHTML = UI.errorState(e); return; }
+      if (stale()) return;
+      readGroups(list); item = groupsNow.get(whole) || null;
+      // one stack is left of it, or it never had more: that stack's page
+      if (!item) { Router.navigate('deploy', { tab: 'compose', project: ((list || []).find(x => x.group && x.group.id === whole) || { name: whole }).name, ...(params.ptab ? { ptab: params.ptab } : {}) }, { replace: true }); return; }
+      name = item.group.record ? item.group.id : item.stacks[0].name;
+    }
     const enc = encodeURIComponent(name);
-    let list = [], data = { services: [] }, git = { gitManaged: false };
-    try {
+    if (item) { if (item.group.record) git = await API.get(`/compose/${enc}/git`).catch(() => ({ gitManaged: false })); }
+    else try {
       [list, data, git] = await Promise.all([API.get('/compose'), API.get(`/compose/${enc}`).catch(() => ({ services: [] })), API.get(`/compose/${enc}/git`).catch(() => ({ gitManaged: false }))]);
     } catch (e) { content.innerHTML = UI.errorState(e); return; }
     if (stale()) return;
-    const p = (list || []).find(x => x.name === name);
+    readGroups(list);
+    const p = item ? { ...(item.stacks.find(x => x.name === name) || { name }), isGit: item.group.record, workingDir: item.group.dir, total: 1, onSwarm: false, swarmPart: null } : (list || []).find(x => x.name === name);
     if (!p) { content.innerHTML = `<div class="card" style="padding:20px"><b>No stack called ${escapeHtml(name)} on this server.</b><div style="margin-top:10px">${UI.btn('Back to the stacks', 'data-cp-back')}</div></div>`; content.querySelector('[data-cp-back]').onclick = () => Router.navigate('deploy', { tab: 'compose' }); return; }
+    const group = item ? item.group : p.group || null, part = !item && group && group.record; // part: a stack whose Git is its project's
+    if (part && ['git', 'deploys', 'automation'].includes(tab)) { Router.navigate('deploy', { tab: 'compose', repo: group.id, ptab: tab }, { replace: true }); return; }
     const isGit = !!(git.gitManaged || p.isGit || p.deploySource === 'git');
     const managed = git.gitManaged && git.type === 'managed';
-    const n = escapeHtml(name);
+    const n = escapeHtml(name), here = { tab: 'compose', ...(item ? { repo: whole } : { project: name }) };
     const wd = p.workingDir || data.workingDir || '';
     const srv = Store.get('activeServer') || {};
     const ssh = srv.type === 'ssh';
-    const srcLabel = isGit ? (managed ? 'Git - cloned by DockGate' : 'Git - checkout on the server') : p.deploySource === 'folder' ? 'Uploaded folder' : p.deploySource === 'adopt' ? 'Adopted in place' : p.deploySource === 'editor' ? 'Written in the editor' : 'Started outside DockGate';
-    const state = p.onSwarm ? UI.pill('info', 'on Swarm') : p.total === 0 ? UI.pill('muted', 'not deployed') : p.running === p.total ? UI.pill('ok', `${p.running}/${p.total} running`) : UI.pill(p.running ? 'warn' : 'bad', `${p.running}/${p.total} running`);
-    const T = [['overview', 'Overview'], ['services', 'Services'], ['files', 'Files'], ...(isGit ? [['git', 'Git']] : []), ['deploys', 'Deploys'], ['automation', 'Automation'], ['settings', 'Settings']];
+    const srcLabel = part ? `Git - the repository of ${group.name}` : isGit ? (managed ? 'Git - cloned by DockGate' : 'Git - checkout on the server') : p.deploySource === 'folder' ? 'Uploaded folder' : p.deploySource === 'adopt' ? 'Adopted in place' : p.deploySource === 'editor' ? 'Written in the editor' : 'Started outside DockGate';
+    const state = item ? UI.pill(...ProjectGroups.state(item.stacks)) : p.onSwarm ? UI.pill('info', 'on Swarm') : p.total === 0 ? UI.pill('muted', 'not deployed') : p.running === p.total ? UI.pill('ok', `${p.running}/${p.total} running`) : UI.pill(p.running ? 'warn' : 'bad', `${p.running}/${p.total} running`);
+    const T = ProjectGroups.tabs({ group, whole: !!item, isGit });
     content.innerHTML = `
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
         <button class="btn btn-secondary btn-sm" data-cp-back>← Projects</button>
-        <h2 style="margin:0;font-size:20px">${n}</h2>
+        ${!item && group ? `<button class="btn btn-secondary btn-sm" data-open-group="${escapeHtml(group.id)}" title="The project this stack belongs to">← ${escapeHtml(group.name)}</button>` : ''}
+        <h2 style="margin:0;font-size:20px">${item ? escapeHtml(group.name) : n}</h2>
+        ${item ? UI.chip(`${item.stacks.length} stacks`) : group ? UI.chip('stack') : ''}
         ${UI.chip(isGit ? `git${git.branch ? ', ' + escapeHtml(git.branch) : ''}` : srcLabel)} ${state}
         <span style="flex:1"></span>
-        ${p.onSwarm ? `<button class="btn btn-secondary btn-sm" data-open-stack="${escapeHtml(p.swarmPart ? p.swarmPart.stack : name)}">Open stack</button>` : `
+        ${item ? `
+          <button class="btn btn-secondary btn-sm" data-pg-action="up" data-pg="${escapeHtml(group.id)}">${Icons.play} Up</button>
+          <button class="btn btn-secondary btn-sm" data-pg-action="restart" data-pg="${escapeHtml(group.id)}">${Icons.restart} Restart</button>
+          ${group.record ? `<button class="btn btn-primary btn-sm" data-git-update="${n}" title="See what is new in Git, then pull it and start the stacks again">Update from Git...</button>` : ''}
+          <button class="btn btn-secondary btn-sm" data-pg-action="down" data-pg="${escapeHtml(group.id)}">${Icons.stop} Down</button>`
+        : p.onSwarm ? `<button class="btn btn-secondary btn-sm" data-open-stack="${escapeHtml(p.swarmPart ? p.swarmPart.stack : name)}">Open stack</button>` : `
           <button class="btn btn-secondary btn-sm" data-action="up" data-project="${n}">${Icons.play} Up</button>
           ${p.total ? `<button class="btn btn-secondary btn-sm" data-action="restart" data-project="${n}">${Icons.restart} Restart</button>` : ''}
           <button class="btn btn-secondary btn-sm" data-action="rebuild" data-project="${n}" data-services="${escapeHtml((p.services || []).join(','))}">${Icons.layers} Rebuild...</button>
-          ${isGit ? `<button class="btn btn-primary btn-sm" data-git-update="${n}" title="See what is new in Git, then pull it (and start the stack again)">Update from Git...</button>` : ''}
+          ${isGit && !part ? `<button class="btn btn-primary btn-sm" data-git-update="${n}" title="See what is new in Git, then pull it (and start the stack again)">Update from Git...</button>` : ''}
           ${p.total ? `<button class="btn btn-secondary btn-sm" data-action="down" data-project="${n}">${Icons.stop} Down</button>` : ''}`}
         <button class="btn btn-secondary btn-sm" data-cp-refresh title="Refresh">${Icons.refresh}</button>
       </div>
@@ -361,7 +413,7 @@ Router.register('compose', async (content, params = {}) => {
       <div id="deploy-console" style="margin-top:18px"></div>`;
     content.querySelector('[data-cp-back]').onclick = () => Router.navigate('deploy', { tab: 'compose' });
     content.querySelector('[data-cp-refresh]').onclick = () => render();
-    content.querySelectorAll('[data-cp-tab]').forEach(b => b.onclick = () => Router.navigate('deploy', { tab: 'compose', project: name, ptab: b.dataset.cpTab }, { replace: true }));
+    content.querySelectorAll('[data-cp-tab]').forEach(b => b.onclick = () => Router.navigate('deploy', { ...here, ptab: b.dataset.cpTab }, { replace: true }));
     wireActions([], content.firstElementChild);
     renderDeploys();
     const body = content.querySelector('#cp-body');
@@ -372,22 +424,34 @@ Router.register('compose', async (content, params = {}) => {
     const RESULT = { done: 'done', skipped: 'skipped', failed: 'failed' };
     const gitFacts = (g) => (g && g.where ? `${row('Git is', escapeHtml(g.where.label))}${row('Access', escapeHtml(g.access ? g.access.label : '-'))}${row('Last update', g.lastUpdate ? `${escapeHtml(RESULT[g.lastUpdate.result] || g.lastUpdate.result)} - ${escapeHtml(formatTime(new Date(g.lastUpdate.at).toISOString()))}${g.lastUpdate.result !== 'done' && g.lastUpdate.message ? `<div class="ui-sub">${escapeHtml(g.lastUpdate.message.slice(0, 200))}</div>` : ''}` : '<span class="ui-sub">none yet</span>')}` : '');
 
+    const deployLists = () => Promise.all([...new Set([name, ...item.stacks.map(x => x.name)])].map(async x => [x, (await API.get(`/compose/${encodeURIComponent(x)}/deploys`)).deploys || []])).then(l => ProjectGroups.mergeDeploys(l, name));
+
     if (tab === 'overview') {
       let last = null;
-      try { last = ((await API.get(`/compose/${enc}/deploys`)).deploys || [])[0] || null; } catch (e) { /* none */ }
+      try { last = item ? (await deployLists())[0] || null : ((await API.get(`/compose/${enc}/deploys`)).deploys || [])[0] || null; } catch (e) { /* none */ }
       if (stale()) return;
+      // the stacks an update leaves as they are: in the same checkout, not in the deploy DockGate keeps
+      const left = item && group.record ? item.stacks.map(x => x.name).filter(x => !group.starts.includes(x)) : [];
+      const updateNote = item && group.record ? row('An update starts', `${group.starts.map(escapeHtml).join(', ') || '-'}${left.length ? `<div class="ui-sub">Not ${left.map(escapeHtml).join(', ')}: in the same folder, but not deployed with it.</div>` : ''}`) : '';
       // the list shows it as Git, the server can not read its checkout: the reason, not empty fields
       const gitProblem = isGit ? window.GitWindow.gitReadProblem(git) : null;
-      const gitCard = isGit && gitProblem
+      const gitCard = part
+        ? card('Project', `<div class="ui-sub">This stack is one of the ${group.stacks.length} of <b>${escapeHtml(group.name)}</b>: ${group.stacks.map(escapeHtml).join(', ')}. Their code comes from one repository, so Git, the automatic deploy and the list of deploys are the project's.</div><div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">${UI.btn('Open the project', `data-open-group="${escapeHtml(group.id)}"`, 'btn-primary')} ${UI.btn('Automatic deploy', `data-open-group="${escapeHtml(group.id)}" data-gtab="automation"`)}</div>`)
+        : item && !group.record
+        ? card('Git', `<div class="ui-sub">These stacks are in one Git checkout that was not deployed by DockGate. Update from Git, the automatic deploy and the deploys are on the page of each stack: an update there starts that stack.</div>`)
+        : isGit && gitProblem
         ? card('Git', `<div class="insight-card warning" style="word-break:break-word">${escapeHtml(gitProblem)}</div>${git.folderGone ? `<div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">${UI.btn('Remove from DockGate...', 'data-cp-rmrecord', 'btn-danger')}</div><div class="ui-sub" style="margin-top:6px">Takes DockGate's record of it away (a copy is kept in data/backups); nothing on the server is touched. To run it again, deploy it from Git as a new project.</div>` : ''}`)
         : isGit
-        ? card('Git', `${row('Repository', `<span class="td-mono">${escapeHtml(git.repoUrl || (p.gitInfo && p.gitInfo.repoUrl) || '-')}</span>`)}${row('Branch', escapeHtml(git.branch || '-'))}${row('Commit', `<span class="td-mono">${escapeHtml((git.deployedCommit || '').slice(0, 7) || '-')}</span>`)}${gitFacts(git)}
+        ? card('Git', `${row('Repository', `<span class="td-mono">${escapeHtml(git.repoUrl || (p.gitInfo && p.gitInfo.repoUrl) || '-')}</span>`)}${row('Branch', escapeHtml(git.branch || '-'))}${row('Commit', `<span class="td-mono">${escapeHtml((git.deployedCommit || '').slice(0, 7) || '-')}</span>`)}${gitFacts(git)}${updateNote}
             <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">${UI.btn('Update from Git...', `data-git-update="${n}"`, 'btn-primary')} ${UI.btn('History', `data-cp-gotab="git"`)} ${UI.btn('Access...', `data-git-access="${n}" title="How DockGate reaches the repository: the server's own git setup, an access token or an SSH key"`)}${git.where && git.where.kind === 'server' ? ` ${UI.btn('Git on the server...', `data-git-byhand="${n}" title="Can you run git pull on the server, in this folder? Check it, and put it right"`)}` : ''}</div>`)
         : card('Git', `<div class="ui-sub">This stack's files are not a Git checkout. Connect it to a repository to pull new code, deploy on every push and keep a history of commits.</div><div style="margin-top:8px">${UI.btn('Connect to Git...', `data-git-connect="${n}"`, 'btn-primary')}</div>`);
-      body.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px">
+      const lastCard = card('Last deploy', last ? `${item ? row('What', last.whole ? 'every stack' : escapeHtml(last.stack)) : ''}${row('When', formatTime(new Date(last.finished_at || last.started_at).toISOString()))}${row('How', escapeHtml(last.kind || 'deploy') + (last.git_commit ? `, <span class="td-mono">${escapeHtml(last.git_commit.slice(0, 7))}</span>` : ''))}${row('Result', last.status === 'done' ? UI.pill('ok', 'deployed') : UI.pill('bad', 'failed'))}${item && !group.record ? '' : `<div style="margin-top:8px">${part ? UI.btn('All deploys', `data-open-group="${escapeHtml(group.id)}" data-gtab="deploys"`) : UI.btn('All deploys', 'data-cp-go="deploys"')}</div>`}` : '<div class="ui-sub">No deploys recorded yet.</div>');
+      body.innerHTML = item ? `${card('Stacks', stacksTable(item.stacks))}
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px;margin-top:12px">${gitCard}${lastCard}</div>`
+      : `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px">
         ${card('Stack', `${row('Source', escapeHtml(srcLabel))}${row('State', state)}${row('Folder', pathv(wd))}${row('Compose files', pathv(p.configFiles || data.configFiles))}${row('Server', escapeHtml(srv.name || srv.id || 'Local'))}`)}
         ${gitCard}
-        ${card('Last deploy', last ? `${row('When', formatTime(new Date(last.finished_at || last.started_at).toISOString()))}${row('How', escapeHtml(last.kind || 'deploy') + (last.git_commit ? `, <span class="td-mono">${escapeHtml(last.git_commit.slice(0, 7))}</span>` : ''))}${row('Result', last.status === 'done' ? UI.pill('ok', 'deployed') : UI.pill('bad', 'failed'))}<div style="margin-top:8px">${UI.btn('All deploys', 'data-cp-go="deploys"')}</div>` : '<div class="ui-sub">No deploys recorded yet.</div>')}
+        ${lastCard}
         ${card('Services', (data.services || []).length ? (data.services || []).map(s => `<div style="display:flex;gap:8px;align-items:center;padding:3px 0"><b style="flex:1">${escapeHtml(s.name)}</b><span class="badge badge-${escapeHtml(s.state)}">${escapeHtml(s.status || s.state)}</span></div>`).join('') : '<div class="ui-sub">No containers yet - press Up.</div>')}
       </div>${stackImageNote(p) ? `<div style="margin-top:12px">${stackImageNote(p)}</div>` : ''}`;
       body.querySelector('[data-cp-rmrecord]')?.addEventListener('click', () => showConfirm('Remove from DockGate', `The folder of <b>${escapeHtml(name)}</b> is not there any more. DockGate's record of it, its saved access token and hold go; a copy of the record is kept in data/backups. Nothing on the server is touched.`, async () => {
@@ -414,7 +478,7 @@ Router.register('compose', async (content, params = {}) => {
           `${t.canUndo ? UI.btn('Undo...', `data-gw-undo="${r.id}"`) : ''} ${t.canGoBack ? UI.btn('Go back...', `data-gw-back="${escapeHtml(r.from_commit)}" title="Preview going back to ${escapeHtml(String(r.from_commit).slice(0, 7))}, the commit before this update"`) : ''}`,
         ] };
       });
-      body.innerHTML = `${gitProblem ? `<div class="insight-card warning" style="margin-bottom:12px;word-break:break-word">${escapeHtml(gitProblem)}</div>` : ''}${card('Git', `${row('Repository', `<span class="td-mono">${escapeHtml(git.repoUrl || '-')}</span>`)}${row('Branch', escapeHtml(git.branch || '(the repository\'s default)'))}${row('Deployed commit', `<span class="td-mono">${escapeHtml(String(git.deployedCommit || '-').slice(0, 12))}</span>`)}${gitFacts(git)}
+      body.innerHTML = `${gitProblem ? `<div class="insight-card warning" style="margin-bottom:12px;word-break:break-word">${escapeHtml(gitProblem)}</div>` : ''}${card('Git', `${row('Repository', `<span class="td-mono">${escapeHtml(git.repoUrl || '-')}</span>`)}${row('Branch', escapeHtml(git.branch || '(the repository\'s default)'))}${row('Deployed commit', `<span class="td-mono">${escapeHtml(String(git.deployedCommit || '-').slice(0, 12))}</span>`)}${gitFacts(git)}${item ? row('An update starts', group.starts.map(escapeHtml).join(', ') || '-') : ''}
           <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">${UI.btn('Update from Git...', `data-git-update="${n}"`, 'btn-primary')} ${UI.btn('Change branch...', 'data-gw-branch')} ${UI.btn('Access...', `data-git-access="${n}"`)}${git.where && git.where.kind === 'server' ? ` ${UI.btn('Git on the server...', `data-git-byhand="${n}" title="Can you run git pull on the server, in this folder? Check it, and put it right"`)}` : ''}</div>`)}
         ${hold ? `<div class="insight-card warning" style="margin-top:12px">Held at <span class="td-mono">${escapeHtml(String(hold.commit).slice(0, 7))}</span> after ${escapeHtml(hold.reason || 'a change by hand')} (${escapeHtml(formatTime(new Date(hold.at).toISOString()))}) - schedules, webhooks, Update all and deploy recipes run by their webhook or schedule leave it here. <b>Update from Git...</b> moves it on.</div>` : ''}
         <div style="margin-top:12px">${card('History', UI.table([{ label: 'When' }, { label: 'Update' }, { label: 'Result' }, { label: 'By' }, { label: '', align: 'right' }], rows, { empty: 'No updates yet - every Pull, Force pull, branch change, go back and undo is listed here.', minWidth: 720 }))}</div>`;
@@ -423,7 +487,7 @@ Router.register('compose', async (content, params = {}) => {
       body.querySelectorAll('[data-gw-back]').forEach(b => b.onclick = () => window.GitWindow.open(name, { ...opts, target: b.dataset.gwBack }));
       body.querySelectorAll('[data-gw-undo]').forEach(b => b.onclick = () => {
         const r = hist.find(x => String(x.id) === b.dataset.gwUndo);
-        showConfirm('Undo this update', `The copy goes back to <b>${escapeHtml(r.backup_branch)}</b>${r.backup_patch ? ' with the changes it had then' : ''}, and the stack starts again. What the copy has now (also anything changed since) is kept in a new backup first, so this Undo can be undone too. Files outside Git are not touched.`, async () => {
+        showConfirm('Undo this update', `The copy goes back to <b>${escapeHtml(r.backup_branch)}</b>${r.backup_patch ? ' with the changes it had then' : ''}, and ${item ? 'its stacks start' : 'the stack starts'} again. What the copy has now (also anything changed since) is kept in a new backup first, so this Undo can be undone too. Files outside Git are not touched.`, async () => {
           try { const j = await API.post(`/compose/${enc}/git/undo`, { historyId: r.id, redeploy: true }); openDeployLog(j.jobId, name); render(); }
           catch (e) { showToast(e.message, 'error', 9000); }
         });
@@ -435,6 +499,7 @@ Router.register('compose', async (content, params = {}) => {
         `<span class="td-mono text-xs">${escapeHtml([...new Set((s.ports || []).filter(x => x.PublicPort).map(x => `${x.PublicPort} -> ${x.PrivatePort}`))].join(', ') || '-')}</span>`,
         `${UI.btn('Logs', `data-cp-ctr="${escapeHtml(s.containerId)}" data-cp-ctab="logs"`, 'btn-xs')} ${UI.btn('Terminal', `data-cp-ctr="${escapeHtml(s.containerId)}" data-cp-ctab="terminal"`, 'btn-xs')} ${UI.btn('Open', `data-cp-ctr="${escapeHtml(s.containerId)}" data-cp-ctab="overview"`, 'btn-xs')}`,
       ] })), { minWidth: 0 }) : '<div class="card" style="padding:20px"><b>No containers.</b><div class="ui-sub">Press Up to start the stack.</div></div>';
+      if (part) body.insertAdjacentHTML('beforeend', `<div style="margin-top:12px">${card('Scaling & health', `<div class="ui-sub">Replicas with one click, auto-heal, Auto Scaling and updates without downtime - without Swarm.</div><div style="margin-top:8px">${UI.btn('Scaling & health...', `data-scaling="${n}"`)}</div>`)}</div>`);
       body.querySelectorAll('[data-cp-ctr]').forEach(b => b.onclick = () => Router.navigate('container-detail', { id: b.dataset.cpCtr, tab: b.dataset.cpCtab }));
     } else if (tab === 'files') {
       let own = true;
@@ -450,19 +515,20 @@ Router.register('compose', async (content, params = {}) => {
       openProjectFiles(name, body.querySelector('#cp-files'));
     } else if (tab === 'deploys') {
       body.innerHTML = '<div class="card" style="padding:14px 16px"><div style="font-weight:600;margin-bottom:8px">Deploys</div><div id="cp-hist"></div></div><div id="cp-runs"></div>';
-      const listed = await openDeployHistory(name, body.querySelector('#cp-hist'), wd) || [];
+      const listed = await openDeployHistory(name, body.querySelector('#cp-hist'), wd, item ? deployLists : null) || [];
       if (stale() || !wd) return;
       // what is not a deploy of the list above: a run that goes on now, and the tasks and other recipes of the folder
       let runs = [];
-      try { runs = (await API.get(`/tasks/runs?dir=${encodeURIComponent(wd)}&limit=20`)).runs || []; } catch (e) { body.querySelector('#cp-runs').innerHTML = `<div class="ui-sub" style="margin-top:12px">The task runs of the folder could not be read: ${escapeHtml(e.message)}</div>`; return; }
+      const dirs = item ? [...new Set([wd, ...item.stacks.map(x => x.workingDir).filter(Boolean)])] : [wd];
+      try { runs = (await Promise.all(dirs.map(async d => ((await API.get(`/tasks/runs?dir=${encodeURIComponent(d)}&limit=20`)).runs || []).map(r => ({ ...r, dir: r.dir || d }))))).flat().sort((a, b) => (b.started_at || b.startedAt) - (a.started_at || a.startedAt)).slice(0, 20); } catch (e) { body.querySelector('#cp-runs').innerHTML = `<div class="ui-sub" style="margin-top:12px">The task runs of the folder could not be read: ${escapeHtml(e.message)}</div>`; return; }
       if (stale()) return;
       const known = new Set(listed.map(d => AutoDeploy.details(d).run).filter(Boolean));
       runs = runs.filter(r => !known.has(r.id));
       if (runs.length) {
         const st = { ok: ['ok', 'ok'], failed: ['bad', 'failed'], running: ['info', 'running'], cancelled: ['warn', 'cancelled'], timeout: ['warn', 'time limit'] };
-        body.querySelector('#cp-runs').innerHTML = `<div style="margin-top:12px">${card('Other runs in this folder', UI.table([{ label: 'When' }, { label: 'What' }, { label: 'Started by' }, { label: 'Result' }, { label: '', align: 'right' }], runs.map(r => ({ cells: [
+        body.querySelector('#cp-runs').innerHTML = `<div style="margin-top:12px">${card(item ? 'Other runs in the folders of this project' : 'Other runs in this folder', UI.table([{ label: 'When' }, { label: 'What' }, { label: 'Started by' }, { label: 'Result' }, { label: '', align: 'right' }], runs.map(r => ({ cells: [
           formatTime(new Date(r.started_at || r.startedAt).toISOString()), `${escapeHtml(r.name || '')}<div class="ui-sub">${r.kind === 'recipe' ? 'recipe' : 'task'}</div>`, escapeHtml(AutoDeploy.startedBy({ details: JSON.stringify({ trigger: r.trigger }) })),
-          UI.pill(...(st[r.status] || ['', r.status])), UI.btn('Log', `data-dep-log="${r.id}" data-dep-dir="${escapeHtml(wd)}"`),
+          UI.pill(...(st[r.status] || ['', r.status])), UI.btn('Log', `data-dep-log="${r.id}" data-dep-dir="${escapeHtml(r.dir)}"`),
         ] })), { minWidth: 0 }))}</div>`;
         wireDeployLogs(body.querySelector('#cp-runs'));
       }
@@ -473,16 +539,28 @@ Router.register('compose', async (content, params = {}) => {
       if (stale()) return;
       body.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px;align-items:start">
         ${card('Automatic deploy', AutoDeploy.cardHtml(auto, { isGit, connect: UI.btn('Connect to Git...', `data-git-connect="${n}"`) }))}
-        ${card('Scaling & health', `<div class="ui-sub">Replicas with one click, auto-heal, Auto Scaling and updates without downtime - without Swarm.</div><div style="margin-top:8px">${UI.btn('Scaling & health...', `data-scaling="${n}"`)}</div>`)}
+        ${card('Scaling & health', item
+          ? `<div class="ui-sub">Replicas, auto-heal and Auto Scaling belong to one stack:</div><div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">${item.stacks.map(x => UI.btn(`${escapeHtml(x.name)}...`, `data-scaling="${escapeHtml(x.name)}"`)).join('')}</div>`
+          : `<div class="ui-sub">Replicas with one click, auto-heal, Auto Scaling and updates without downtime - without Swarm.</div><div style="margin-top:8px">${UI.btn('Scaling & health...', `data-scaling="${n}"`)}</div>`)}
       </div>`;
       AutoDeploy.bind(body, { name, dir: wd, state: auto, isGit, render });
+    } else if (tab === 'settings' && item) {
+      const fl = (item.stacks.find(x => x.filesLive) || {}).filesLive;
+      body.innerHTML = UI.settings([
+        { label: 'Folder', desc: fl ? escapeHtml(window.FilesLive.describe({ ...fl, folder: fl.place === 'dockgate' ? fl.folder : group.dir })) : `<span class="td-mono">${escapeHtml(group.dir)}</span>`, action: UI.btn('Open folder in Files', `data-openfolder="${escapeHtml(group.dir)}"`) },
+        ...(fl && fl.place === 'dockgate' && fl.remote && group.record ? [{ label: 'Files live', desc: 'Kept in DockGate, copied to the server.', action: UI.btn('Copy to the server now', 'data-mirror-copy') }] : []),
+        { label: 'Environment', desc: 'The env files of the folder (.env, .env.local, .env.production..., also in subfolders) and the values DockGate gives to its tasks and recipes.', action: UI.btn('Open...', `data-cp-env="${escapeHtml(group.dir)}"`) },
+        { label: 'Terminal', desc: 'A shell in the project folder on the server.', action: UI.btn('Open', `data-term="${escapeHtml(group.name)}" data-cwd="${escapeHtml(group.dir)}"`) },
+        { label: 'Compose files, scaling', desc: 'Each stack has its own: open it under Overview.', action: '' },
+        { label: 'Delete the project', desc: `Stops and removes the containers of ${item.stacks.map(x => escapeHtml(x.name)).join(', ')}; optionally the files. Volumes stay unless you remove them.`, action: UI.btn('Delete...', `data-pg-delete="${escapeHtml(group.id)}"`, 'btn-danger') },
+      ]);
     } else if (tab === 'settings') {
       body.innerHTML = UI.settings([
         { label: 'Compose file', desc: 'Edit docker-compose.yml and redeploy.', action: UI.btn('Edit YAML', `data-edit="${n}"`) },
         ...(p.filesLive ? [{ label: 'Files live', desc: escapeHtml(window.FilesLive.describe(p.filesLive)),
           action: [p.filesLive.place === 'dockgate' && p.filesLive.remote ? UI.btn('Copy to the server now', 'data-mirror-copy') : '', p.filesLive.move ? UI.btn('Move files...', 'data-move-files') : ''].join(' ') }] : []),
         ...(window.FilesLive.canUpdateFromFolder(p) ? [{ label: 'New version from a folder', desc: 'Upload the folder again and rebuild.', action: UI.btn('Update from folder...', `data-update="${n}" data-rpath="${escapeHtml(wd)}" data-services="${escapeHtml((p.services || []).join(','))}"`) }] : []),
-        { label: 'Git', desc: isGit ? `${escapeHtml(git.repoUrl || '')}, ${escapeHtml(git.branch || '')}` : 'Not connected.', action: isGit ? UI.btn('Update from Git...', `data-git-update="${n}"`) : UI.btn('Connect to Git...', `data-git-connect="${n}"`) },
+        part ? { label: 'Git', desc: `The project's: ${escapeHtml(group.name)}.`, action: UI.btn('Open the project', `data-open-group="${escapeHtml(group.id)}" data-gtab="git"`) } : { label: 'Git', desc: isGit ? `${escapeHtml(git.repoUrl || '')}, ${escapeHtml(git.branch || '')}` : 'Not connected.', action: isGit ? UI.btn('Update from Git...', `data-git-update="${n}"`) : UI.btn('Connect to Git...', `data-git-connect="${n}"`) },
         { label: 'Environment', desc: 'The env files of the folder (.env, .env.local, .env.production..., also in subfolders) and the values DockGate gives to its tasks and recipes.', action: wd ? UI.btn('Open...', `data-cp-env="${escapeHtml(wd)}"`) : '' },
         { label: 'Scaling & health', desc: 'Replicas, auto-heal, Auto Scaling, Roll out.', action: UI.btn('Open...', `data-scaling="${n}"`) },
         ...(window.__swarmActive && !p.onSwarm && p.total > 0 ? [{ label: 'Swarm', desc: 'Run this stack on the Swarm cluster.', action: UI.btn('Move to Swarm...', `data-move-swarm="${n}"`) }] : []),
@@ -496,11 +574,43 @@ Router.register('compose', async (content, params = {}) => {
       try { const r = await API.post(`/compose/${enc}/mirror`, {}); showToast(`Copied to the server: ${r.uploaded} up, ${r.removed} removed${r.kept ? `, ${r.kept} taken from the server` : ''}`); }
       catch (e) { showToast(e.message, 'error', 9000); }
     });
-    body.querySelectorAll('[data-cp-go]').forEach(b => b.onclick = () => Router.navigate('deploy', { tab: 'compose', project: name, ptab: b.dataset.cpGo }, { replace: true }));
+    body.querySelectorAll('[data-cp-go]').forEach(b => b.onclick = () => Router.navigate('deploy', { ...here, ptab: b.dataset.cpGo }, { replace: true }));
     wireActions([], body);
   }
 
+  /** The "..." menu of a stack, the same in the list and on its project's page. */
+  function stackMenu(p) {
+    const n = escapeHtml(p.name), isGit = !!(p.isGit || p.deploySource === 'git'), part = !!(p.group && p.group.record);
+    return UI.menu([
+      { label: `${Icons.eye} Open the stack`, attrs: `data-open-proj="${n}"` },
+      p.onSwarm && window.__swarmActive ? { label: `${Icons.layers} Move back to Compose...`, attrs: `data-move-back="${escapeHtml(p.swarmPart ? p.swarmPart.stack : p.name)}"` } : null,
+      '-',
+      { label: `${Icons.play} Up`, attrs: `data-action="up" data-project="${n}"` },
+      { label: `${Icons.restart} Restart`, attrs: `data-action="restart" data-project="${n}"` },
+      { label: `${Icons.layers} Rebuild...`, attrs: `data-action="rebuild" data-project="${n}" data-services="${escapeHtml((p.services || []).join(','))}"` },
+      isGit && !part ? { label: 'Update from Git...', attrs: `data-git-update="${n}"` } : null,
+      p.total > 0 ? { label: 'Logs', attrs: `data-stack-logs="${n}"` } : null,
+      { label: `${Icons.stop} Down`, attrs: `data-action="down" data-project="${n}"` },
+      '-',
+      { label: `${Icons.trash} Delete stack...`, attrs: `data-delproj="${n}" data-remote="${p.remote ? 1 : ''}" data-adopted="${p.deploySource === 'adopt' ? 1 : ''}"`, danger: true },
+    ]);
+  }
+  const stackState = (p) => `${p.swarmPart ? `${UI.pill('info', 'Part on Swarm')}<div class="ui-sub">${escapeHtml(p.swarmPart.services.join(', '))} in stack ${escapeHtml(p.swarmPart.stack)}, ${p.running}/${p.total} here</div>` : p.onSwarm ? `${UI.pill('info', 'Runs on Swarm')}<div class="ui-sub">Swarm > Stacks</div>` : p.total === 0 ? UI.pill('off', 'not deployed') : p.running === p.total ? UI.pill('ok', `${p.running}/${p.total} running`) : p.running > 0 ? UI.pill('warn', `${p.running}/${p.total} running`) : UI.pill('off', 'stopped')}${stackImageNote(p)}`;
+  /** The stacks on their project's page. */
+  function stacksTable(stacks) {
+    return UI.table([{ label: 'Stack' }, { label: 'State' }, { label: 'Services' }, { label: '', align: 'right' }], stacks.map(p => ({ cells: [
+      `<a href="#" data-open-proj="${escapeHtml(p.name)}" style="color:inherit;font-weight:600">${escapeHtml(p.name)}</a><div class="td-mono text-xs text-muted" style="word-break:break-all">${escapeHtml(p.workingDir || '')}</div>`,
+      stackState(p), `<span class="text-sm">${(p.services || []).map(x => escapeHtml(x)).join(', ') || '-'}</span>`,
+      `<div class="td-actions" style="justify-content:flex-end">${p.onSwarm ? '' : p.total > 0 && p.running === p.total ? UI.btn('Logs', `data-stack-logs="${escapeHtml(p.name)}"`) : UI.btn('Up', `data-action="up" data-project="${escapeHtml(p.name)}"`)} ${stackMenu(p)}</div>`,
+    ] })), { minWidth: 0 });
+  }
+  // which projects of the list are open: remembered for this browser
+  const OPEN_KEY = 'dg-projects-open';
+  const openIds = () => { try { return new Set(JSON.parse(localStorage.getItem(OPEN_KEY) || '[]')); } catch (e) { return new Set(); /* storage blocked: closed */ } };
+  const setOpen = (id, on) => { const s = openIds(); if (on) s.add(id); else s.delete(id); try { localStorage.setItem(OPEN_KEY, JSON.stringify([...s])); } catch (e) { /* storage blocked: until the next refresh */ } };
+
   async function render() {
+    if (params.repo) return renderProject(null, params.repo);
     if (params.project) return renderProject(params.project);
     try {
       // Server filter (Deploy Phase 2c-1): this server, or every server's projects (a per-viewer choice, remembered)
@@ -519,9 +629,13 @@ Router.register('compose', async (content, params = {}) => {
       const remote = isRemoteActive();
       const dis = '';
       const hereProjects = (projects || []).filter(p => !p.otherServer); // the header counts this server's stacks only
-      const gitProjects = hereProjects.filter(p => p.isGit || p.deploySource === 'git');
+      readGroups(projects);
+      const items = ProjectGroups.arrange(projects || []), opened = openIds();
+      const hereItems = items.filter(i => !(i.stack || i.stacks[0]).otherServer), several = hereItems.some(i => i.group);
+      const gitProjects = gitTargets(hereProjects);
+      const other = (p) => !!p.otherServer;
       content.innerHTML = `
-        ${UI.header('Projects', `${hereProjects.length} Compose project${hereProjects.length === 1 ? '' : 's'} on this server${gitProjects.length ? `, ${gitProjects.length} from Git` : ''}. Click a stack to open its files, YAML, terminal and Git; its ⋯ menu has Up, Restart, Rebuild, Update from Git, Down and Delete.`,
+        ${UI.header('Projects', `${hereItems.length} Compose project${hereItems.length === 1 ? '' : 's'}${several ? ` (${hereProjects.length} stacks)` : ''} on this server${gitProjects.length ? `, ${gitProjects.length} from Git` : ''}. ${several ? 'A repository with several stacks is one project: ▸ shows its stacks. ' : ''}Click one to open its files, YAML, terminal and Git; its ⋯ menu has Up, Restart, Update from Git, Down and Delete.`,
           `<select class="input input-sm" id="compose-server-filter" aria-label="Server" title="Which server's projects" style="width:auto"><option value="this"${serverFilter === 'this' ? ' selected' : ''}>This server</option><option value="all"${serverFilter === 'all' ? ' selected' : ''}>All servers</option></select>
            <button class="btn btn-secondary btn-sm" id="compose-refresh" title="Refresh">${Icons.refresh}</button>
            <button class="btn btn-secondary btn-sm" id="compose-bulk-delete" style="display:none;color:var(--danger)">${Icons.trash} Delete <span id="bulk-count">0</span>...</button>
@@ -547,7 +661,9 @@ Router.register('compose', async (content, params = {}) => {
             <table>
               <thead><tr><th style="width:36px;text-align:center"><input type="checkbox" class="bulk-all" aria-label="Select all"></th><th>Stack</th><th>Where</th><th>Source</th><th>State</th><th>Services</th><th style="text-align:right">Actions</th></tr></thead>
               <tbody>
-                ${projects.map(p => {
+                ${items.flatMap(i => (i.group ? [{ head: i, open: opened.has(i.group.id) && !other(i.stacks[0]) }, ...(other(i.stacks[0]) ? [] : i.stacks.map(p => ({ p, of: i.group, hidden: !opened.has(i.group.id) })))] : [{ p: i.stack }])).map(({ p, head, open, of, hidden }) => {
+                  if (head) return ProjectGroups.rowHtml(head, { open, where: window.FilesLive.whereText(head.stacks[0], activeName) });
+                  const part = !!(of && of.record); // its Git is on the project's row
                   const isGit = !!(p.isGit || p.deploySource === 'git');
                   if (p.otherServer) {
                     // another server's project (All servers): from its record - switch to that server to work with it
@@ -559,31 +675,20 @@ Router.register('compose', async (content, params = {}) => {
                       <td><div class="td-actions" style="justify-content:flex-end"><button class="btn btn-xs btn-secondary" data-switch-server="${escapeHtml(p.otherServer.id)}">Switch to ${escapeHtml(p.otherServer.name)}</button></div></td></tr>`;
                   }
                   const gitBranch = p.gitInfo?.branch || '';
-                  return `<tr${isGit ? ` data-gitproj="${escapeHtml(p.name)}"` : ''}>
-                  <td style="text-align:center"><input type="checkbox" class="bulk-item" data-proj="${escapeHtml(p.name)}" data-remote="${p.remote ? 1 : ''}" data-adopted="${p.deploySource === 'adopt' ? 1 : ''}"></td>
-                  <td class="td-name"><a href="#" data-open-proj="${escapeHtml(p.name)}" style="color:inherit;font-weight:600">${escapeHtml(p.name)}</a>${p.workingDir ? `<div class="td-mono text-xs text-muted" title="${escapeHtml(p.workingDir)}" style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(p.workingDir)}</div>` : ''}</td>
+                  return `<tr${isGit && !part ? ` data-gitproj="${escapeHtml(p.name)}"` : ''}${of ? ` data-pg-in="${escapeHtml(of.id)}"${hidden ? ' hidden' : ''}` : ''}>
+                  <td style="text-align:center"><input type="checkbox" class="bulk-item"${of ? ` data-pg-in="${escapeHtml(of.id)}"` : ''} aria-label="Select ${escapeHtml(p.name)}" data-proj="${escapeHtml(p.name)}" data-remote="${p.remote ? 1 : ''}" data-adopted="${p.deploySource === 'adopt' ? 1 : ''}"></td>
+                  <td class="td-name"${of ? ' style="padding-left:44px"' : ''}><a href="#" data-open-proj="${escapeHtml(p.name)}" style="color:inherit;font-weight:600">${escapeHtml(p.name)}</a>${p.workingDir ? `<div class="td-mono text-xs text-muted" title="${escapeHtml(p.workingDir)}" style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(p.workingDir)}</div>` : ''}</td>
                   <td class="text-sm">${escapeHtml(window.FilesLive.whereText(p, activeName))}</td>
-                  <td>${isGit ? UI.chip(`git${gitBranch ? ', ' + escapeHtml(gitBranch) : ''}`, { title: p.gitInfo?.repoUrl || 'Git' }) + (p.gitProblem ? ` <span title="${escapeHtml(p.gitProblem)}">${UI.pill('warn', 'Git can not read it')}</span>` : '') : p.deploySource === 'adopt' ? UI.chip('adopted', { title: 'Adopted in place: the compose file lives on the server. Deleting stops and untracks it but never removes your folder.' }) : p.deploySource ? UI.chip(escapeHtml(p.deploySource)) : UI.chip('external', { title: 'Started outside DockGate (docker compose up on the server)' })}${p.folderGone ? ` <span title="Its folder is not there any more - deleted or moved outside DockGate. Git > Check for old records... removes the record">${UI.pill('bad', 'folder gone')}</span>` : ''}</td>
-                  <td>${p.swarmPart ? `${UI.pill('info', 'Part on Swarm')}<div class="ui-sub">${escapeHtml(p.swarmPart.services.join(', '))} in stack ${escapeHtml(p.swarmPart.stack)}, ${p.running}/${p.total} here</div>` : p.onSwarm ? `${UI.pill('info', 'Runs on Swarm')}<div class="ui-sub">Swarm > Stacks</div>` : p.total === 0 ? UI.pill('off', 'not deployed') : p.running === p.total ? UI.pill('ok', `${p.running}/${p.total} running`) : p.running > 0 ? UI.pill('warn', `${p.running}/${p.total} running`) : UI.pill('off', 'stopped')}${stackImageNote(p)}</td>
+                  <td>${part && p.deploySource === 'git' ? '' : isGit ? UI.chip(`git${gitBranch ? ', ' + escapeHtml(gitBranch) : ''}`, { title: p.gitInfo?.repoUrl || 'Git' }) + (p.gitProblem ? ` <span title="${escapeHtml(p.gitProblem)}">${UI.pill('warn', 'Git can not read it')}</span>` : '') : p.deploySource === 'adopt' ? UI.chip('adopted', { title: 'Adopted in place: the compose file lives on the server. Deleting stops and untracks it but never removes your folder.' }) : p.deploySource ? UI.chip(escapeHtml(p.deploySource)) : UI.chip('external', { title: 'Started outside DockGate (docker compose up on the server)' })}${p.folderGone ? ` <span title="Its folder is not there any more - deleted or moved outside DockGate. Git > Check for old records... removes the record">${UI.pill('bad', 'folder gone')}</span>` : ''}</td>
+                  <td>${stackState(p)}</td>
                   <td class="text-sm">${(p.services || []).map(x => escapeHtml(x)).join(', ') || '-'}</td>
                   <td><div class="td-actions" style="justify-content:flex-end">
                     ${p.onSwarm ? `<button class="btn btn-xs btn-secondary" data-open-stack="${escapeHtml(p.swarmPart ? p.swarmPart.stack : p.name)}" title="Open its stack in Swarm > Stacks">Open stack</button>`
                       : p.running > 0 && p.running === p.total
-                      ? (isGit ? `<button class="btn btn-xs btn-secondary" data-git-update="${escapeHtml(p.name)}" title="See what is new in Git, then pull it">Update...</button>` : `<button class="btn btn-xs btn-secondary" data-action="restart" data-project="${escapeHtml(p.name)}" ${dis}>${Icons.restart} Restart</button>`)
+                      ? (isGit && !part ? `<button class="btn btn-xs btn-secondary" data-git-update="${escapeHtml(p.name)}" title="See what is new in Git, then pull it">Update...</button>` : `<button class="btn btn-xs btn-secondary" data-action="restart" data-project="${escapeHtml(p.name)}" ${dis}>${Icons.restart} Restart</button>`)
                       : `<button class="btn btn-xs btn-secondary" data-action="up" data-project="${escapeHtml(p.name)}" ${dis}>${Icons.play} Up</button>`}
                     ${!p.onSwarm && p.total > 0 && window.__swarmActive ? `<button class="btn btn-xs btn-secondary" data-move-swarm="${escapeHtml(p.name)}" title="Run this project as a Swarm stack">${Icons.layers} Move to Swarm...</button>` : ''}
-                    ${UI.menu([
-                      { label: `${Icons.eye} Open the stack`, attrs: `data-open-proj="${escapeHtml(p.name)}"` },
-                      p.onSwarm && window.__swarmActive ? { label: `${Icons.layers} Move back to Compose...`, attrs: `data-move-back="${escapeHtml(p.swarmPart ? p.swarmPart.stack : p.name)}"` } : null,
-                      '-',
-                      { label: `${Icons.play} Up`, attrs: `data-action="up" data-project="${escapeHtml(p.name)}" ${dis}` },
-                      { label: `${Icons.restart} Restart`, attrs: `data-action="restart" data-project="${escapeHtml(p.name)}" ${dis}` },
-                      { label: `${Icons.layers} Rebuild...`, attrs: `data-action="rebuild" data-project="${escapeHtml(p.name)}" data-services="${escapeHtml((p.services || []).join(','))}" ${dis}` },
-                      isGit ? { label: 'Update from Git...', attrs: `data-git-update="${escapeHtml(p.name)}"` } : null,
-                      { label: `${Icons.stop} Down`, attrs: `data-action="down" data-project="${escapeHtml(p.name)}" ${dis}` },
-                      '-',
-                      { label: `${Icons.trash} Delete stack...`, attrs: `data-delproj="${escapeHtml(p.name)}" data-remote="${p.remote ? 1 : ''}" data-adopted="${p.deploySource === 'adopt' ? 1 : ''}"`, danger: true },
-                    ])}
+                    ${stackMenu(p)}
                   </div></td>
                 </tr>`;
                 }).join('')}
@@ -604,6 +709,13 @@ Router.register('compose', async (content, params = {}) => {
         try { if (await window.useServer(b.dataset.switchServer)) render(); } catch (e) { showToast(e.message, 'error'); }
       }));
       document.getElementById('compose-deploy-wizard')?.addEventListener('click', () => openDeployWizard(remote));
+      content.querySelectorAll('[data-pg-toggle]').forEach(b => b.addEventListener('click', () => {
+        const id = b.dataset.pgToggle, on = b.getAttribute('aria-expanded') !== 'true';
+        if (!content.querySelector(`tr[data-pg-in="${CSS.escape(id)}"]`)) return; // another server's: its stacks are named in the row
+        b.setAttribute('aria-expanded', String(on)); b.textContent = on ? '▾' : '▸';
+        content.querySelectorAll(`tr[data-pg-in="${CSS.escape(id)}"]`).forEach(r => { r.hidden = !on; });
+        setOpen(id, on);
+      }));
 
       wireActions(projects);
     } catch (err) { content.innerHTML = `${UI.errorState(err)}`; }
@@ -968,13 +1080,41 @@ Router.register('compose', async (content, params = {}) => {
   }
 
   // Delete a whole project: down (+volumes opt) + remove its files (remote folder / local managed dir).
+  function openDeleteGroup({ group: g, stacks }) {
+    const left = ProjectGroups.deleteOrder(stacks), total = left.length; // one by one, the one with the Git record last
+    UI.dialog({ title: 'Delete the project', saveLabel: 'Delete', danger: true, body: `<div style="display:flex;flex-direction:column;gap:10px">
+      <div class="text-sm">Delete <strong>${escapeHtml(g.name)}</strong>, the whole project?</div>
+      ${ProjectGroups.deleteText(g, stacks)}
+      ${ProjectGroups.filesGo(g, stacks) ? '<label style="display:flex;gap:8px;align-items:flex-start;font-weight:400"><input type="checkbox" id="dpg-files" checked> Remove the project files too</label>' : ''}
+      <label style="display:flex;gap:8px;align-items:flex-start;font-weight:400;color:var(--danger,#f85149)"><input type="checkbox" id="dpg-vols"><span>Also delete the data volumes of every stack - <strong>irreversible data loss</strong></span></label>
+      <label class="text-xs text-muted" for="dpg-confirm">Type <code style="background:var(--bg-primary);padding:1px 6px;border-radius:4px;border:1px solid var(--border);font-weight:600">${escapeHtml(g.name)}</code> to confirm:</label>
+      <input class="input" id="dpg-confirm" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${escapeHtml(g.name)}">
+      <div class="ui-sub" id="dpg-say" role="status"></div></div>`,
+    onSave: async (ov) => {
+      if (ov.querySelector('#dpg-confirm').value.trim() !== g.name) throw new Error(`Type ${g.name} to confirm`);
+      const files = ov.querySelector('#dpg-files'), say = ov.querySelector('#dpg-say');
+      const qs = `volumes=${ov.querySelector('#dpg-vols').checked ? 1 : 0}&files=${files && files.checked ? 1 : 0}`;
+      while (left.length) { // what failed stays first in the line: Delete again goes on from there
+        say.textContent = `Deleting ${left[0].name} (${total - left.length + 1} of ${total})...`;
+        try { await API.del(`/compose/${encodeURIComponent(left[0].name)}?${qs}`); }
+        catch (e) { say.textContent = left.length < total ? `${total - left.length} of ${total} stacks are deleted.` : ''; throw new Error(`${left[0].name} was not deleted: ${e.message}`, { cause: e }); }
+        left.shift();
+      }
+      showToast(`Deleted ${g.name}: ${stacks.map(p => p.name).join(', ')}`);
+      if (params.repo) Router.navigate('deploy', { tab: 'compose' }); else render();
+    } });
+  }
+
   function openDeleteProject(project, isRemote, isAdopted) {
+    // one stack of several: the checkout is the others' too - it goes with the last of them, or with the whole project
+    const g = (rowsNow.find(p => p.name === project) || {}).group, rest = g ? g.stacks.filter(x => x !== project) : [];
     const body = `<div style="display:flex;flex-direction:column;gap:10px">
       ${serverContextBanner()}
-      <div class="text-sm">Delete project <strong>${escapeHtml(project)}</strong>?</div>
+      <div class="text-sm">Delete ${g ? 'the stack' : 'project'} <strong>${escapeHtml(project)}</strong>${g ? ` of ${escapeHtml(g.name)}` : ''}?</div>
+      ${g ? `<div class="text-sm">${rest.map(x => `<b>${escapeHtml(x)}</b>`).join(', ')} ${rest.length === 1 ? 'stays' : 'stay'} as ${rest.length === 1 ? 'it is' : 'they are'}, and so do the files in <span class="td-mono">${escapeHtml(g.dir)}</span>: ${rest.length === 1 ? 'it uses' : 'they use'} them.${g.record ? ' An update of the project does not start this stack again.' : ''}</div>` : ''}
       ${isAdopted ? `<div class="card" style="padding:8px 10px;background:var(--accent-dim);font-size:12px">📌 <strong>Adopted in place.</strong> DockGate will stop the containers (<code>down</code>) and untrack the project, but <strong>never deletes your folder on the server</strong> - the files are yours.</div>` : ''}
       <label style="display:flex;gap:8px;align-items:flex-start;font-weight:400"><input type="checkbox" id="del-down" checked disabled> Stop &amp; remove containers (<code>docker compose down</code>)</label>
-      ${isAdopted
+      ${g ? '' : isAdopted
         ? `<label style="display:flex;gap:8px;align-items:flex-start;font-weight:400;opacity:.55"><input type="checkbox" id="del-files" disabled> Remove the project files - <strong>disabled for adopted projects</strong> (your folder is never deleted)</label>`
         : `<label style="display:flex;gap:8px;align-items:flex-start;font-weight:400"><input type="checkbox" id="del-files" checked> Remove the project files ${isRemote ? '(the folder on the remote server)' : '(DockGate-managed files)'}</label>`}
       <label style="display:flex;gap:8px;align-items:flex-start;font-weight:400;color:var(--danger,#f85149)"><input type="checkbox" id="del-vols"> Also delete data volumes - <strong>irreversible data loss</strong></label>
@@ -996,12 +1136,13 @@ Router.register('compose', async (content, params = {}) => {
       if (!delMatches()) return;
       btn.disabled = true; btn.textContent = 'Deleting...';
       const vols = root.querySelector('#del-vols').checked ? 1 : 0;
-      const files = root.querySelector('#del-files').checked ? 1 : 0;
+      // a stack of several: DockGate keeps the files while another one uses them; a checkout made by hand is never removed
+      const files = g ? (g.record ? 1 : 0) : root.querySelector('#del-files').checked ? 1 : 0;
       try {
         const done = await API.del(`/compose/${project}?volumes=${vols}&files=${files}`);
         // a clone shared by the stacks of one deploy stays for the others: say so, it was asked to be removed
         const kept = done && done.keptFiles;
-        if (kept) showToast(`Deleted "${project}". Its files stay in ${kept.folder}: ${kept.sharedWith.join(', ')} ${kept.sharedWith.length === 1 ? 'uses' : 'use'} them - they go with the last of these stacks.`, 'info', 14000);
+        if (kept && !g) showToast(`Deleted "${project}". Its files stay in ${kept.folder}: ${kept.sharedWith.join(', ')} ${kept.sharedWith.length === 1 ? 'uses' : 'use'} them - they go with the last of these stacks.`, 'info', 14000);
         else showToast(`Deleted "${project}"`);
         m.close();
         render();
@@ -1045,11 +1186,12 @@ Router.register('compose', async (content, params = {}) => {
       const prog = root.querySelector('#bdel-progress');
       prog.style.display = 'block';
 
+      projs = ProjectGroups.deleteOrder(projs.map(p => ({ ...p, group: (rowsNow.find(x => x.name === p.name) || {}).group })));
       let success = 0, fails = 0;
       for (let i = 0; i < projs.length; i++) {
         const p = projs[i];
         prog.textContent = `Deleting ${i+1}/${projs.length}: ${escapeHtml(p.name)}...`;
-        const files = (filesChecked && !p.isAdopted) ? 1 : 0;
+        const files = (filesChecked && !p.isAdopted && !(p.group && !p.group.record)) ? 1 : 0; // a checkout made by hand stays
         try {
           await API.del(`/compose/${p.name}?volumes=${vols}&files=${files}`);
           success++;
@@ -1702,49 +1844,54 @@ Router.register('compose', async (content, params = {}) => {
   // the one before it; "Redeploy this" puts its files back and runs `up -d` (volumes untouched).
   const wireDeployLogs = (el) => el.querySelectorAll('[data-dep-log]').forEach(b => b.addEventListener('click', () => Router.navigate('deploy', { tab: 'tasks', dir: b.dataset.depDir, view: 'runs', run: b.dataset.depLog })));
   // -> the deploys it lists. dir: the stack's folder, where the runs of older entries are.
-  async function openDeployHistory(project, target, dir = '') {
+  // readAll: the deploys of every stack of a project with several, merged (stack, whole on each).
+  async function openDeployHistory(project, target, dir = '', readAll = null) {
     let rows = [];
-    try { rows = (await API.get(`/compose/${encodeURIComponent(project)}/deploys`)).deploys || []; }
+    try { rows = readAll ? (await readAll()).slice(0, 20) : (await API.get(`/compose/${encodeURIComponent(project)}/deploys`)).deploys || []; }
     catch (e) { showToast(e.message, 'error'); return; }
     const when = (ms) => (ms ? formatTime(new Date(ms).toISOString()) : '-'); // stored in milliseconds
     const kindLabel = { recipe: 'deploy recipe', 'scheduled sync': 'deploy', scale: 'replicas', 'scale-reset': 'back to the files', editor: 'editor', redeploy: 'earlier version', up: 'Up', rebuild: 'rebuild', deploy: 'deploy', 'image update': 'image update', 'image rollback': 'image roll back' };
     const detailText = (d) => { try { const x = JSON.parse(d.details || 'null'); return x && x.recipe ? `<div class="ui-sub">${escapeHtml(x.recipe)}</div>` : x && x.service ? `<div class="ui-sub">${escapeHtml(x.service)}: ${escapeHtml(x.from || '?')} -> ${escapeHtml(x.to || '?')}</div>` : ''; } catch (e) { return ''; } };
     const srcText = (d) => d.source === 'git' ? `git${d.git_commit ? ` <span class="td-mono">${escapeHtml(d.git_commit.slice(0, 7))}</span>` : ''}` : escapeHtml(d.source || '');
     const run = (d) => { const x = AutoDeploy.details(d), at = x.dir || dir; return x.run && at ? UI.btn('Log', `data-dep-log="${escapeHtml(String(x.run))}" data-dep-dir="${escapeHtml(at)}"`) : ''; };
-    const withFiles = rows.filter(d => d.has_files);
-    const current = withFiles[0];
-    const body = rows.length ? UI.table([{ label: 'When' }, { label: 'How' }, { label: 'Started by' }, { label: 'Result' }, { label: '', align: 'right' }], rows.map((d, i) => {
-      const prev = withFiles.find(x => x.id < d.id);
+    // the files of a deploy of every stack are one stack's: the project goes back with Git, not with them
+    const withFiles = rows.filter(d => d.has_files && !(readAll && d.whole));
+    const stackOf = (d) => (readAll ? d.stack : project);
+    const currentOf = (d) => withFiles.find(x => stackOf(x) === stackOf(d));
+    const body = rows.length ? UI.table([{ label: 'When' }, ...(readAll ? [{ label: 'Stack' }] : []), { label: 'How' }, { label: 'Started by' }, { label: 'Result' }, { label: '', align: 'right' }], rows.map((d, i) => {
+      const prev = withFiles.find(x => x.id < d.id && stackOf(x) === stackOf(d)), current = currentOf(d), own = withFiles.includes(d);
       const same = current && d.files_hash && d.files_hash === current.files_hash;
       return { cells: [
-        `${when(d.finished_at || d.started_at)}${d.id === (current && current.id) ? '<div class="ui-sub">files in use now</div>' : ''}`,
+        `${when(d.finished_at || d.started_at)}${!readAll && d.id === (current && current.id) ? '<div class="ui-sub">files in use now</div>' : ''}`,
+        ...(readAll ? [d.whole ? 'every stack' : escapeHtml(d.stack)] : []),
         `${escapeHtml(kindLabel[d.kind] || d.kind || 'deploy')}${d.source && d.source !== d.kind ? `, ${srcText(d)}` : ''}${detailText(d)}`,
         escapeHtml(AutoDeploy.startedBy(d)),
         d.status === 'done' ? UI.pill('ok', 'deployed') : `${UI.pill('bad', 'failed')}${d.error ? `<div class="ui-sub" title="${escapeHtml(d.error)}" style="max-width:420px;white-space:normal;word-break:break-word">${escapeHtml(d.error.slice(0, 240))}</div>` : ''}`,
-        `${run(d)} ${d.has_files && prev ? UI.btn('Changes', `data-hdiff="${d.id}" data-hprev="${prev.id}"`) : ''} ${d.has_files && !same ? UI.btn('Redeploy this...', `data-hredeploy="${d.id}"`) : ''}`,
+        `${run(d)} ${own && prev ? UI.btn('Changes', `data-hdiff="${d.id}" data-hprev="${prev.id}"`) : ''} ${own && !same ? UI.btn('Redeploy this...', `data-hredeploy="${d.id}"`) : ''}`,
       ] };
-    }), { minWidth: 0 }) : '<p class="text-sm text-muted">No deploys recorded yet. From now on every deploy of this stack is listed here with the compose files it used.</p>';
-    const histBody = `<p class="text-sm text-muted" style="margin:0 0 10px">The last 20 deploys on this server. Redeploying an older one restores its compose files and runs <span class="td-mono">up -d</span>; volumes are not touched.</p>${body}`;
+    }), { minWidth: 0 }) : `<p class="text-sm text-muted">No deploys recorded yet. From now on every deploy of this ${readAll ? 'project' : 'stack'} is listed here with the compose files it used.</p>`;
+    const histBody = `<p class="text-sm text-muted" style="margin:0 0 10px">The last 20 deploys on this server. Redeploying an older one restores its compose files and runs <span class="td-mono">up -d</span>; volumes are not touched.${readAll ? ' To bring every stack back to an earlier commit, use <b>Go back...</b> on the Git tab.' : ''}</p>${body}`;
     const m = target ? (target.innerHTML = histBody, { overlay: target, close() {} }) : showModal(`Deploys of ${project}`, histBody, [{ label: 'Close', className: 'btn btn-secondary' }]);
     if (!target) m.overlay.querySelector('.modal')?.classList.add('ui-modal-wide');
     wireDeployLogs(m.overlay);
     m.overlay.querySelectorAll('[data-hdiff]').forEach(b => b.addEventListener('click', async () => {
       try {
-        const [a, c] = await Promise.all([API.get(`/compose/${encodeURIComponent(project)}/deploys/${b.dataset.hprev}`), API.get(`/compose/${encodeURIComponent(project)}/deploys/${b.dataset.hdiff}`)]);
+        const at = stackOf(rows.find(x => String(x.id) === b.dataset.hdiff));
+        const [a, c] = await Promise.all([API.get(`/compose/${encodeURIComponent(at)}/deploys/${b.dataset.hprev}`), API.get(`/compose/${encodeURIComponent(at)}/deploys/${b.dataset.hdiff}`)]);
         const names = [...new Set([...Object.keys(a.files || {}), ...Object.keys(c.files || {})])];
         const html = names.map(n => `<div class="ui-sub td-mono" style="margin:8px 0 4px">${escapeHtml(n)}</div>${lineDiffHtml((a.files || {})[n] || '', (c.files || {})[n] || '')}`).join('');
         showModal('Changes in this deploy', `<p class="text-sm text-muted" style="margin:0 0 6px">Compared with the deploy before it (${escapeHtml(when(a.finished_at))}).</p>${html || '<p class="text-sm">No file changes.</p>'}`, [{ label: 'Close', className: 'btn btn-secondary' }]);
       } catch (e) { showToast(e.message, 'error'); }
     }));
     m.overlay.querySelectorAll('[data-hredeploy]').forEach(b => b.addEventListener('click', () => {
-      const d = rows.find(x => String(x.id) === b.dataset.hredeploy);
+      const d = rows.find(x => String(x.id) === b.dataset.hredeploy), stack = stackOf(d);
       secConfirm({
-        title: `Redeploy ${project} as of ${when(d.finished_at)}`,
+        title: `Redeploy ${stack} as of ${when(d.finished_at)}`,
         change: `The compose files saved at that deploy${d.git_commit ? ` (git ${escapeHtml(d.git_commit.slice(0, 7))})` : ''} replace the current ones, then <span class="td-mono">docker compose up -d</span> recreates what changed.`,
         protects: 'Volumes and their data stay. The current files are in this history too, so you can come back to them.' + (d.source === 'git' ? ' For a Git stack the next sync deploys the latest commit again.' : ''),
         confirmLabel: 'Redeploy',
         onConfirm: async () => {
-          try { const r = await API.post(`/compose/${encodeURIComponent(project)}/deploys/${d.id}/redeploy`, {}); m.close(); if (r.jobId) openDeployLog(r.jobId, project); }
+          try { const r = await API.post(`/compose/${encodeURIComponent(stack)}/deploys/${d.id}/redeploy`, {}); m.close(); if (r.jobId) openDeployLog(r.jobId, stack); }
           catch (e) { showToast(e.message, 'error', 8000); }
         },
       });
@@ -1834,9 +1981,9 @@ Router.register('compose', async (content, params = {}) => {
           // the list was drawn when the deploy started (one stack recorded, nothing running): it read "not deployed"
           // until the next automatic refresh - which waits while this window is open
           if (!params.project) render();
-          if (job.status === 'done' && /^[\w.-]+$/.test(project || '') && !params.project && !root.querySelector('[data-dl-open]')) { // a finished deploy -> its page
+          if (job.status === 'done' && /^[\w.-]+$/.test(project || '') && !params.project && !params.repo && !root.querySelector('[data-dl-open]')) { // a finished deploy -> its page
             const b = document.createElement('button'); b.className = 'btn btn-primary'; b.dataset.dlOpen = '1'; b.textContent = 'Open the project';
-            b.onclick = () => { m.close(); Router.navigate('deploy', { tab: 'compose', project }); };
+            b.onclick = () => { m.close(); Router.navigate('deploy', { tab: 'compose', repo: project }); }; // one with a single stack opens that stack
             root.querySelector('#modal-footer')?.prepend(b);
           }
           break;
@@ -1925,7 +2072,7 @@ Router.register('compose', async (content, params = {}) => {
 
   await render();
   // Auto-refresh project running counts; skip while a modal/input is active
-  refreshTimer = setInterval(() => { if (!params.project && !shouldSkipAutoRefresh()) render(); }, 15000); // a project's page refreshes itself (Refresh button)
+  refreshTimer = setInterval(() => { if (!params.project && !params.repo && !shouldSkipAutoRefresh()) render(); }, 15000); // a project's page refreshes itself (Refresh button)
   // Refresh the Deploys console more often while something is running (cheap; in-memory job list)
   deployTimer = setInterval(() => { if (!shouldSkipAutoRefresh()) renderDeploys(); }, 3000);
   return () => { if (refreshTimer) clearInterval(refreshTimer); if (deployTimer) clearInterval(deployTimer); };

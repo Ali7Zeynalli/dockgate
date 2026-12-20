@@ -2,6 +2,24 @@
 
 ---
 
+## [2.93.168] - 2026-12-20
+
+### Added
+- **One project per repository.** In Deploy > Projects the stacks of one repository are one row that opens to its stacks, with a state like *2 of 3 running*. Update, Up, Restart, Down and Delete work on the whole project, and on each stack alone.
+- **A page for the project.** Git, Deploys and Automation are shared by its stacks and are there once. A stack's own page keeps its services, files and scaling, and leads back to the project. Older links to a stack's Git, Deploys or Automation tab open the project's.
+- **Delete the project...** names the stacks and the folder that go. If one stack fails, the window says so and goes on from it.
+- Stacks started by hand from one Git checkout are grouped too. Their folder is never deleted, and their updates stay on each stack.
+
+Nothing is renamed or moved: Compose names, containers, volumes and webhook addresses stay, and a repository with one stack looks as before.
+
+### Fixed
+- **A deleted stack came back.** It stayed in the deploy of its project, and the next update started it again.
+- *Update all from Git* tried a repository once for each of its stacks. Now once.
+- *Up* of one stack marked the new commit as deployed for the whole project, although the other stacks still ran the old one.
+- The deploy history of a stack did not list updates made in the *Update from Git* window when another stack holds the project's Git record.
+
+---
+
 ## [2.93.167] - 2026-12-20
 
 ### Added
