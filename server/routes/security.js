@@ -908,8 +908,9 @@ router.get('/:id/services/:item/info', send(async (req) => {
         timerEnabled: /^enabled/.test((sec.rhtimer || '').trim()),
       };
     }
-    out.pending = Number((sec.pending || '').trim()) || 0;
-    out.rebootRequired = /yes/.test(sec.reboot || '');
+    const u = require('../os-scan').fromSections(sec); // a check that failed is null with its reason, never 0
+    out.pending = u.pending; out.pendingError = u.error;
+    out.rebootRequired = u.reboot; out.rebootWhy = u.rebootWhy;
   }
   return out;
 }));

@@ -11,4 +11,5 @@ test('alerts: account alert rules have their own "when" text', () => {
   assert.match(ctx.alertWhen('ssh_root_login', {}), /logs in as root over SSH/);
   assert.match(ctx.alertWhen('user_added', {}), /user account appears that DockGate did not create/);
   assert.match(ctx.alertWhen('ssh_keys_changed', {}), /authorized_keys changes outside DockGate/);
+  assert.match(ctx.alertWhen('os_updates', {}), /daily check of Servers > Updates/);
 });

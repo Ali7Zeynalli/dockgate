@@ -2,6 +2,19 @@
 
 ---
 
+## [2.93.169] - 2026-12-21
+
+### Added
+- **Servers > Updates: what every server can update, in one list.** How many packages wait, how many of them are security updates, whether the server waits for a reboot and why (*new kernel 5.15.0-100*), and when it was checked. **Packages...** shows each package with its installed and its new version; those of Docker are marked, as updating them can restart the containers. **Check all** asks every server at once (Debian, Ubuntu, the RHEL family, Alpine). A check brings the package lists up to date and installs nothing.
+- **A daily check with one message for all servers** when there is something new: first updates, a new security update, a reboot that became needed, a newer Ubuntu release, a check that fails. The same finding is not sent again the next day. It can be turned off on the page, and the message in Settings > Notifications (*Server updates available*).
+
+### Fixed
+- **A failed check for updates no longer reads as "0".** Software > Auto updates showed 0 pending updates when the package manager had failed; it says *unknown* with the reason. Servers > Updates also says when the numbers come from old package lists (no repository answered, or DockGate's user may not refresh them).
+- **Software > Auto updates on the RHEL family says when a reboot is needed.** It looked only for a file these systems do not have. On every system a newer kernel that is installed but not running yet counts too, and a tool that fails is no longer taken for a "yes" on the Overview.
+- **Script block "Update the system", security updates only:** on a Debian or Ubuntu server without `unattended-upgrades` it updated every package. It now updates only those with a new version in a security repository. A script written before keeps its old text until you save it to the server again.
+
+---
+
 ## [2.93.168] - 2026-12-20
 
 ### Added

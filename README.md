@@ -6,10 +6,10 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/DockGate-v2.93.168-00d4aa?style=for-the-badge&logo=docker&logoColor=white" alt="DockGate">
+  <img src="https://img.shields.io/badge/DockGate-v2.93.169-00d4aa?style=for-the-badge&logo=docker&logoColor=white" alt="DockGate">
   <img src="https://img.shields.io/badge/Node.js-22-339933?style=for-the-badge&logo=node.js&logoColor=white" alt="Node">
   <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="License">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Changelog-v2.93.168-orange?style=for-the-badge" alt="Changelog"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Changelog-v2.93.169-orange?style=for-the-badge" alt="Changelog"></a>
   <img src="https://img.shields.io/badge/RAM-≤256MB-success?style=for-the-badge" alt="RAM">
 </p>
 
@@ -54,7 +54,7 @@ One container that manages Docker, Compose, Docker Swarm and the servers they ru
 | **Overview** | Dashboard, Monitoring (every server) |
 | **Docker** | Resources (Containers, Images, Builds, Volumes, Networks, Cleanup), Deploy (Projects, App templates, Tasks), Swarm, Databases, Logs & events |
 | **Web** | Uptime, Proxies & SSL |
-| **Servers** | Servers, SSH keys, Edge agent |
+| **Servers** | Servers, Updates, Users, SSH keys, Edge agent |
 | **Server** - the one picked in the top bar | Status (overview, graphs, alerts, logs, system info, connection), Security (SSH, users, firewall, fail2ban, honeypot, live firewall), System (names, network, time, disks and swap, kernel, config files), Software (setup, services, Docker engine, auto updates), Automation (cron, timers, scripts, schedules) |
 | **Tools** | Terminal, Files |
 | **System** - DockGate itself | Settings, Activity (audit log, notifications sent), Help (this guide, inside DockGate) |
@@ -362,6 +362,7 @@ Grouped as in the sidebar. Every group links to its page in the [guide](guide/RE
 ### Servers
 
 - **Servers** - hosts over SSH (password, key, key with passphrase), each with an optional **access password** asked once per session.
+- **Updates** - what every server can update in one list: packages, security updates, a needed reboot and why; checked once a day, with one message when there is something new.
 - **SSH keys** - key pairs for **Git deploys**: generate (ed25519 or RSA) or import, copy the public key to GitHub or GitLab as a deploy key. The private key is encrypted and never shown.
 - **Edge agent** - a small agent on each server with no network port: alerts while DockGate is offline, and the replicas, auto-heal and Auto Scaling rules, only when signed by your DockGate.
 

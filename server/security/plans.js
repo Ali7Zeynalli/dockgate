@@ -8,6 +8,7 @@
 //
 // A "plan" is { steps: [ { label, cmd } | { label, test: {...} } ], rollback? } - see worker.js.
 const P = require('./parse');
+const osScan = require('../os-scan');
 
 const b64 = (s) => Buffer.from(String(s), 'utf8').toString('base64');
 const writeFile = (path, content, mode) =>
@@ -32,7 +33,7 @@ const READ_ACCESS = [
   `echo @@legacy; {{S}}cat ${LEGACY} 2>/dev/null`,
   'echo @@sshver; ssh -V 2>&1 | head -1',
   "echo @@include; grep -iE '^[[:space:]]*Include[[:space:]]' /etc/ssh/sshd_config 2>/dev/null",
-  'echo @@reboot; { [ -f /var/run/reboot-required ] && echo yes; command -v needs-restarting >/dev/null 2>&1 && { {{S}}needs-restarting -r >/dev/null 2>&1 || echo yes; }; } ; true',
+  osScan.rebootCommand(),
 ].join('; ');
 
 const READ_FIREWALL = [
@@ -871,11 +872,10 @@ const SERVICE_INFO = {
     'echo @@dockgate; cat /etc/apt/apt.conf.d/52dockgate-unattended 2>/dev/null',
     "echo @@timer; systemctl list-timers apt-daily-upgrade.timer dnf-automatic.timer --no-pager 2>/dev/null | sed -n '2,3p'",
     'echo @@last; {{S}}tail -n 40 /var/log/unattended-upgrades/unattended-upgrades.log 2>/dev/null',
-    "echo @@pending; if command -v apt >/dev/null 2>&1; then apt list --upgradable 2>/dev/null | tail -n +2 | wc -l; else dnf -q check-update 2>/dev/null | grep -c '^[a-zA-Z0-9]'; fi",
     "echo @@rhel; grep -E '^(apply_updates|upgrade_type|reboot)[[:space:]]*=' /etc/dnf/automatic.conf 2>/dev/null",
     'echo @@rhtimer; systemctl is-enabled dnf-automatic.timer 2>/dev/null',
     "echo @@rhpkg; rpm -q dnf-automatic dnf5-plugin-automatic 2>/dev/null | grep -v 'not installed'",
-    'echo @@reboot; [ -f /var/run/reboot-required ] && echo yes; true',
+    osScan.scanCommand({ refresh: false }), // what can be updated and whether a restart is needed, as Servers > Updates reads it
   ],
 };
 const serviceInfoScript = (item) => [...SERVICE_INFO[item], logsFor(item)].join('; ');
