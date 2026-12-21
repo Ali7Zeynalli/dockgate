@@ -1,4 +1,4 @@
-# Servers > Servers, Users, SSH keys, Edge agent
+# Servers > Servers, Updates, Users, SSH keys, Edge agent
 
 > **Where:** sidebar **Servers**
 
@@ -32,6 +32,28 @@ Edit, remove and Docker access of a server are in its console -> **Settings**. A
 - It covers every way in: the pages, the Server Console APIs (`/api/servers/<id>/...`), live streams - terminals, logs, stats, events, builds - and **Servers > Users** (a server this session has not unlocked is listed there but not read or changed).
 - After it is typed, this session can use the server for 12 hours. Signing out, another browser or login, and a DockGate restart ask again. One person unlocking it does not unlock it for anyone else.
 - The health numbers on the dashboards (CPU, memory, disk, alerts) are shown without it.
+
+---
+
+## Updates
+
+What every server can update, in one list, so you do not have to open them one by one. Servers that need a look come first.
+
+![Updates](images/server-updates.png)
+
+| Column | What it says |
+|---|---|
+| **State** | *Security updates*, *Updates*, *Up to date*, *Old package lists*, *Check failed* (with the reason), *Not checked yet* |
+| **Updates** | How many packages have a new version. *held*: packages you told the system not to update. *of Docker*: Docker's own packages - updating them can restart Docker and the containers |
+| **Security** | How many of them are security updates. *unknown*: the system does not say which are (Alpine, CentOS Stream) |
+| **Reboot** | *Reboot needed*, with the reason: the packages that ask for it, or a newer kernel that is installed but not running yet |
+
+- **Check all** asks every server now, **Check** asks one. A check runs `apt-get update` (or what `dnf`, `yum`, `apk` have for it) and reads what would be updated. **It installs nothing.**
+- **Packages...** lists each package with its installed and its new version. **Install them in Setup...** opens Software > Setup of that server, where **System update** installs them.
+- **Check once a day** (on by default) sends one message for all servers when there is something new: first updates, a new security update, a reboot that became needed, a newer Ubuntu release, a check that fails. The same finding is not sent again the next day. Turn the message off in **Settings > Notifications** (*Server updates available*). A server that does not answer is reported by its own rule (*Server not reachable*).
+- A newer release of Ubuntu is only named. DockGate does not upgrade a server from one release to the next.
+- **Local** is the machine DockGate runs on. It is asked through a short-lived helper container; with `DG_HOST_ACCESS=off` it is not in the list.
+- A server with an **access password** this session has not typed shows only that it is locked. The daily check covers it too.
 
 ---
 
@@ -107,6 +129,9 @@ Installs and updates run as **agent jobs** with a log; closing the window does n
 | `Host key mismatch - this server presented a different SSH host key than the one DockGate pinned. ...` | The server's host key changed | If you rebuilt or reinstalled the server, re-trust it in **Server > Security > Access & SSH**. Otherwise do not connect (possible man-in-the-middle) |
 | `Current access password is incorrect - cannot change or remove this server` | The server has an access password | Enter the right one |
 | `SSH key not found` | The key was deleted | Pick another key |
+| Updates: *Old package lists ... sudo: a password is required* | DockGate's user may not run `apt-get update` without a password, so the numbers come from the lists the server has | Give that user `sudo` without a password (**Server > Software > Setup > Deploy user**), then **Check** |
+| Updates: *Old package lists ... Failed to fetch* | A package repository did not answer | Check the server's internet access and DNS, or remove the repository that no longer exists |
+| Updates: *Check failed* | The server did not answer, or its package manager ended with the error shown (for example *Unmet dependencies*) | Fix what the message names on the server, then **Check** |
 | Users: a column shows **locked** | The server has an access password this session has not typed | **Open server**, type it, come back and **Refresh** |
 | Users: a column shows **unreadable** | DockGate could not reach the server or read its users (the reason is under the table) | Check the server is up and DockGate's login works (**Test** in its Settings) |
 | Users > Add a key: *skipped: no user ... on this server* | That user does not exist there | Create it on that server first (**Server > Security > Users & keys**), or pick other servers |

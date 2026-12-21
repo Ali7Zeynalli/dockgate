@@ -4,7 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'); const os = require('os'); const path = require('path');
-const { execFile } = require('child_process');
+const { execFile, execFileSync, spawnSync } = require('child_process');
 const B = require('../../server/script-builder');
 
 const BASE = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-sb-'));
@@ -100,6 +100,27 @@ test('system update: apt with security updates, then a reboot only when the syst
   assert.match(full, /dist-upgrade/); assert.ok(!/autoremove/.test(full));
   assert.match(B.build({ name: 'x', steps: [{ type: 'os_update', mode: 'security' }] }), /dnf -y -q upgrade --security/);
   assert.throws(() => B.build({ name: 'x', steps: [{ type: 'reboot_if_needed', window: '25:00-26:00' }] }), /Only between/);
+});
+
+test('system update, security only: without unattended-upgrade only the security packages are updated, not all of them', () => {
+  const text = B.build({ name: 'x', steps: [{ type: 'os_update', mode: 'security', autoremove: 'no' }] });
+  const go = (list) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-secupd-')), bin = path.join(dir, 'bin'); fs.mkdirSync(bin);
+    for (const t of ['bash', 'sh', 'awk', 'sed', 'grep', 'tr', 'date', 'hostname', 'cat', 'mkdir', 'rm', 'dirname', 'basename', 'env', 'head', 'tail', 'id', 'mktemp', 'xargs']) { try { fs.symlinkSync(execFileSync('sh', ['-c', `command -v ${t}`]).toString().trim(), path.join(bin, t)); } catch (e) { /* not on this machine */ } }
+    const put = (n, b) => fs.writeFileSync(path.join(bin, n), `#!/bin/sh\necho "${n} $*" >> ${dir}/calls\n${b}\n`, { mode: 0o755 });
+    put('apt-get', `case "$*" in *-s*) cat <<'E'\n${list}\nE\n;; esac`); put('apt-mark', 'case "$1" in showauto) echo libssl3;; esac');
+    fs.writeFileSync(path.join(dir, 's.sh'), text);
+    const r = spawnSync('/bin/bash', [path.join(dir, 's.sh')], { env: { PATH: bin, HOME: dir }, encoding: 'utf8' });
+    const calls = fs.readFileSync(`${dir}/calls`, 'utf8').trim().split('\n'); fs.rmSync(dir, { recursive: true, force: true });
+    return { calls, out: r.stdout + r.stderr, code: r.status };
+  };
+  const r = go(`Inst libssl3 [1] (2 Debian-Security:12/stable-security [amd64])\nInst tzdata [1] (2 Debian:12/stable-updates [all])`);
+  assert.equal(r.code, 0, r.out);
+  const did = r.calls.filter(c => c.startsWith('apt-get') && !/ -s |update/.test(c));
+  assert.equal(did.length, 1, r.calls.join('\n')); assert.match(did[0], /install --only-upgrade libssl3$/); assert.ok(!/tzdata/.test(did[0]));
+  assert.ok(r.calls.includes('apt-mark auto libssl3'), 'a package that came in as a dependency stays one');
+  const none = go('Inst tzdata [1] (2 Debian:12/stable-updates [all])');
+  assert.equal(none.code, 0, none.out); assert.match(none.out, /No security updates/); assert.ok(!none.calls.some(c => /install|upgrade /.test(c) && !/ -s /.test(c)), none.calls.join('\n'));
 });
 
 test('self-repair: a fix runs only when a check failed; a working fix counts as fixed, a failing one is reported', async () => {

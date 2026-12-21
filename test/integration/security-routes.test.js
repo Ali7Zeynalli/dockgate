@@ -214,6 +214,17 @@ test('auto updates: RHEL family goes to dnf-automatic, choices validated', async
   assert.strictEqual((await request(app).post('/api/servers/srv/services/unattended-upgrades/settings').send({ enabled: true, autoReboot: true, rebootTime: '25:00' })).status, 400);
 });
 
+test('auto updates: a check that failed is "unknown" with its reason, never 0; RHEL says when a reboot is needed', async () => {
+  const get = () => request(app).get('/api/servers/srv/services/unattended-upgrades/info');
+  fixture = { family: 'rhel', mgr: 'dnf', list: "Error: Failed to download metadata for repo 'baseos'", listcode: '1', reboot: '', end: '' };
+  let r = await get();
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  assert.strictEqual(r.body.pending, null); assert.match(r.body.pendingError, /Failed to download metadata/); assert.strictEqual(r.body.rebootRequired, false);
+  fixture = { family: 'rhel', mgr: 'dnf', list: 'bash.x86_64 5.1-9 baseos', listcode: '100', reboot: 'yes\npkg glibc', end: '' };
+  r = await get();
+  assert.strictEqual(r.body.pending, 1); assert.strictEqual(r.body.rebootRequired, true); assert.deepStrictEqual(r.body.rebootWhy, ['glibc']);
+});
+
 test('fail2ban: the files on the server are returned; preview builds what Save would write, bad values refused', async () => {
   const F2B = require('../../server/security/fail2ban');
   const s = F2B.normalizeSettings(F2B.DEFAULTS);

@@ -117,7 +117,17 @@ function stepShell(s) {
         '  export DEBIAN_FRONTEND=noninteractive',
         '  apt-get update -q',
         all ? '  apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade'
-          : '  if command -v unattended-upgrade >/dev/null 2>&1; then unattended-upgrade -v; else apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade; fi',
+          : [
+            '  if command -v unattended-upgrade >/dev/null 2>&1; then unattended-upgrade -v',
+            '  else',
+            // only the packages a security repository has a new version of; those that came in as a dependency stay marked so
+            `    sec=$(LC_ALL=C apt-get -s dist-upgrade | awk '/^Inst [^ ]+ \\[.*[Ss]ecurity/ { print $2 }')`,
+            '    if [ -z "$sec" ]; then echo "No security updates"; else',
+            '      auto=$(apt-mark showauto $sec)',
+            '      apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install --only-upgrade $sec && { [ -z "$auto" ] || apt-mark auto $auto >/dev/null; }',
+            '    fi',
+            '  fi',
+          ].join('\n'),
         rm ? '  apt-get -y -q autoremove' : '',
         'elif command -v dnf >/dev/null 2>&1; then',
         `  dnf -y -q upgrade${all ? '' : ' --security'}`,

@@ -192,4 +192,4 @@ function statusOf(serverId) {
 }
 function forget(serverId) { state.delete(serverId); for (const k of [...lastSent.keys()]) if (k.startsWith(serverId + ':')) lastSent.delete(k); }
 
-module.exports = { start, stop, tick, statusOf, forget, message, deliver, serverLabel, _state: state, _retryQueue: retryQueue, _flushRetries: flushRetries };
+module.exports = { start, stop, tick, statusOf, forget, message, deliver, serverLabel, notificationsOn, _state: state, _retryQueue: retryQueue, _flushRetries: flushRetries };

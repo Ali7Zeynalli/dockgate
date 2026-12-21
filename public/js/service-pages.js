@@ -332,7 +332,7 @@ function renderAutoUpdatesPage(serverId, info, body, reload) {
       </div>
       <div class="card">
         <div style="font-weight:700;font-size:15px;margin-bottom:10px">Status</div>
-        ${svcKv([['Pending updates', String(info.pending)], ['Reboot required', info.rebootRequired ? '<span style="color:var(--warning)">yes</span>' : 'no']])}
+        ${svcKv([['Pending updates', info.pending == null ? `<span style="color:var(--warning)">unknown</span> <span class="ui-sub">${escapeHtml(info.pendingError || '')}</span>` : String(info.pending)], ['Reboot required', info.rebootRequired ? `<span style="color:var(--warning)">yes</span>${(info.rebootWhy || []).length ? ` <span class="ui-sub">${escapeHtml(info.rebootWhy.join(', '))}</span>` : ''}` : 'no']])}
         <div class="text-xs text-muted" style="margin:12px 0 4px">Next / last run</div>${svcPre(info.timer, 'timer not found')}
         ${info.last ? `<details style="margin-top:8px"><summary class="text-xs text-muted" style="cursor:pointer">Last unattended-upgrades log</summary><div style="margin-top:6px">${svcPre(info.last)}</div></details>` : ''}
       </div>

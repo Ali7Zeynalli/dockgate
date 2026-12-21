@@ -248,7 +248,7 @@ function accessState(sec) {
     dropin,
     includesDropins: /sshd_config\.d/i.test(sec.include || ''),
     readable: !!(sec.sshdT && t.port.length),
-    rebootRequired: /yes/.test(sec.reboot || ''),
+    rebootRequired: /^yes$/m.test(sec.reboot || ''),
     isRoot: String(sec.uid || '').trim() === '0',
   };
 }
