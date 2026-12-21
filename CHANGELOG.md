@@ -2,6 +2,13 @@
 
 ---
 
+## [2.93.171] - 2026-12-21
+
+### Added
+- **Servers > Updates: unlock a server without leaving the page.** A server with an access password showed only *Locked*, and you had to open it, type the password and come back. **Unlock...** now asks for it in the list, **Unlock N servers...** for several at once with one field for each. After that they are checked and updated like the others. As everywhere, it counts for this login only, for 12 hours at most.
+
+---
+
 ## [2.93.170] - 2026-12-21
 
 ### Added
