@@ -94,3 +94,14 @@ test('a planned reboot is shown by the clock it was chosen on; the form has Dock
   const skipped = OsUpdateRun.reportHtml({ id: 'r', items: [{ ...item, status: 'skipped', error: 'Not started: you stopped the run' }] });
   assert.equal(skipped.match(/Not started/g).length, 1, 'said once');
 });
+
+test('locked servers: unlocked from the page, with a password for each; a wrong one is named, the right ones stay unlocked', async () => {
+  const l = [{ id: 'a', name: '<A>', status: 'locked' }, { id: 'b', name: 'B', status: 'locked' }, { id: 'c', name: 'C', status: 'locked' }];
+  const cells = OsUpdates.cells(l[0]).join('|'); assert.match(cells, /data-osu="unlock" data-id="a"/); assert.ok(!/data-osu="open"/.test(cells));
+  const html = OsUpdates.unlockHtml(l);
+  assert.equal(html.match(/type="password"/g).length, 3); assert.match(html, /&lt;A&gt;/); assert.ok(!/<A>/.test(html)); assert.match(html, /12 hours/);
+  const sent = []; ctx.API = { post: async (p, b) => { sent.push([p, b.accessPassword]); if (b.accessPassword === 'bad') throw new Error('Access password is incorrect'); return {}; } };
+  const r = await OsUpdates.unlock(l, { a: 'good', b: 'bad', c: '' });
+  assert.deepEqual(sent, [['/servers/a/unlock', 'good'], ['/servers/b/unlock', 'bad']], 'an empty field asks nothing');
+  assert.equal(r.done.join(), 'a'); assert.equal(r.wrong.map(x => `${x.id}: ${x.error}`).join(), 'b: Access password is incorrect');
+});

@@ -31,7 +31,7 @@ const OsUpdates = (() => {
   /** The cells of one server's row. */
   function cells(s) {
     const id = `data-id="${e(s.id)}"`;
-    if (s.status === 'locked') return ['', `<b>${e(s.name)}</b>`, `${UI.pill('off', 'Locked')}${why('Needs its access password in this session')}`, dash, dash, dash, dash, UI.btn('Open server', `data-osu="open" ${id}`)];
+    if (s.status === 'locked') return ['', `<b>${e(s.name)}</b>`, `${UI.pill('off', 'Locked')}${why('Needs its access password in this session')}`, dash, dash, dash, dash, UI.btn('Unlock...', `data-osu="unlock" ${id}`)];
     const known = s.status === 'ok';
     const notes = [s.docker ? `${s.docker} of Docker` : '', (s.held || []).length ? `<span title="${e(s.held.join(', '))}">${s.held.length} held</span>` : ''].filter(Boolean);
     const planned = s.plannedAt ? why(`Reboot planned: ${e(formatTime(new Date(s.plannedAt).toISOString()))} (your time) ${UI.btn('Cancel', `data-osu="cancel-reboot" ${id}`)}`) : '';
@@ -66,7 +66,41 @@ const OsUpdates = (() => {
       ] })), { empty: 'No updates.', minWidth: 0 });
   }
 
-  return { COLUMNS, sort, cells, summary, packagesHtml };
+  /** The access passwords of locked servers: one field each, as every server has its own. */
+  const unlockHtml = (servers) => `<p class="text-sm" style="margin:0 0 10px">Type the <b>access password</b> of ${servers.length === 1 ? 'this server' : 'each server; one left empty stays locked'}. It counts for this login only, for 12 hours at most.</p>
+    ${servers.map(s => `<label class="ui-field"><span class="ui-label">${e(s.name)}</span><input class="input" type="password" autocomplete="off" data-unlock="${e(s.id)}" style="width:100%"><span class="text-sm" data-unlock-error="${e(s.id)}" style="color:var(--danger)" role="alert"></span></label>`).join('')}`;
+  /** Unlock the servers whose password was typed: { id: password } -> { done: [id], wrong: [{ id, error }] } */
+  async function unlock(servers, typed) {
+    const done = [], wrong = [];
+    for (const s of servers) if (typed[s.id]) {
+      try { await API.post(`/servers/${encodeURIComponent(s.id)}/unlock`, { accessPassword: typed[s.id] }); done.push(s.id); }
+      catch (err) { wrong.push({ id: s.id, error: err.message }); }
+    }
+    return { done, wrong };
+  }
+  /** The dialog; `changed` is called when at least one server was unlocked. A wrong password keeps it open. */
+  function openUnlock(servers, changed) {
+    const open = new Set();
+    UI.dialog({
+      title: servers.length === 1 ? `Unlock ${e(servers[0].name)}` : `Unlock ${servers.length} servers`, saveLabel: 'Unlock', context: false, body: unlockHtml(servers),
+      onOpen: (ov) => {
+        const fields = [...ov.querySelectorAll('[data-unlock]')]; setTimeout(() => fields[0].focus(), 50);
+        for (const f of fields) f.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); ov.querySelector('.btn-primary')?.click(); } });
+      },
+      onSave: async (ov) => {
+        const field = (id) => [...ov.querySelectorAll('[data-unlock]')].find(f => f.dataset.unlock === id), said = (id) => [...ov.querySelectorAll('[data-unlock-error]')].find(x => x.dataset.unlockError === id);
+        const left = servers.filter(s => !open.has(s.id)), typed = Object.fromEntries(left.map(s => [s.id, field(s.id).value]));
+        if (!left.some(s => typed[s.id])) throw new Error('Type the access password first');
+        const r = await unlock(left, typed);
+        for (const s of left) said(s.id).textContent = (r.wrong.find(w => w.id === s.id) || {}).error || '';
+        for (const id of r.done) { open.add(id); field(id).disabled = true; }
+        if (r.done.length) await changed();
+        if (r.wrong.length) throw new Error(`${plural(r.wrong.length, 'server')} still locked`);
+      },
+    });
+  }
+
+  return { COLUMNS, sort, cells, summary, packagesHtml, unlockHtml, unlock, openUnlock };
 })();
 
 async function renderOsUpdatesInto(el) {
@@ -98,7 +132,7 @@ async function renderOsUpdatesInto(el) {
   const check = async (serverIds) => {
     try {
       const r = await API.post('/os-updates/check', serverIds ? { serverIds } : {});
-      if (r.locked.length) showToast(`${r.locked.length} locked server${r.locked.length === 1 ? ' was' : 's were'} left out - open it and type its access password`, 'info', 8000);
+      if (r.locked.length) showToast(`${r.locked.length} locked server${r.locked.length === 1 ? ' was' : 's were'} left out - unlock ${r.locked.length === 1 ? 'it' : 'them'} in the list`, 'info', 8000);
       await reload();
     } catch (err) { showToast(err.message, 'error'); }
   };
@@ -110,16 +144,16 @@ async function renderOsUpdatesInto(el) {
     } catch (err) { showToast(err.message, 'error'); }
   };
   const actions = {
-    packages: openPackages, update: (s) => update([s]), check: (s) => check([s.id]), open: (s) => Router.navigate('server-console', { id: s.id }),
+    packages: openPackages, update: (s) => update([s]), check: (s) => check([s.id]), unlock: (s) => OsUpdates.openUnlock([s], reload),
     reboot: (s) => OsUpdateRun.openReboot(s, reload),
     'cancel-reboot': async (s) => { try { await API.post(`/os-updates/planned/${encodeURIComponent(s.id)}/cancel`, {}); showToast('The planned reboot was cancelled'); await reload(); } catch (err) { showToast(err.message, 'error'); } },
   };
   function draw() {
-    const list = OsUpdates.sort(data.servers), busy = list.some(s => s.checking), can = list.filter(s => s.status === 'ok' && s.pending);
+    const list = OsUpdates.sort(data.servers), busy = list.some(s => s.checking), can = list.filter(s => s.status === 'ok' && s.pending), locked = list.filter(s => s.status === 'locked');
     for (const id of [...picked]) if (!can.some(s => s.id === id)) picked.delete(id);
     page.innerHTML = `<div class="ui-page">
       ${UI.header('', 'What every server can update: its packages, how many are security updates, and whether it waits for a reboot. A check installs nothing; an update installs what you choose, and reboots only if you say so.',
-        `${UI.btn('History...', 'data-osu-history')} ${UI.btn(busy ? 'Checking...' : 'Check all', `data-osu-all ${busy ? 'disabled' : ''}`)} ${UI.btn('Update selected...', 'data-osu-update', 'btn-primary')}`)}
+        `${locked.length > 1 ? `${UI.btn(`Unlock ${locked.length} servers...`, 'data-osu-unlock')} ` : ''}${UI.btn('History...', 'data-osu-history')} ${UI.btn(busy ? 'Checking...' : 'Check all', `data-osu-all ${busy ? 'disabled' : ''}`)} ${UI.btn('Update selected...', 'data-osu-update', 'btn-primary')}`)}
       ${data.run ? `<div data-osu-run>${OsUpdateRun.liveHtml(data.run)}</div>` : ''}
       ${list.length ? `${UI.statusLine(OsUpdates.summary(list))}
       ${UI.table(OsUpdates.COLUMNS, list.map(s => ({ cells: OsUpdates.cells(s) })), { minWidth: 860 })}
@@ -130,6 +164,7 @@ async function renderOsUpdatesInto(el) {
     page.querySelectorAll('[data-osu-pick]').forEach(c => { c.checked = picked.has(c.dataset.osuPick); c.onchange = () => { if (c.checked) picked.add(c.dataset.osuPick); else picked.delete(c.dataset.osuPick); count(); }; });
     count();
     go.onclick = () => update(list.filter(s => picked.has(s.id)));
+    page.querySelector('[data-osu-unlock]')?.addEventListener('click', () => OsUpdates.openUnlock(locked, reload));
     page.querySelector('[data-osu-history]').onclick = () => OsUpdateRun.openHistory();
     page.querySelector('[data-osu-all]').onclick = () => check();
     if (data.run) { OsUpdateRun.bind(page.querySelector('[data-osu-run]'), data.run, reload); page.querySelectorAll('[data-osu=update],[data-osu=reboot]').forEach(b => { b.disabled = true; b.title = 'An update is running'; }); }

@@ -53,7 +53,7 @@ What every server can update, in one list, and the button that installs it. Serv
 - **Check once a day** (on by default) sends one message for all servers when there is something new: first updates, a new security update, a reboot that became needed, a newer Ubuntu release, a check that fails. The same finding is not sent again the next day. Turn the message off in **Settings > Notifications** (*Server updates available*). A server that does not answer is reported by its own rule (*Server not reachable*).
 - A newer release of Ubuntu is only named. DockGate does not upgrade a server from one release to the next.
 - **Local** is the machine DockGate runs on. It is asked through a short-lived helper container; with `DG_HOST_ACCESS=off` it is not in the list.
-- A server with an **access password** this session has not typed shows only that it is locked. The daily check covers it too.
+- A server with an **access password** this session has not typed shows only that it is locked. **Unlock...** asks for the password right there (**Unlock N servers...** for several, one field each); then the server can be checked and updated like the others. It counts for this login, for 12 hours at most. The daily check covers locked servers too.
 
 ### Install updates
 

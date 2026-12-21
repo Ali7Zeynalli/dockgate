@@ -10,7 +10,7 @@ const RUN = require('../os-update-run');
 
 const send = (fn) => (req, res) => { try { res.json(fn(req)); } catch (e) { res.status(e.statusCode || 500).json({ error: e.message }); } };
 const unlockedFor = (req) => { const key = gate.keyOfReq(req); return (id) => gate.isUnlocked(key, id); };
-const LOCKED = 'This server needs its access password in this session - open it first';
+const LOCKED = 'This server needs its access password in this session - unlock it first';
 
 router.get('/', send((req) => {
   const open = unlockedFor(req), plans = RUN.plans();
