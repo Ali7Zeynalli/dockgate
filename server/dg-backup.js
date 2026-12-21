@@ -26,7 +26,7 @@ const err = (message, statusCode = 400, code) => Object.assign(new Error(message
 // Logs and measurements: left out when the user wants a small file. Deploy history and file versions (undo) stay.
 const HISTORY = ['activity', 'host_metrics', 'notification_log', 'build_history', 'uptime_results', 'uptime_hourly', 'uptime_incidents',
   'compose_service_samples', 'swarm_service_samples', 'compose_scaling_log', 'swarm_autoscale_log', 'pg_wb_history', 'image_update_history',
-  'agent_jobs', 'task_runs', 'provision_runs', 'provision_items'];
+  'agent_jobs', 'os_update_runs', 'os_update_items', 'task_runs', 'provision_runs', 'provision_items'];
 
 // Folders with a name of their own in the file; a restore empties them first.
 const KNOWN = [...F.FOLDERS].filter(f => f !== 'backups' && f !== 'other');

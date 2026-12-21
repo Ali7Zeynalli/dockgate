@@ -2,6 +2,20 @@
 
 ---
 
+## [2.93.170] - 2026-12-21
+
+### Added
+- **Servers > Updates installs the updates.** Choose one or several servers, then *Security updates only* or *Everything*. The servers are updated one after another; when one fails, the ones after it are not touched. Docker's own packages are a separate tick that is off, as they restart Docker.
+- **A reboot is always your choice, and *Do not reboot* is the default.** The other choices are *after the update, if needed* and *at a time of the server's clock, if needed*. A planned reboot is shown in the list and can be cancelled. A server that waits for a reboot has a **Reboot...** button.
+- **A report for every update:** each package with its old and new version, the error in the package manager's own words, whether a reboot is still needed, the containers that did not come back, and the full log. **History...** keeps the last 50, and one message per update is sent (Settings > Notifications, *Server update finished or failed*).
+- **An update does not depend on DockGate's connection.** It runs on the server itself, so a lost connection or a restart of DockGate, also when DockGate's own machine is updated or restarted, does not break it.
+- Before it installs anything DockGate checks the free disk space and, on Debian and Ubuntu, that no earlier installation is half done.
+
+### Changed
+- In Servers > Updates, **Install them in Setup...** is replaced by **Update...**.
+
+---
+
 ## [2.93.169] - 2026-12-21
 
 ### Added

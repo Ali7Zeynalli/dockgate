@@ -385,7 +385,7 @@ router.delete('/:id', (req, res) => {
     try { stmts.deleteUsersWatch.run(id); } catch (e) { console.warn('[users-watch] cleanup failed:', e.message); } // its account-alert picture
     try { stmts.deleteAlertOverrides.run(id); require('../notifications/health-monitor').forget(id); } catch (e) { /* best effort */ }
     try { require('../schedules').q.delServer.run(id); } catch (e) { /* best effort */ }
-    try { require('../os-updates').forget(id); } catch (e) { console.warn('[os-updates] cleanup failed:', e.message); }
+    try { require('../os-updates').forget(id); require('../os-update-run').forget(id); } catch (e) { console.warn('[os-updates] cleanup failed:', e.message); }
     try { require('../honeypot-fleet').forget(id); } catch (e) { /* best effort */ }
     logAction({ req, server: 'local', resourceId: id, resourceType: 'server', resourceName: id, action: 'delete' });
 

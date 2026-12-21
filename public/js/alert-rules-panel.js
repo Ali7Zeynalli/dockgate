@@ -26,6 +26,7 @@ function alertWhen(type, p) {
     case 'compose_heal': return 'auto-heal restarts an unhealthy Compose container, or stops trying after its hourly limit';
     case 'compose_autoscale': return 'Auto Scaling added or removed replicas of a Compose service, or needed more but the server was full';
     case 'os_updates': return 'the daily check of Servers > Updates finds updates, a new security update, a needed reboot or a newer release - or can not check a server. One message for all servers, once per finding';
+    case 'os_update_run': return 'an update started in Servers > Updates finishes or fails, or a planned reboot was done';
     case 'cron_failed': return 'a cron job with "Notify when it fails" ends with an exit code other than 0 (Server Console > Cron)';
     case 'cron_missed': return 'a cron job with "Notify when it does not run" has not started 30 minutes after its time';
     case 'site_down': return 'an Uptime check fails the number of times in a row set on the check (Observe > Uptime)';
@@ -63,12 +64,12 @@ async function renderAlertRules(el) {
       `<div class="toggle ${r.enabled ? 'active' : ''}" role="switch" tabindex="0" aria-checked="${!!r.enabled}" aria-label="${escapeHtml(r.description || r.event_type)}" data-rule-toggle="${escapeHtml(r.event_type)}"></div>`,
       UI.btn('Edit', `data-rule-edit="${escapeHtml(r.event_type)}"`),
     ] })), { minWidth: 680 });
-  const isSite = (r) => /^(site_|cert_)/.test(r.event_type), isCron = (r) => /^cron_/.test(r.event_type), isOs = (r) => r.event_type === 'os_updates';
+  const isSite = (r) => /^(site_|cert_)/.test(r.event_type), isCron = (r) => /^cron_/.test(r.event_type), isOs = (r) => /^os_update/.test(r.event_type);
   const health = rules.filter(r => r.health), sites = rules.filter(isSite), crons = rules.filter(isCron), docker = rules.filter(r => !r.health && !isSite(r) && !isCron(r) && !isOs(r)), updates = rules.filter(isOs);
   el.innerHTML = `${UI.header('Rules', 'Which events send an alert. They apply to every server; a server can use its own limits in its console > Monitoring. Switches save at once.')}
     <div class="ui-ph" style="margin-top:4px"><div class="ui-ph-text"><div class="ui-ph-title">Server</div><div class="ui-ph-desc">Checked once a minute for every server over its existing SSH login: does it answer, how full are the disks, memory and CPU.</div></div></div>
     ${table(health)}
-    ${updates.length ? `<div class="ui-ph"><div class="ui-ph-text"><div class="ui-ph-title">Server updates</div><div class="ui-ph-desc">From Servers > Updates, checked once a day.</div></div></div>${table(updates)}` : ''}
+    ${updates.length ? `<div class="ui-ph"><div class="ui-ph-text"><div class="ui-ph-title">Server updates</div><div class="ui-ph-desc">From Servers > Updates: the check once a day, and the updates you start there.</div></div></div>${table(updates)}` : ''}
     <div class="ui-ph"><div class="ui-ph-text"><div class="ui-ph-title">Docker</div></div></div>
     ${table(docker)}
     ${sites.length ? `<div class="ui-ph"><div class="ui-ph-text"><div class="ui-ph-title">Sites (Uptime)</div><div class="ui-ph-desc">From the checks of Observe > Uptime: when a site stops answering, comes back, gets slow, or its certificate is about to expire.</div></div></div>${table(sites)}` : ''}

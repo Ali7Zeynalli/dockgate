@@ -32,13 +32,17 @@ function targets() {
   return [...own, ...stmts.getServers.all().filter(s => s.id !== 'local' && s.type !== 'local').map(s => ({ id: s.id, name: s.name || s.host || s.id }))];
 }
 
-async function ask(id) {
-  const cmd = scan.scanCommand({ refresh: true });
-  if (id !== 'local') return (await require('./ssh-read').readOnServer(stmts.getServer.get(id), cmd, CHECK_TIMEOUT, 'The check for updates')).stdout;
+/** Run a command on a server ('local': DockGate's own machine) and return what it printed. */
+async function execOn(id, cmd, timeout, what = 'The answer of the server') {
+  if (id !== 'local') {
+    const row = stmts.getServer.get(id); if (!row) throw new Error('This server is no longer in DockGate');
+    return (await require('./ssh-read').readOnServer(row, cmd, timeout, what)).stdout;
+  }
   const host = require('./local-host').forLocal(require('./docker').createLocalClient());
   if (!host) throw new Error('DockGate has no access to its own machine (DG_HOST_ACCESS is off)');
-  return (await host.exec(cmd, { timeout: CHECK_TIMEOUT })).stdout;
+  return (await host.exec(cmd, { timeout })).stdout;
 }
+const ask = (id) => execOn(id, scan.scanCommand({ refresh: true }), CHECK_TIMEOUT, 'The check for updates');
 
 const running = new Map(); // server id -> promise of its check
 /** Check one server and store the answer; never throws. A second call while it runs waits for the same check. */
@@ -144,4 +148,4 @@ function start() { if (!timer) { timer = setInterval(tick, HOUR); if (timer.unre
 /** A server was removed from DockGate. */
 function forget(id) { q.del.run(id); }
 
-module.exports = { targets, checkServer, checkMany, startChecks, idle, list, packages, daily, setDaily, announce, tick, start, forget };
+module.exports = { execOn, targets, checkServer, checkMany, startChecks, idle, list, packages, daily, setDaily, announce, tick, start, forget };

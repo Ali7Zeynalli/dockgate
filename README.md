@@ -6,10 +6,10 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/DockGate-v2.93.169-00d4aa?style=for-the-badge&logo=docker&logoColor=white" alt="DockGate">
+  <img src="https://img.shields.io/badge/DockGate-v2.93.170-00d4aa?style=for-the-badge&logo=docker&logoColor=white" alt="DockGate">
   <img src="https://img.shields.io/badge/Node.js-22-339933?style=for-the-badge&logo=node.js&logoColor=white" alt="Node">
   <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="License">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Changelog-v2.93.169-orange?style=for-the-badge" alt="Changelog"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Changelog-v2.93.170-orange?style=for-the-badge" alt="Changelog"></a>
   <img src="https://img.shields.io/badge/RAM-≤256MB-success?style=for-the-badge" alt="RAM">
 </p>
 
@@ -362,7 +362,7 @@ Grouped as in the sidebar. Every group links to its page in the [guide](guide/RE
 ### Servers
 
 - **Servers** - hosts over SSH (password, key, key with passphrase), each with an optional **access password** asked once per session.
-- **Updates** - what every server can update in one list: packages, security updates, a needed reboot and why; checked once a day, with one message when there is something new.
+- **Updates** - what every server can update in one list: packages, security updates, a needed reboot and why; checked once a day, with one message when there is something new. **Update** installs them on the servers you choose, one after another: security only or everything, a reboot only if you say so (now or at a time), and a report with every package, the log and the containers that came back.
 - **SSH keys** - key pairs for **Git deploys**: generate (ed25519 or RSA) or import, copy the public key to GitHub or GitLab as a deploy key. The private key is encrypted and never shown.
 - **Edge agent** - a small agent on each server with no network port: alerts while DockGate is offline, and the replicas, auto-heal and Auto Scaling rules, only when signed by your DockGate.
 
