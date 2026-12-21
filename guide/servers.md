@@ -37,7 +37,7 @@ Edit, remove and Docker access of a server are in its console -> **Settings**. A
 
 ## Updates
 
-What every server can update, in one list, so you do not have to open them one by one. Servers that need a look come first.
+What every server can update, in one list, and the button that installs it. Servers that need a look come first.
 
 ![Updates](images/server-updates.png)
 
@@ -49,11 +49,49 @@ What every server can update, in one list, so you do not have to open them one b
 | **Reboot** | *Reboot needed*, with the reason: the packages that ask for it, or a newer kernel that is installed but not running yet |
 
 - **Check all** asks every server now, **Check** asks one. A check runs `apt-get update` (or what `dnf`, `yum`, `apk` have for it) and reads what would be updated. **It installs nothing.**
-- **Packages...** lists each package with its installed and its new version. **Install them in Setup...** opens Software > Setup of that server, where **System update** installs them.
+- **Packages...** lists each package with its installed and its new version.
 - **Check once a day** (on by default) sends one message for all servers when there is something new: first updates, a new security update, a reboot that became needed, a newer Ubuntu release, a check that fails. The same finding is not sent again the next day. Turn the message off in **Settings > Notifications** (*Server updates available*). A server that does not answer is reported by its own rule (*Server not reachable*).
 - A newer release of Ubuntu is only named. DockGate does not upgrade a server from one release to the next.
 - **Local** is the machine DockGate runs on. It is asked through a short-lived helper container; with `DG_HOST_ACCESS=off` it is not in the list.
 - A server with an **access password** this session has not typed shows only that it is locked. The daily check covers it too.
+
+### Install updates
+
+**Update...** in a server's row updates that server. For several, tick them and press **Update N servers...**.
+
+![Update the chosen servers](images/server-update-form.png)
+
+| Choice | What it does |
+|---|---|
+| **Security updates only** | Installs only packages with a security update. Not offered where the system does not say which these are |
+| **Everything** | Installs all updates |
+| **Also Docker's own packages** | Shown when there are some, and not ticked. Docker restarts, and the containers can stop for a moment |
+| **Do not reboot** (the default) | The server is never restarted. If it needs a reboot, the list says so, with a **Reboot...** button |
+| **Reboot after the update, if needed** | Restarts the server only when the system asks for it |
+| **Reboot at a time, if needed** | The same, at the time you choose, by the server's clock. The list shows the plan; **Cancel** drops it. DockGate must be running then: a time missed by more than 30 minutes is not made up for |
+
+Updated packages cannot be taken back with a button. On an important server make a snapshot at your provider first.
+
+What happens then:
+
+1. The servers are updated **one after another**. When one fails, **the ones after it are not touched**. **Stop after this server** ends the run early.
+2. Before anything is installed, DockGate checks the free disk space and, on Debian and Ubuntu, that no earlier installation is half done. If something is wrong, nothing is changed and you see what to do.
+3. Only installed packages get their new version (plus what that version needs). On Debian and Ubuntu no package is removed, and config files you changed stay as they are.
+4. After it the server is checked again. If it was restarted, DockGate waits until it is back.
+5. The containers that ran before must run again. One with a restart policy that stays away is an error; one without is only named, as Docker does not start it by itself.
+
+The update runs on the server itself, so you can close the page, and a lost connection or a restart of DockGate does not break it. That also holds for **Local**, which always comes last: DockGate can be away for a moment, then it goes on. Local needs systemd.
+
+When it is finished a **report** opens: for each server the packages with their old and new version, the error, whether a reboot is still needed, and the full **Log**. **History...** keeps the last 50. One message per run is sent, and one after a planned reboot (**Settings > Notifications**, *Server update finished or failed*).
+
+| Error | What to do |
+|---|---|
+| *Only N MB free on ...* | Free some space on that disk, for `/boot` with `apt-get autoremove`. Nothing was changed |
+| *An earlier installation did not finish* | Run `dpkg --configure -a` on the server, then update again. Nothing was changed |
+| *The package manager ended with ...* or its own words | Open the **Log**: the last lines say which package and why |
+| *The server no longer answers* | The update can still be running there. Its log is in `/var/lib/dockgate/updates/` on the server; **Check** the server when it answers again |
+| *The server did not come back ...* | Look at it in your provider's console. DockGate does not restart it a second time |
+| *These containers did not start again* | Open the container's **Logs**. The packages were updated |
 
 ---
 

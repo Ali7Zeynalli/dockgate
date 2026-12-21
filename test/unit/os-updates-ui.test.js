@@ -6,11 +6,13 @@ const fs = require('fs'); const vm = require('vm'); const path = require('path')
 const js = (f) => fs.readFileSync(path.join(__dirname, '../../public/js', f), 'utf8');
 const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const ctx = { console, escapeHtml, window: { addEventListener() {} }, document: { addEventListener() {} },
+  formatTime: (t) => `T${t}`,
   timeAgo: (t) => (typeof t === 'number' && t < 1e11 ? '5m ago' : 'wrong unit') }; // api.js: a number is seconds
 vm.createContext(ctx);
 vm.runInContext(js('ui-kit.js') + '\n;this.UI = UI;', ctx);
 vm.runInContext(js('os-updates.js') + '\n;this.OsUpdates = OsUpdates;', ctx);
-const { OsUpdates } = ctx;
+vm.runInContext(js('os-update-run.js') + '\n;this.OsUpdateRun = OsUpdateRun;', ctx);
+const { OsUpdates, OsUpdateRun } = ctx;
 const srv = (o) => ({ id: 's1', name: 'web', status: 'ok', pending: 0, security: 0, docker: 0, held: [], reboot: false, rebootWhy: [], release: null, refreshError: null, error: null, checking: false, checkedAt: 1766300000000, okAt: 1766300000000, os: 'Debian 12', manager: 'apt', ...o });
 const row = (o) => OsUpdates.cells(srv(o)).join('|');
 
@@ -50,4 +52,45 @@ test('packages: security first, then Docker\'s, then by name; versions escaped',
   assert.ok(html.indexOf('openssl') < html.indexOf('docker-ce') && html.indexOf('docker-ce') < html.indexOf('newpkg') && html.indexOf('newpkg') < html.indexOf('zlib'));
   assert.ok(!html.includes('<2>')); assert.match(html, /new/);
   assert.match(html, /1 → &lt;2&gt;/, 'both versions in one cell: in a narrow window the new one must not be cut off');
+});
+
+test('buttons: Update where there is something to install, Reboot where one is needed, Cancel for a planned one; a failed check offers only Check', () => {
+  const acts = (o) => [...row(o).matchAll(/data-osu="([a-z-]+)"/g)].map(m => m[1]);
+  assert.deepEqual(acts({ pending: 3 }), ['update', 'packages']); assert.deepEqual(acts({}), ['check']);
+  assert.deepEqual(acts({ reboot: true }), ['reboot', 'check']); assert.deepEqual(acts({ reboot: true, plannedAt: 1766300000000 }), ['cancel-reboot', 'check']);
+  assert.deepEqual(acts({ status: 'error', pending: null }), ['check']);
+});
+
+test('update form: no reboot is the default, Docker is not ticked, security is offered only where it is known', () => {
+  const f = (o) => OsUpdateRun.formHtml([srv(o)]);
+  const a = f({ pending: 24, security: 6, docker: 2 });
+  assert.match(a, /<option value="no" selected>Do not reboot/); assert.match(a, /<option value="security" selected>Security updates only \(6\)/); assert.match(a, /Everything \(22\)/);
+  assert.match(a, /<input type="checkbox" data-f="docker"\s*>/); assert.match(a, /containers/);
+  const b = f({ pending: 3, security: null }); assert.ok(!/value="security"/.test(b)); assert.match(b, /<option value="all" selected>/);
+  assert.ok(!/data-all/.test(b), 'one server needs no "for all"'); assert.match(OsUpdateRun.formHtml([srv({ pending: 1 }), srv({ id: 's2', pending: 1 })]), /data-all="reboot"/);
+  assert.match(OsUpdateRun.formHtml([srv({ pending: 1 }), srv({ id: 's2', pending: 1 })]), /data-all="reboot"[^>]*><option value="" selected>As chosen below/, 'the upper field does not claim a choice that a server below may not have');
+  assert.match(f({ id: 'local', name: 'Local', pending: 3 }), /DockGate/, 'its own machine: DockGate can be away for a moment');
+});
+
+test('a run: every state in words, errors escaped, the report names what changed and what was not started', () => {
+  const item = (o) => ({ serverId: 's1', name: 'web', what: 'all', reboot: 'no', status: 'done', step: null, error: null, changes: [], notes: [], left: 0, rebootNeeded: false, rebooted: false, rebootAt: null, ...o });
+  const run = (...items) => ({ id: 'r', createdAt: 1766300000000, finishedAt: 1766300060000, status: 'failed', items });
+  const t = OsUpdateRun.reportHtml(run(item({ changes: [{ name: 'openssl', from: '1', to: '2' }], rebootNeeded: true, notes: ['Not running any more: job'] }), item({ serverId: 's2', name: 'db', status: 'failed', error: '<E>: broken' }), item({ serverId: 's3', name: 'c', status: 'skipped', error: 'Not started: the server before it failed' }), { serverId: 's4', name: 'x', status: 'locked' }));
+  for (const re of [/1 package updated/, /openssl/, /1 → 2/, /reboot is still needed/i, /Not running any more: job/, /&lt;E&gt;: broken/, /Not started/, /access password/]) assert.match(t, re);
+  const live = OsUpdateRun.liveHtml({ ...run(item({ status: 'running', step: 'Installing the updates' }), item({ serverId: 's2', name: 'db', status: 'waiting' })), status: 'running', stopping: false });
+  assert.match(live, /1 of 2/); assert.match(live, /Installing the updates/); assert.match(live, /data-run-stop/);
+  assert.ok(!/data-run-stop/.test(OsUpdateRun.liveHtml({ ...run(item({ status: 'running' })), status: 'running', stopping: false })), 'nothing comes after the last one');
+  assert.match(OsUpdateRun.reportHtml(run(item({ status: 'planned', rebootAt: 1766300000000 }))), /Reboot planned/);
+  assert.match(OsUpdateRun.reportHtml(run(item({ what: 'none', rebooted: true }))), /Rebooted/);
+});
+
+test('a planned reboot is shown by the clock it was chosen on; the form has DockGate\'s own machine last, as it is updated', () => {
+  const item = { serverId: 's1', name: 'web', what: 'all', reboot: 'at', time: '05:30', status: 'planned', step: null, error: null, changes: [], notes: [], left: 0, rebootNeeded: true, rebooted: false, rebootAt: 1766300000000 };
+  assert.match(OsUpdateRun.reportHtml({ id: 'r', items: [item] }), /Reboots at 05:30 by the server&#39;s clock|Reboots at 05:30 by the server's clock/);
+  assert.match(OsUpdateRun.reportHtml({ id: 'r', items: [item] }), /if it is still needed/); assert.ok(!/still needed/.test(OsUpdateRun.reportHtml({ id: 'r', items: [{ ...item, what: 'none' }] })), 'only a reboot: it is done in any case');
+  assert.match(row({ reboot: true, plannedAt: 1766300000000 }), /Reboot planned: [^<]*\(your time\)/);
+  const html = OsUpdateRun.formHtml([srv({ id: 'local', name: 'Local', pending: 1 }), srv({ id: 's2', name: 'web', pending: 1 })]);
+  assert.ok(html.indexOf('data-server="s2"') < html.indexOf('data-server="local"'));
+  const skipped = OsUpdateRun.reportHtml({ id: 'r', items: [{ ...item, status: 'skipped', error: 'Not started: you stopped the run' }] });
+  assert.equal(skipped.match(/Not started/g).length, 1, 'said once');
 });

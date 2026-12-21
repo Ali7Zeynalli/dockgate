@@ -72,7 +72,8 @@ const rebootCommand = () => `sh -c ${shq(`export LC_ALL=C\n${rebootPart()}`)}`;
 
 const lines = (t) => String(t || '').split('\n').map(l => l.trim()).filter(Boolean);
 // Updating these can restart the Docker service, and with it the containers.
-const DOCKER_PKG = /^(docker|docker-(ce|engine|io|cli|compose|buildx).*|docker\.io|containerd(\.io)?|moby-.*|runc)$/;
+const DOCKER_NAMES = '^(docker|docker-(ce|engine|io|cli|compose|buildx).*|docker[.]io|containerd([.]io)?|moby-.*|runc)$'; // also read by grep -E
+const DOCKER_PKG = new RegExp(DOCKER_NAMES);
 const pkg = (name, from, to, security) => ({ name, from: from || null, to, security: !!security, docker: DOCKER_PKG.test(name) });
 
 function aptList(text) {
@@ -149,4 +150,4 @@ function fromSections(sec) {
   return out;
 }
 
-module.exports = { scanScript, scanCommand, rebootCommand, rebootPart, parseScan, fromSections, parseReboot };
+module.exports = { DOCKER_NAMES, scanScript, scanCommand, rebootCommand, rebootPart, parseScan, fromSections, parseReboot };
